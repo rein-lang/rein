@@ -429,7 +429,13 @@ impl Parser {
                 if !matches!(self.peek(), Tok::Reserved(w) if w == "const") {
                     return Err(Diagnostic::error(doc.span, DOC_PLACES));
                 }
+                if self.bool_const_next() {
+                    return self.const_stmt(Some(doc));
+                }
                 self.request_stmt(Some(doc))
+            }
+            Tok::Reserved(word) if word == "const" && self.bool_const_next() => {
+                self.const_stmt(None)
             }
             Tok::Reserved(word) if word == "const" => self.request_stmt(None),
             Tok::Ident(word) if word == "await" => Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
@@ -545,6 +551,60 @@ impl Parser {
             self.bump();
         }
         Ok(Stmt::Return(Spanned { value, span: start.to(span) }))
+    }
+
+    /// True when the tokens at the position are `const name = ...` or `const name: boolean = ...`, and the value
+    /// is not an `await`. Such a `const` is a condition, not an answer.
+    fn bool_const_next(&self) -> bool {
+        let at = |k: usize| self.toks.get(self.pos + k).map(|(t, _)| t);
+        let rhs = match (at(2), at(3)) {
+            (Some(Tok::Assign), _) => 3,
+            (Some(Tok::Colon), Some(Tok::Boolean)) => 5,
+            _ => return false,
+        };
+        matches!(at(1), Some(Tok::Ident(_)))
+            && at(rhs - 1) == Some(&Tok::Assign)
+            && !matches!(at(rhs), Some(Tok::Ident(w)) if w == "await")
+    }
+
+    /// `/** doc */ const name = condition;` or `const name: boolean = condition;`. The doc comment is optional and
+    /// labels the decision in the graph. The semicolon is optional.
+    fn const_stmt(&mut self, doc: Option<DocBlock>) -> Result<Stmt, Diagnostic> {
+        let start = self.bump();
+        let name = self.ident("const name")?;
+        if *self.peek() == Tok::Colon {
+            self.bump();
+            self.expect(Tok::Boolean, "`boolean`")?;
+        }
+        self.expect(Tok::Assign, "`=`")?;
+        // A text value is not a condition: it gets the same message as any other variable.
+        if matches!(self.peek(), Tok::Str(_) | Tok::Template(_)) {
+            return Err(Diagnostic::error(start, NO_VARIABLES));
+        }
+        let cond = self.expr()?;
+        if *self.peek() == Tok::Semi {
+            self.bump();
+        }
+        let span = start.to(self.last_span());
+        let description = doc.as_ref().map_or_else(
+            || Spanned {
+                value: String::new(),
+                span: name.span,
+            },
+            |d| d.description.clone(),
+        );
+        let value = Input {
+            span: name.span.to(self.last_span()),
+            name,
+            ty: InputType::Bool,
+            description,
+            doc,
+        };
+        Ok(Stmt::Const {
+            value: Box::new(value),
+            cond,
+            span,
+        })
     }
 
     /// `/** question */ const name: type = await request(arg);`. The semicolon is optional.

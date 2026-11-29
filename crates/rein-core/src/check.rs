@@ -90,6 +90,7 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
             c.error(span, "every path must return something; end the function with a return");
         }
         c.unused_params();
+        c.unused_consts();
         if f.is_async && !has_request(&f.body) {
             if let Some(span) = f.async_span {
                 c.warning(span, "`async` function has no `await`; drop `async`");
@@ -117,7 +118,7 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
         },
         Stmt::Request { awaited: Awaited::Request { arg, .. }, .. } => value_quoted_text(arg, &mut out),
         Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => call_quoted_text(call, &mut out),
-        Stmt::Request { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
     });
     out
 }
@@ -195,7 +196,7 @@ fn if_blank_lines_in(stmts: &[Stmt], lines: &[&str], text: &str, out: &mut Vec<D
                     if_blank_lines_in(&case.body, lines, text, out);
                 }
             }
-            Stmt::Request { .. } | Stmt::Return(_) => {}
+            Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }
@@ -254,7 +255,7 @@ fn terminates_block(f: &Function, stmts: &[Stmt]) -> bool {
 
 fn stmt_terminates(f: &Function, s: &Stmt) -> bool {
     match s {
-        Stmt::Request { .. } | Stmt::If { .. } => false,
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } => false,
         Stmt::Return(_) => true,
         Stmt::Switch { subject, cases, .. } => {
             let covers = missing_members(f, &subject.value, cases).is_empty();
@@ -287,6 +288,18 @@ pub fn string_in_condition(name: &str, ty: &InputType) -> String {
         _ => "a string input".to_string(),
     };
     format!("`{name}` is {kind}; a condition cannot read it")
+}
+
+/// The most operands a condition may hold before it is a warning.
+pub const MAX_OPERANDS: usize = 2;
+
+/// The operands of a condition: each parameter or comparison. `!` adds none, so `!(a || b)` has 2.
+fn operand_count(e: &Expr) -> usize {
+    match e {
+        Expr::Var(_) | Expr::Compare { .. } => 1,
+        Expr::Not(inner, _) => operand_count(inner),
+        Expr::And(a, b) | Expr::Or(a, b) => operand_count(a) + operand_count(b),
+    }
 }
 
 fn members_text(members: &[Spanned<String>]) -> String {
@@ -593,11 +606,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A `const` that no later condition uses is a warning.
+    fn unused_consts(&mut self) {
+        let mut unused = Vec::new();
+        crate::ast::walk_stmts(&self.f.body, &mut |s| {
+            if let Stmt::Const { value, .. } = s {
+                if !self.used.contains(&value.name.value) {
+                    unused.push((value.name.span, value.name.value.clone()));
+                }
+            }
+        });
+        for (span, name) in unused {
+            self.warning(span, format!("unused const `{name}`"));
+        }
+    }
+
     /// A block has no code after a terminating statement, such as a `return` or an exhaustive `switch`.
     fn block(&mut self, stmts: &[Stmt]) {
         let (answers_mark, pending_mark) = (self.answers.len(), self.pending.len());
         self.pending.extend(stmts.iter().filter_map(|s| match s {
             Stmt::Request { response, .. } => Some(response.name.value.clone()),
+            Stmt::Const { value, .. } => Some(value.name.value.clone()),
             _ => None,
         }));
         if let Some(i) = stmts.iter().position(|s| stmt_terminates(self.f, s)) {
@@ -615,6 +644,7 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::If { cond, then, .. } => {
+                self.operands(cond);
                 self.expr(cond);
                 self.block(then);
                 if !terminates_block(self.f, then) {
@@ -664,6 +694,25 @@ impl<'a> Checker<'a> {
                     Awaited::Call(target) => self.awaited_call(target),
                 }
                 self.answers.push((**response).clone());
+            }
+            Stmt::Const { value, cond, .. } => {
+                let name = value.name.value.as_str();
+                if self.f.input(name).is_some() {
+                    self.error(
+                        value.name.span,
+                        format!("`{name}` shadows a parameter; pick another name"),
+                    );
+                } else if self.names.contains(name) {
+                    self.error(value.name.span, format!("duplicate name `{name}`"));
+                }
+                self.literal_name(&value.name);
+                self.names.insert(name.to_string());
+                if let Some(doc) = &value.doc {
+                    self.tags(doc);
+                }
+                self.operands(cond);
+                self.expr(cond);
+                self.answers.push((**value).clone());
             }
             Stmt::Return(r) => match &r.value {
                 ReturnValue::Text(_) => {}
@@ -853,6 +902,19 @@ impl<'a> Checker<'a> {
                     Some(_) => {}
                 }
             }
+        }
+    }
+
+    /// A condition with more than 2 operands is a warning. An operand is a parameter or a comparison; `!` adds none.
+    fn operands(&mut self, cond: &Expr) {
+        let n = operand_count(cond);
+        if n > MAX_OPERANDS {
+            self.warning(
+                cond.span(),
+                format!(
+                    "this condition has {n} operands; the limit is {MAX_OPERANDS}. Name a part of it with a const, like `const can_start = ready && !blocked;`"
+                ),
+            );
         }
     }
 

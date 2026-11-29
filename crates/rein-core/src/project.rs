@@ -1001,7 +1001,7 @@ fn sites_in(stmts: &[Stmt], mut asked: bool, bindings: &BTreeMap<String, Binding
             }
             // The answer comes after the statement's own edge, so later statements see it.
             Stmt::Request { .. } => asked = true,
-            Stmt::Return(_) => {}
+            Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }
