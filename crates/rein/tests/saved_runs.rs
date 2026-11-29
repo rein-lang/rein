@@ -82,6 +82,26 @@ fn a_wrong_answer_saves_nothing_and_the_run_waits_on_the_same_key() {
 }
 
 #[test]
+fn runs_leaves_out_answers_and_trace_like_the_other_commands() {
+    let saved = scratch("runs-lean");
+    let pr = "https://github.com/o/r/pull/3";
+    let (_, start) = rein(&saved, &["start", "pr-handling", "--input", &format!("pr={pr}")]);
+    let run = start["run"].as_str().unwrap().to_string();
+    rein(&saved, &["answer", &run, "main.draft=no"]);
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let first = &listed[0];
+    assert!(first.get("answers").is_none() && first.get("trace").is_none(), "{listed}");
+    assert_eq!(first["run"], run.as_str(), "{listed}");
+    assert!(first.get("key").is_some(), "{listed}");
+    assert_eq!(first["program"], "pr-handling", "{listed}");
+
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_eq!(code, 0, "{stopped}");
+}
+
+#[test]
 fn a_run_id_that_leaves_the_folder_is_refused() {
     let saved = scratch("path");
     let (code, out) = rein(&saved, &["status", "../escape"]);
