@@ -230,17 +230,9 @@ impl Parser {
         }
         for (answer, r) in f.answer_struct_refs() {
             if let StructRef::Local(name) = r {
-                let found = f
-                    .structs
-                    .iter()
-                    .find(|s| s.name.value == name.value)
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!(
-                            "cannot find struct `{0}`; declare `interface {0} {{ ... }}` in this file",
-                            name.value
-                        )
-                    });
+                let found = f.structs.iter().find(|s| s.name.value == name.value).cloned().ok_or_else(|| {
+                    format!("cannot find struct `{0}`; declare `interface {0} {{ ... }}` in this file", name.value)
+                });
                 f.bind_answer_struct(&answer, found);
             }
         }
