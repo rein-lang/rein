@@ -90,6 +90,7 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
             c.error(span, "every path must return something; end the function with a return");
         }
         c.unused_params();
+        c.unused_consts();
         if f.is_async && !has_request(&f.body) {
             if let Some(span) = f.async_span {
                 c.warning(span, "`async` function has no `await`; drop `async`");
@@ -115,9 +116,15 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
             ReturnValue::Call(call) => call_quoted_text(call, &mut out),
             ReturnValue::Ref(_) | ReturnValue::Template(_) => {}
         },
-        Stmt::Request { awaited: Awaited::Request { arg, .. }, .. } => value_quoted_text(arg, &mut out),
-        Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => call_quoted_text(call, &mut out),
-        Stmt::Request { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
+        Stmt::Request {
+            awaited: Awaited::Request { arg, .. },
+            ..
+        } => value_quoted_text(arg, &mut out),
+        Stmt::Request {
+            awaited: Awaited::Call(ReturnValue::Call(call)),
+            ..
+        } => call_quoted_text(call, &mut out),
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
     });
     out
 }
@@ -195,7 +202,7 @@ fn if_blank_lines_in(stmts: &[Stmt], lines: &[&str], text: &str, out: &mut Vec<D
                     if_blank_lines_in(&case.body, lines, text, out);
                 }
             }
-            Stmt::Request { .. } | Stmt::Return(_) => {}
+            Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }
@@ -254,7 +261,7 @@ fn terminates_block(f: &Function, stmts: &[Stmt]) -> bool {
 
 fn stmt_terminates(f: &Function, s: &Stmt) -> bool {
     match s {
-        Stmt::Request { .. } | Stmt::If { .. } => false,
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } => false,
         Stmt::Return(_) => true,
         Stmt::Switch { subject, cases, .. } => {
             let covers = missing_members(f, &subject.value, cases).is_empty();
@@ -287,6 +294,18 @@ pub fn string_in_condition(name: &str, ty: &InputType) -> String {
         _ => "a string input".to_string(),
     };
     format!("`{name}` is {kind}; a condition cannot read it")
+}
+
+/// The most operands a condition may hold before it is a warning.
+pub const MAX_OPERANDS: usize = 2;
+
+/// The operands of a condition: each parameter or comparison. `!` adds none, so `!(a || b)` has 2.
+fn operand_count(e: &Expr) -> usize {
+    match e {
+        Expr::Var(_) | Expr::Compare { .. } => 1,
+        Expr::Not(inner, _) => operand_count(inner),
+        Expr::And(a, b) | Expr::Or(a, b) => operand_count(a) + operand_count(b),
+    }
 }
 
 fn members_text(members: &[Spanned<String>]) -> String {
@@ -392,12 +411,20 @@ impl<'a> Checker<'a> {
         let Some(doc) = &f.doc else {
             self.error(
                 Span::default(),
-                format!("missing doc comment on `{name}`; put /** description */ right before `export default function`"),
+                format!(
+                    "missing doc comment on `{name}`; put /** description */ right before `export default function`"
+                ),
             );
             return;
         };
-        if f.description.as_ref().is_none_or(|d| d.value.trim().is_empty()) {
-            self.error(doc.span, format!("empty description on `{name}`; write the function description in the doc comment"));
+        if f.description
+            .as_ref()
+            .is_none_or(|d| d.value.trim().is_empty())
+        {
+            self.error(
+                doc.span,
+                format!("empty description on `{name}`; write the function description in the doc comment"),
+            );
         }
         self.tags(doc);
     }
@@ -515,13 +542,19 @@ impl<'a> Checker<'a> {
             if s.export.is_some() {
                 self.error(
                     s.name.span,
-                    format!("input struct `{}` cannot be exported; to share it, move it to its own `.struct.rein` file", s.name.value),
+                    format!(
+                        "input struct `{}` cannot be exported; to share it, move it to its own `.struct.rein` file",
+                        s.name.value
+                    ),
                 );
             }
             if !used.contains(&s.name.value) {
                 self.warning(
                     s.name.span,
-                    format!("unused struct `{}`; an inline struct is the input of the function in its file", s.name.value),
+                    format!(
+                        "unused struct `{}`; an inline struct is the input of the function in its file",
+                        s.name.value
+                    ),
                 );
             }
             self.fields(s);
@@ -593,11 +626,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A `const` that no later condition uses is a warning.
+    fn unused_consts(&mut self) {
+        let mut unused = Vec::new();
+        crate::ast::walk_stmts(&self.f.body, &mut |s| {
+            if let Stmt::Const { value, .. } = s {
+                if !self.used.contains(&value.name.value) {
+                    unused.push((value.name.span, value.name.value.clone()));
+                }
+            }
+        });
+        for (span, name) in unused {
+            self.warning(span, format!("unused const `{name}`"));
+        }
+    }
+
     /// A block has no code after a terminating statement, such as a `return` or an exhaustive `switch`.
     fn block(&mut self, stmts: &[Stmt]) {
         let (answers_mark, pending_mark) = (self.answers.len(), self.pending.len());
         self.pending.extend(stmts.iter().filter_map(|s| match s {
             Stmt::Request { response, .. } => Some(response.name.value.clone()),
+            Stmt::Const { value, .. } => Some(value.name.value.clone()),
             _ => None,
         }));
         if let Some(i) = stmts.iter().position(|s| stmt_terminates(self.f, s)) {
@@ -615,6 +664,7 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::If { cond, then, .. } => {
+                self.operands(cond);
                 self.expr(cond);
                 self.block(then);
                 if !terminates_block(self.f, then) {
@@ -665,6 +715,25 @@ impl<'a> Checker<'a> {
                 }
                 self.answers.push((**response).clone());
             }
+            Stmt::Const { value, cond, .. } => {
+                let name = value.name.value.as_str();
+                if self.f.input(name).is_some() {
+                    self.error(
+                        value.name.span,
+                        format!("`{name}` shadows a parameter; pick another name"),
+                    );
+                } else if self.names.contains(name) {
+                    self.error(value.name.span, format!("duplicate name `{name}`"));
+                }
+                self.literal_name(&value.name);
+                self.names.insert(name.to_string());
+                if let Some(doc) = &value.doc {
+                    self.tags(doc);
+                }
+                self.operands(cond);
+                self.expr(cond);
+                self.answers.push((**value).clone());
+            }
             Stmt::Return(r) => match &r.value {
                 ReturnValue::Text(_) => {}
                 ReturnValue::Ref(reference) => self.returned_ref(reference),
@@ -701,14 +770,26 @@ impl<'a> Checker<'a> {
             Err(msg) => self.error(reference.span, msg),
             Ok(Kind::Template { .. }) => self.error(
                 reference.span,
-                format!("`@{path}` is a template; import it, then call it with arguments, like `{}(...)`", path.rsplit('/').next().unwrap_or(path)),
+                format!(
+                    "`@{path}` is a template; import it, then call it with arguments, like `{}(...)`",
+                    path.rsplit('/').next().unwrap_or(path)
+                ),
             ),
             Ok(Kind::Function { params }) if !params.is_empty() => {
                 let strings = params.iter().any(|(_, t)| t.is_text());
                 let names: Vec<String> = params.into_iter().map(|(n, _)| n).collect();
-                let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
+                let message = format!(
+                    "`@{path}` takes {}, got 0; pass {}",
+                    count_args(names.len()),
+                    and_list(&names)
+                );
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
-                self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
+                self.out.push(Diagnostic {
+                    severity,
+                    span: reference.span,
+                    message,
+                    code: None,
+                });
             }
             Ok(Kind::Function { .. } | Kind::Request) => {}
         }
@@ -847,12 +928,28 @@ impl<'a> Checker<'a> {
                     None => self.unknown(n),
                     Some(InputType::Bool) => self.error(
                         n.span,
-                        format!("boolean parameter `{}` cannot be interpolated; only union parameters can go in a template", n.value),
+                        format!(
+                            "boolean parameter `{}` cannot be interpolated; only union parameters can go in a template",
+                            n.value
+                        ),
                     ),
                     Some(InputType::Struct(_)) => self.error(n.span, struct_in_use(&n.value)),
                     Some(_) => {}
                 }
             }
+        }
+    }
+
+    /// A condition with more than 2 operands is a warning. An operand is a parameter or a comparison; `!` adds none.
+    fn operands(&mut self, cond: &Expr) {
+        let n = operand_count(cond);
+        if n > MAX_OPERANDS {
+            self.warning(
+                cond.span(),
+                format!(
+                    "this condition has {n} operands; the limit is {MAX_OPERANDS}. Name a part of it with a const, like `const can_start = ready && !blocked;`"
+                ),
+            );
         }
     }
 
@@ -884,7 +981,9 @@ impl<'a> Checker<'a> {
                         format!("boolean parameter `{n}` cannot be compared; use `if ({n})` or `if (!{n})`"),
                     ),
                     Some(InputType::Choice(members)) => self.check_member(n, value, &members),
-                    Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(var.span, string_in_condition(n, &ty)),
+                    Some(ty @ (InputType::Text | InputType::Format(_))) => {
+                        self.error(var.span, string_in_condition(n, &ty))
+                    }
                     Some(InputType::Struct(_)) => self.error(var.span, struct_in_use(n)),
                 }
             }
@@ -915,7 +1014,9 @@ impl<'a> Checker<'a> {
                 subject.span,
                 format!("boolean parameter `{n}` cannot be used in a switch; use `if ({n})` or `if (!{n})`"),
             ),
-            Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(subject.span, string_in_condition(n, &ty)),
+            Some(ty @ (InputType::Text | InputType::Format(_))) => {
+                self.error(subject.span, string_in_condition(n, &ty))
+            }
             Some(InputType::Struct(_)) => self.error(subject.span, struct_in_use(n)),
             Some(InputType::Choice(members)) => {
                 let mut seen: Vec<&str> = Vec::new();

@@ -91,10 +91,18 @@ pub fn name_uses(f: &Function) -> Vec<&Spanned<String>> {
     walk_stmts(&f.body, &mut |s| match s {
         Stmt::If { cond, .. } => walk_vars(cond, &mut |v| out.push(v)),
         Stmt::Switch { subject, .. } => out.push(subject),
-        Stmt::Request { awaited: Awaited::Request { arg, .. }, .. } => value_names(arg, &mut out),
-        Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => {
-            call.args.iter().for_each(|a| value_names(&a.value, &mut out))
-        }
+        Stmt::Const { cond, .. } => walk_vars(cond, &mut |v| out.push(v)),
+        Stmt::Request {
+            awaited: Awaited::Request { arg, .. },
+            ..
+        } => value_names(arg, &mut out),
+        Stmt::Request {
+            awaited: Awaited::Call(ReturnValue::Call(call)),
+            ..
+        } => call
+            .args
+            .iter()
+            .for_each(|a| value_names(&a.value, &mut out)),
         Stmt::Request { .. } => {}
         Stmt::Return(r) => match &r.value {
             ReturnValue::Template(lit) => template_names(lit, &mut out),

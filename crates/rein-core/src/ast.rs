@@ -107,6 +107,19 @@ impl Function {
         self.inputs.iter().find(|i| i.name.value == name)
     }
 
+    /// The boolean `const` named `name`, anywhere in the body.
+    pub fn constant(&self, name: &str) -> Option<&Input> {
+        let mut found = None;
+        walk_stmts(&self.body, &mut |s| {
+            if let Stmt::Const { value, .. } = s {
+                if found.is_none() && value.name.value == name {
+                    found = Some(&**value);
+                }
+            }
+        });
+        found
+    }
+
     /// The `const` answer named `name`, anywhere in the body.
     pub fn response(&self, name: &str) -> Option<&Input> {
         let mut found = None;
@@ -407,13 +420,23 @@ pub enum Stmt {
         awaited: Awaited,
         span: Span,
     },
+    /// `const name = condition;` in a function body. A boolean the run computes from its values, never asks.
+    /// The name is a boolean for the rest of its block. `value` holds the name, its type (`boolean`) and its doc.
+    Const {
+        value: Box<Input>,
+        cond: Expr,
+        span: Span,
+    },
     Return(Spanned<ReturnValue>),
 }
 
 impl Stmt {
     pub fn span(&self) -> Span {
         match self {
-            Stmt::If { span, .. } | Stmt::Switch { span, .. } | Stmt::Request { span, .. } => *span,
+            Stmt::If { span, .. }
+            | Stmt::Switch { span, .. }
+            | Stmt::Request { span, .. }
+            | Stmt::Const { span, .. } => *span,
             Stmt::Return(r) => r.span,
         }
     }
@@ -552,7 +575,7 @@ pub fn walk_stmts<'a>(stmts: &'a [Stmt], f: &mut impl FnMut(&'a Stmt)) {
                     walk_stmts(&c.body, f);
                 }
             }
-            Stmt::Request { .. } | Stmt::Return(_) => {}
+            Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }
@@ -568,7 +591,7 @@ fn for_each_answer_mut(stmts: &mut [Stmt], f: &mut impl FnMut(&mut Input)) {
                     for_each_answer_mut(&mut c.body, f);
                 }
             }
-            Stmt::Return(_) => {}
+            Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }

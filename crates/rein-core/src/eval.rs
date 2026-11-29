@@ -40,6 +40,8 @@ struct Env<'a> {
     bindings: &'a BTreeMap<String, Binding<'a>>,
     /// True for a walk with stand-in values, which checks no format of a template argument.
     walk: bool,
+    /// The `const` values bound on the path so far, in order. Each block drops its own when it ends.
+    consts: RefCell<Vec<(String, bool)>>,
 }
 
 /// Runs `f`. `walk` is true for a walk with stand-in input values, which checks no format of a template argument.
@@ -58,7 +60,14 @@ pub fn run(
         return Err(format!("unknown input `{name}`"));
     }
     let expanded = with_struct_fields(f, inputs);
-    let env = Env { f, inputs: &expanded, bindings, answers: RefCell::new(Vec::new()), walk };
+    let env = Env {
+        f,
+        inputs: &expanded,
+        bindings,
+        answers: RefCell::new(Vec::new()),
+        walk,
+        consts: RefCell::new(Vec::new()),
+    };
     match exec(&env, &f.body) {
         Ok(Some(out)) => Ok(out),
         Ok(None) => Err("no return reached; every path must return".to_string()),
@@ -85,16 +94,31 @@ pub fn with_struct_fields(f: &Function, inputs: &HashMap<String, String>) -> Has
 pub fn holds(f: &Function, cond: &Expr, inputs: &HashMap<String, String>) -> Option<bool> {
     let bindings = BTreeMap::new();
     let answers = inputs.keys().filter_map(|k| f.response(k)).collect();
+    // The graph walk keeps each `const` value in `inputs`, as "true" or "false".
+    let consts = inputs
+        .iter()
+        .filter(|(k, _)| f.constant(k).is_some())
+        .filter_map(|(k, v)| parse_bool(k, v).ok().map(|b| (k.clone(), b)))
+        .collect();
     // A condition has no template argument, so no format check runs here.
-    let env = Env { f, inputs, bindings: &bindings, answers: RefCell::new(answers), walk: false };
+    let env = Env {
+        f,
+        inputs,
+        bindings: &bindings,
+        answers: RefCell::new(answers),
+        walk: false,
+        consts: RefCell::new(consts),
+    };
     eval(&env, cond).ok()
 }
 
-/// Runs one block. The answers it binds are dropped when it ends.
+/// Runs one block. The answers and `const` values it binds are dropped when it ends.
 fn exec<'a>(env: &Env<'a>, stmts: &'a [Stmt]) -> Eval<Option<Outcome>> {
     let mark = env.answers.borrow().len();
+    let consts = env.consts.borrow().len();
     let out = exec_stmts(env, stmts);
     env.answers.borrow_mut().truncate(mark);
+    env.consts.borrow_mut().truncate(consts);
     out
 }
 
@@ -115,6 +139,13 @@ fn exec_stmts<'a>(env: &Env<'a>, stmts: &'a [Stmt]) -> Eval<Option<Outcome>> {
                 };
                 check_answer(env.f, response, raw)?;
                 env.answers.borrow_mut().push(response);
+                None
+            }
+            Stmt::Const { value, cond, .. } => {
+                let found = eval(env, cond)?;
+                env.consts
+                    .borrow_mut()
+                    .push((value.name.value.clone(), found));
                 None
             }
             Stmt::Return(r) => Some(returned(env, &r.value)?),
@@ -269,6 +300,15 @@ fn target(env: &Env, reference: &str) -> Eval<String> {
 fn eval(env: &Env, e: &Expr) -> Eval<bool> {
     match e {
         Expr::Var(v) => {
+            if let Some((_, found)) = env
+                .consts
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == v.value)
+            {
+                return Ok(*found);
+            }
             let input = declared(env, &v.value)?;
             match input.ty {
                 InputType::Text | InputType::Format(_) => Err(Stop::Error(string_in_condition(&v.value, &input.ty))),
@@ -336,9 +376,15 @@ pub fn struct_values(name: &str, s: &Struct, raw: &str) -> Result<Vec<(String, S
     let example = fields.iter().map(|f| format!("\"{f}\": ...")).collect::<Vec<_>>().join(", ");
     let map = match serde_json::from_str(raw) {
         Ok(serde_json::Value::Object(map)) => map,
-        Ok(_) => return Err(format!("the answer `{name}` must be a JSON object, like {{{example}}}; got `{raw}`")),
+        Ok(_) => {
+            return Err(format!(
+                "the answer `{name}` must be a JSON object, like {{{example}}}; got `{raw}`"
+            ))
+        }
         Err(e) => {
-            return Err(format!("the answer `{name}` is not valid JSON ({e}): `{raw}`; give a JSON object, like {{{example}}}"))
+            return Err(format!(
+                "the answer `{name}` is not valid JSON ({e}): `{raw}`; give a JSON object, like {{{example}}}"
+            ))
         }
     };
     if let Some(extra) = map.keys().find(|k| !fields.contains(&k.as_str())) {
@@ -416,7 +462,9 @@ fn bool_compared(name: &str) -> Stop {
 }
 
 fn bool_in_switch(name: &str) -> Stop {
-    Stop::Error(format!("boolean parameter `{name}` cannot be used in a switch; use `if ({name})` or `if (!{name})`"))
+    Stop::Error(format!(
+        "boolean parameter `{name}` cannot be used in a switch; use `if ({name})` or `if (!{name})`"
+    ))
 }
 
 #[cfg(test)]
