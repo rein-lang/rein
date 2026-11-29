@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler, ServiceExt};
 use rein_core::step::StepResponse;
 use schemars::JsonSchema;
@@ -14,10 +15,14 @@ use serde_json::{json, Value};
 use crate::programs;
 use crate::run_log::Log;
 use crate::saved_run;
+use crate::stale_binary;
+
+const STALE_NOTICE: &str = "rein was upgraded on disk; reconnect the MCP server (/mcp) to use the new version";
 
 #[derive(Clone)]
 struct Host {
     log: Arc<Mutex<Log>>,
+    binary: Option<Arc<stale_binary::Watch>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -68,65 +73,85 @@ impl Host {
     fn new() -> Host {
         let mut log = Log::process("mcp");
         log.announce();
-        Host { log: Arc::new(Mutex::new(log)) }
+        Host { log: Arc::new(Mutex::new(log)), binary: stale_binary::Watch::new().map(Arc::new) }
     }
 
     fn log(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Wraps a tool outcome, adding the stale-binary notice as a second content item when the binary was replaced.
+    fn reply(&self, out: Result<String, String>) -> CallToolResult {
+        with_notice(out, self.binary.as_ref().is_some_and(|b| b.replaced()))
+    }
+}
+
+/// The result text is never changed, so JSON and plain text stay as they are; the notice is a separate text item.
+fn with_notice(out: Result<String, String>, stale: bool) -> CallToolResult {
+    let (text, is_err) = match out {
+        Ok(t) => (t, false),
+        Err(t) => (t, true),
+    };
+    let mut content = vec![ContentBlock::text(text)];
+    if stale {
+        content.push(ContentBlock::text(format!("notice: {STALE_NOTICE}")));
+    }
+    if is_err { CallToolResult::error(content) } else { CallToolResult::success(content) }
 }
 
 #[tool_router]
 impl Host {
     #[tool(description = "List the Rein programs: name, description, and first_step, the step a new run starts on. Pick a program by what it does.")]
-    fn rein_programs(&self) -> String {
-        Value::Array(programs::catalog()).to_string()
+    fn rein_programs(&self) -> CallToolResult {
+        self.reply(Ok(Value::Array(programs::catalog()).to_string()))
     }
 
     #[tool(description = "Return the source of a Rein program: its manifest and every .rein file.")]
-    fn rein_show(&self, Parameters(Name { name }): Parameters<Name>) -> Result<String, String> {
-        programs::source(&name)
+    fn rein_show(&self, Parameters(Name { name }): Parameters<Name>) -> CallToolResult {
+        self.reply(programs::source(&name))
     }
 
     #[tool(description = "Start a Rein program as a saved run. Pass its inputs once here: the run keeps them, so later calls send only answers. Returns `run` (the run id) and the first step. Answer each question or request with rein_answer until kind is done, then do the done instruction.")]
-    fn rein_start(&self, Parameters(Start { name, inputs, verbose }): Parameters<Start>) -> Result<String, String> {
+    fn rein_start(&self, Parameters(Start { name, inputs, verbose }): Parameters<Start>) -> CallToolResult {
         let (run, entry, first) = saved_run::start(&name, inputs);
         self.log().start(run.as_deref(), Some(&name), &entry, &first);
         if matches!(first, StepResponse::Error { .. }) {
-            return Err(saved_run::value(None, &first, verbose).to_string());
+            return self.reply(Err(saved_run::value(None, &first, verbose).to_string()));
         }
-        Ok(saved_run::value(run.as_deref(), &first, verbose).to_string())
+        self.reply(Ok(saved_run::value(run.as_deref(), &first, verbose).to_string()))
     }
 
     #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. The run keeps its inputs and earlier answers, so send only the new answer.")]
-    fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> Result<String, String> {
+    fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> CallToolResult {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
         if key.is_empty() && matches!(next, StepResponse::Error { .. }) {
             return Err(saved_run::value(Some(&run_id), &next, verbose).to_string());
         }
         self.log().answer(&run_id, &key, &value, &next);
-        Ok(saved_run::value(Some(&run_id), &next, verbose).to_string())
+        self.reply(Ok(saved_run::value(Some(&run_id), &next, verbose).to_string()))
     }
 
     #[tool(description = "Return the step a run waits on, computed from its saved inputs and answers.")]
-    fn rein_status(&self, Parameters(Status { run_id, verbose }): Parameters<Status>) -> Result<String, String> {
+    fn rein_status(&self, Parameters(Status { run_id, verbose }): Parameters<Status>) -> CallToolResult {
         let step = saved_run::status(&run_id);
         if matches!(step, StepResponse::Error { .. }) {
-            return Err(saved_run::value(Some(&run_id), &step, verbose).to_string());
+            return self.reply(Err(saved_run::value(Some(&run_id), &step, verbose).to_string()));
         }
-        Ok(saved_run::value(Some(&run_id), &step, verbose).to_string())
+        self.reply(Ok(saved_run::value(Some(&run_id), &step, verbose).to_string()))
     }
 
     #[tool(description = "Stop a run and delete its saved file.")]
-    fn rein_stop(&self, Parameters(RunId { run_id }): Parameters<RunId>) -> Result<String, String> {
-        saved_run::stop(&run_id)?;
+    fn rein_stop(&self, Parameters(RunId { run_id }): Parameters<RunId>) -> CallToolResult {
+        if let Err(e) = saved_run::stop(&run_id) {
+            return self.reply(Err(e));
+        }
         self.log().stop(&run_id);
-        Ok(json!({"run": run_id, "stopped": true}).to_string())
+        self.reply(Ok(json!({"run": run_id, "stopped": true}).to_string()))
     }
 
     #[tool(description = "List the saved runs, each with the step it waits on and its program.")]
-    fn rein_list(&self) -> String {
-        Value::Array(saved_run::list()).to_string()
+    fn rein_list(&self) -> CallToolResult {
+        self.reply(Ok(Value::Array(saved_run::list()).to_string()))
     }
 }
 
@@ -158,3 +183,7 @@ pub fn serve() -> u8 {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_tests.rs"]
+mod tests;
