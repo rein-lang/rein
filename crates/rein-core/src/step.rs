@@ -600,11 +600,16 @@ fn missing_input(name: &str) -> String {
     format!("missing input `{name}`; give it with --input {name}=<value>")
 }
 
-/// The entry's `string` inputs must all be given, and no other name may be. Checked before the flow runs. A walk
-/// (`walk`) checks no format of a given value.
+/// The entry's `string` inputs must all be given. A string-literal union input may be given too, as one of its
+/// members; one not given is asked. No other name may be given. Checked before the flow runs. A walk (`walk`)
+/// checks no format of a given value.
 fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: bool) -> Result<(), String> {
-    if let Some(name) = given.keys().find(|k| !entry.text_inputs().any(|i| i.name.value == **k)) {
-        return Err(format!("unknown input `{name}`"));
+    for (name, value) in given {
+        match entry.input(name) {
+            Some(input) if input.ty.is_text() => {}
+            Some(input) if matches!(input.ty, InputType::Choice(_)) => eval::check_value(entry, input, value)?,
+            _ => return Err(format!("unknown input `{name}`")),
+        }
     }
     if let Some(input) = entry.text_inputs().find(|i| !given.contains_key(&i.name.value)) {
         return Err(missing_input(&input.name.value));
