@@ -121,3 +121,14 @@ fn a_saved_run_keeps_its_inputs_across_a_server_restart() {
     drop(client);
     second_server.wait().unwrap();
 }
+
+#[test]
+fn rein_answer_on_an_unknown_run_is_an_mcp_error() {
+    let saved = saved_dir("unknown");
+    let (mut server, mut client) = serve(&saved);
+    let reply = client.request("tools/call", json!({"name": "rein_answer", "arguments": {"run_id": "run-nope", "value": "x"}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("unknown run"), "{reply}");
+    drop(client);
+    server.wait().unwrap();
+}

@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rein_core::project::Project;
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
@@ -33,6 +34,9 @@ struct Saved {
     inputs: BTreeMap<String, String>,
     #[serde(default)]
     answers: Answers,
+    /// Digest of the program source at start. Empty in a file saved before digests existed: no check then.
+    #[serde(default)]
+    digest: String,
 }
 
 /// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
@@ -46,7 +50,7 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
         Ok((project, _)) => project,
         Err(message) => return (None, entry, invalid_request(message)),
     };
-    let saved = Saved { run: new_id(), program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new() };
+    let saved = Saved { run: new_id(), program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new(), digest: digest(&project) };
     let first = evaluate(&project, &saved);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
@@ -60,17 +64,28 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
 /// The step a run waits on, computed now from the saved inputs and answers.
 pub fn status(run: &str) -> StepResponse {
     match open(run) {
-        Ok((saved, project)) => evaluate(&project, &saved),
+        Ok((saved, project)) => match changed(&saved, &project) {
+            Some(error) => error,
+            None => evaluate(&project, &saved),
+        },
         Err(message) => invalid_request(message),
     }
 }
 
 /// Adds answers to a run and steps it. An answer that fails leaves the file as it was, and returns the error.
 pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
+    // The lock covers read, add and write, so two answers cannot lose one.
+    let _lock = match Lock::take(run) {
+        Ok(lock) => lock,
+        Err(message) => return invalid_request(message),
+    };
     let (mut saved, project) = match open(run) {
         Ok(found) => found,
         Err(message) => return invalid_request(message),
     };
+    if let Some(error) = changed(&saved, &project) {
+        return error;
+    }
     if evaluate(&project, &saved).asked().is_none() {
         return invalid_request(ENDED);
     }
@@ -223,12 +238,65 @@ fn read(run: &str) -> Result<Saved, String> {
 fn write(saved: &Saved) -> Result<(), String> {
     let folder = dir()?;
     make_folder(&folder)?;
-    let tmp = folder.join(format!("{}.tmp", saved.run));
+    // A name of its own per write, so concurrent writers never share a temp file.
+    let tmp = folder.join(format!("{}.{}-{}.tmp", saved.run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let text = serde_json::to_string(saved).map_err(|e| e.to_string())?;
-    open_private(&tmp)?
-        .write_all(text.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, file(&saved.run)?).map_err(|e| format!("cannot save run `{}`: {e}", saved.run))
+    let result = open_private(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", tmp.display())))
+        .and_then(|()| fs::rename(&tmp, file(&saved.run)?).map_err(|e| format!("cannot save run `{}`: {e}", saved.run)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// An exclusive lock on one run, a file made with `create_new` and removed on drop.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(run: &str) -> Result<Lock, String> {
+        let folder = dir()?;
+        make_folder(&folder)?;
+        let path = file(run)?.with_extension("lock");
+        for _ in 0..500 {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Lock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // shortcut: a lock older than 30 s is taken as left by a crash; a slow holder could lose it.
+                    let age = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                    if age.is_some_and(|age| age > Duration::from_secs(30)) {
+                        let _ = fs::remove_file(&path);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(format!("cannot lock run `{run}`: {e}")),
+            }
+        }
+        Err(format!("run `{run}` is locked by another call; try again"))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A digest of the program source, to see an edit after the run started.
+// shortcut: hashes this project's files only, not linked programs, and `DefaultHasher` may differ between Rust versions.
+fn digest(project: &Project) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (name, file) in &project.files {
+        (name, &file.text).hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// An error step when the program source differs from the one the run started with.
+fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
+    (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
+        invalid_request(format!("the program changed since run `{}` started; stop it and start a new run", saved.run))
+    })
 }
 
 /// Opens a file for writing only by the user. The answers may hold private values.
