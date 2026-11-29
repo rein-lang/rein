@@ -125,7 +125,7 @@ impl Host {
     fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> CallToolResult {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
         if key.is_empty() && matches!(next, StepResponse::Error { .. }) {
-            return Err(saved_run::value(Some(&run_id), &next, verbose).to_string());
+            return self.reply(Err(saved_run::value(Some(&run_id), &next, verbose).to_string()));
         }
         self.log().answer(&run_id, &key, &value, &next);
         self.reply(Ok(saved_run::value(Some(&run_id), &next, verbose).to_string()))

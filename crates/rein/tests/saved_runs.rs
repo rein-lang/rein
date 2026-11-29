@@ -135,8 +135,9 @@ fn concurrent_answers_to_one_key_let_exactly_one_win() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     // Without the lock, several read the same file and each writes its own answer.
-    let twice = outcomes.iter().filter(|o| o["message"].as_str().is_some_and(|m| m.contains("given twice"))).count();
-    assert_eq!(twice, 7, "{outcomes:?}");
+    // The winner may end the run, so a loser is any error step: "given twice" or "the run has ended".
+    let losers = outcomes.iter().filter(|o| o["kind"] == "error").count();
+    assert_eq!(losers, 7, "{outcomes:?}");
     let leftovers: Vec<_> = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(leftovers.len(), 1, "{leftovers:?}");
 }
