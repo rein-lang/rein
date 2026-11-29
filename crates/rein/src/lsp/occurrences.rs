@@ -68,13 +68,13 @@ pub fn target(project: &Project, from: &str, key: &str) -> Option<String> {
     }
 }
 
-/// The parameters of `f`, then its `const` answers, in file order.
+/// The parameters of `f`, then its `const` answers and boolean consts, in file order.
 pub fn declarations(f: &Function) -> Vec<&Input> {
     let mut out: Vec<&Input> = f.inputs.iter().collect();
-    walk_stmts(&f.body, &mut |s| {
-        if let Stmt::Request { response, .. } = s {
-            out.push(response);
-        }
+    walk_stmts(&f.body, &mut |s| match s {
+        Stmt::Request { response, .. } => out.push(response),
+        Stmt::Const { value, .. } => out.push(&**value),
+        _ => {}
     });
     out
 }
