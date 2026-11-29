@@ -54,3 +54,18 @@ fn value_leaves_out_answers_and_trace_unless_verbose() {
     let full = value(Some("r"), &step, true);
     assert!(full["answers"].is_object() && full["trace"].is_array(), "{full}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_folder_and_file_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("rein-modes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("saved");
+    super::make_folder(&folder).unwrap();
+    let path = folder.join("f.json");
+    super::open_private(&path).unwrap();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
+    std::fs::remove_dir_all(&base).unwrap();
+}

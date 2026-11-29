@@ -642,7 +642,6 @@ pub(crate) fn inputs_of(function: &str, answers: &Answers) -> HashMap<String, St
         .collect()
 }
 
-/// A response for a request that cannot be stepped, such as bad JSON. It carries no answers.
 impl StepResponse {
     /// The key this step waits on. `None` when the run ended or failed.
     pub fn asked(&self) -> Option<&str> {
@@ -653,6 +652,7 @@ impl StepResponse {
     }
 }
 
+/// A response for a request that cannot be stepped, such as bad JSON. It carries no answers.
 pub fn invalid_request(message: impl Into<String>) -> StepResponse {
     StepResponse::Error {
         version: PROTOCOL_VERSION,

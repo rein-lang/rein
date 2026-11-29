@@ -114,3 +114,45 @@ fn a_run_id_that_leaves_the_folder_is_refused() {
     assert_eq!(code, 1, "{out}");
     assert!(out["message"].as_str().unwrap().contains("invalid run id"), "{out}");
 }
+
+/// The run id of a started `pr-handling` run.
+fn start_pr(saved: &Path) -> String {
+    let (_, start) = rein(saved, &["start", "pr-handling", "--input", "pr=https://github.com/o/r/pull/1"]);
+    start["run"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn concurrent_answers_to_one_key_let_exactly_one_win() {
+    let saved = scratch("concurrent");
+    let run = start_pr(&saved);
+    let outcomes: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let (saved, run) = (&saved, &run);
+                scope.spawn(move || rein(saved, &["answer", run, if i % 2 == 0 { "main.draft=yes" } else { "main.draft=no" }]).1)
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    // Without the lock, several read the same file and each writes its own answer.
+    let twice = outcomes.iter().filter(|o| o["message"].as_str().is_some_and(|m| m.contains("given twice"))).count();
+    assert_eq!(twice, 7, "{outcomes:?}");
+    let leftovers: Vec<_> = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+}
+
+#[test]
+fn a_changed_program_digest_is_an_error_on_status_and_answer() {
+    let saved = scratch("digest");
+    let run = start_pr(&saved);
+    let path = saved.join(format!("{run}.json"));
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(!file["digest"].as_str().unwrap().is_empty(), "{file}");
+    file["digest"] = "0000000000000000".into();
+    std::fs::write(&path, file.to_string()).unwrap();
+    for args in [vec!["status", &run], vec!["answer", &run, "main.draft=no"]] {
+        let (code, step) = rein(&saved, &args);
+        assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
+        assert!(step["message"].as_str().unwrap().contains("program changed"), "{step}");
+    }
+}

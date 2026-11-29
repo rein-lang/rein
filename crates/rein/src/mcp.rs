@@ -101,6 +101,9 @@ impl Host {
     #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. The run keeps its inputs and earlier answers, so send only the new answer.")]
     fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> Result<String, String> {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
+        if key.is_empty() && matches!(next, StepResponse::Error { .. }) {
+            return Err(saved_run::value(Some(&run_id), &next, verbose).to_string());
+        }
         self.log().answer(&run_id, &key, &value, &next);
         Ok(saved_run::value(Some(&run_id), &next, verbose).to_string())
     }
