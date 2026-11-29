@@ -121,43 +121,49 @@ pub fn list() -> Vec<Value> {
     runs.iter()
         .filter_map(|run| {
             let (saved, project) = open(run).ok()?;
-            let mut v = value(Some(run), &evaluate(&project, &saved));
+            let mut v = value(Some(run), &evaluate(&project, &saved), true);
             v["program"] = saved.program.into();
             Some(v)
         })
         .collect()
 }
 
-/// The step as JSON, with the run id added as `run`.
-pub fn value(run: Option<&str>, step: &StepResponse) -> Value {
+/// The step as JSON, with the run id added as `run`. Without `verbose`, the saved `answers` and the `trace` are left out.
+pub fn value(run: Option<&str>, step: &StepResponse, verbose: bool) -> Value {
     let mut v = serde_json::to_value(step).unwrap_or_default();
-    if let (Some(id), Some(map)) = (run, v.as_object_mut()) {
-        map.insert("run".into(), id.into());
+    if let Some(map) = v.as_object_mut() {
+        if let Some(id) = run {
+            map.insert("run".into(), id.into());
+        }
+        if !verbose {
+            map.remove("answers");
+            map.remove("trace");
+        }
     }
     v
 }
 
 /// `rein start PROGRAM --input name=value ...`: prints the run id and the first step as JSON.
-pub fn start_cli(program: &str, inputs: &[String]) -> u8 {
+pub fn start_cli(program: &str, inputs: &[String], verbose: bool) -> u8 {
     match pairs(inputs, "--input", "name=value") {
-        Err(message) => print(None, &invalid_request(message)),
+        Err(message) => print(None, &invalid_request(message), verbose),
         Ok(inputs) => {
             let (run, _, first) = start(program, inputs);
-            print(run.as_deref(), &first)
+            print(run.as_deref(), &first, verbose)
         }
     }
 }
 
 /// `rein status RUN`: prints the step the run waits on as JSON.
-pub fn status_cli(run: &str) -> u8 {
-    print(Some(run), &status(run))
+pub fn status_cli(run: &str, verbose: bool) -> u8 {
+    print(Some(run), &status(run), verbose)
 }
 
 /// `rein answer RUN key=value ...`: prints the next step as JSON.
-pub fn answer_cli(run: &str, answers: &[String]) -> u8 {
+pub fn answer_cli(run: &str, answers: &[String], verbose: bool) -> u8 {
     match pairs(answers, "answer", "key=value") {
-        Err(message) => print(Some(run), &invalid_request(message)),
-        Ok(given) => print(Some(run), &answer(run, given)),
+        Err(message) => print(Some(run), &invalid_request(message), verbose),
+        Ok(given) => print(Some(run), &answer(run, given), verbose),
     }
 }
 
@@ -168,12 +174,12 @@ pub fn stop_cli(run: &str) -> u8 {
             println!("{}", json!({"run": run, "stopped": true}));
             0
         }
-        Err(message) => print(Some(run), &invalid_request(message)),
+        Err(message) => print(Some(run), &invalid_request(message), true),
     }
 }
 
-fn print(run: Option<&str>, step: &StepResponse) -> u8 {
-    println!("{}", value(run, step));
+fn print(run: Option<&str>, step: &StepResponse, verbose: bool) -> u8 {
+    println!("{}", value(run, step, verbose));
     exit_code(step)
 }
 

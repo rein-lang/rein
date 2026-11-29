@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use common::Client;
-use serde_json::{json, Value};
+use serde_json::json;
 
 /// A scratch folder for saved runs, emptied first, so runs from an earlier test do not show up here.
 fn saved_dir(name: &str) -> PathBuf {
@@ -73,10 +73,12 @@ fn mcp_host_walks_support_ticket_to_done_and_keeps_the_run_on_a_bad_answer() {
         "a bad answer keeps the run waiting on the same key"
     );
 
-    let mut last = Value::Null;
-    for value in ["no", "how_to", "yes", "yes"] {
-        last = client.call("rein_answer", json!({"run_id": run, "value": value}));
+    for value in ["no", "how_to", "yes"] {
+        let last = client.call("rein_answer", json!({"run_id": run, "value": value}));
+        assert!(last.get("answers").is_none() && last.get("trace").is_none(), "{last}");
     }
+    let last = client.call("rein_answer", json!({"run_id": run, "value": "yes", "verbose": true}));
+    assert!(last["answers"].is_object(), "{last}");
     assert_eq!(last["kind"], "done", "{last}");
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
@@ -109,7 +111,7 @@ fn a_saved_run_keeps_its_inputs_across_a_server_restart() {
 
     let status = client.call("rein_status", json!({"run_id": run}));
     assert_eq!(status["key"], "main.task", "{status}");
-    let next = client.call("rein_answer", json!({"run_id": run, "value": "review"}));
+    let next = client.call("rein_answer", json!({"run_id": run, "value": "review", "verbose": true}));
     assert_eq!(next["key"], "review.own_pr", "{next}");
     assert_eq!(next["trace"], json!(["main", "review"]), "{next}");
 

@@ -33,6 +33,9 @@ struct Start {
     /// Values of the program's string, format and schema inputs, by name. Give them once here. The run keeps them.
     #[serde(default)]
     inputs: BTreeMap<String, String>,
+    /// Return the saved answers and the trace as well. Off by default, because they grow each step.
+    #[serde(default)]
+    verbose: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -47,6 +50,18 @@ struct Answer {
     run_id: String,
     /// The answer to the key the run waits on: yes, no, or one of the options.
     value: String,
+    /// Return the saved answers and the trace as well. Off by default, because they grow each step.
+    #[serde(default)]
+    verbose: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Status {
+    /// The run id that rein_start returned.
+    run_id: String,
+    /// Return the saved answers and the trace as well. Off by default, because they grow each step.
+    #[serde(default)]
+    verbose: bool,
 }
 
 impl Host {
@@ -74,29 +89,29 @@ impl Host {
     }
 
     #[tool(description = "Start a Rein program as a saved run. Pass its inputs once here: the run keeps them, so later calls send only answers. Returns `run` (the run id) and the first step. Answer each question or request with rein_answer until kind is done, then do the done instruction.")]
-    fn rein_start(&self, Parameters(Start { name, inputs }): Parameters<Start>) -> Result<String, String> {
+    fn rein_start(&self, Parameters(Start { name, inputs, verbose }): Parameters<Start>) -> Result<String, String> {
         let (run, entry, first) = saved_run::start(&name, inputs);
         self.log().start(run.as_deref(), Some(&name), &entry, &first);
         if matches!(first, StepResponse::Error { .. }) {
-            return Err(saved_run::value(None, &first).to_string());
+            return Err(saved_run::value(None, &first, verbose).to_string());
         }
-        Ok(saved_run::value(run.as_deref(), &first).to_string())
+        Ok(saved_run::value(run.as_deref(), &first, verbose).to_string())
     }
 
     #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. The run keeps its inputs and earlier answers, so send only the new answer.")]
-    fn rein_answer(&self, Parameters(Answer { run_id, value }): Parameters<Answer>) -> Result<String, String> {
+    fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> Result<String, String> {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
         self.log().answer(&run_id, &key, &value, &next);
-        Ok(saved_run::value(Some(&run_id), &next).to_string())
+        Ok(saved_run::value(Some(&run_id), &next, verbose).to_string())
     }
 
     #[tool(description = "Return the step a run waits on, computed from its saved inputs and answers.")]
-    fn rein_status(&self, Parameters(RunId { run_id }): Parameters<RunId>) -> Result<String, String> {
+    fn rein_status(&self, Parameters(Status { run_id, verbose }): Parameters<Status>) -> Result<String, String> {
         let step = saved_run::status(&run_id);
         if matches!(step, StepResponse::Error { .. }) {
-            return Err(saved_run::value(Some(&run_id), &step).to_string());
+            return Err(saved_run::value(Some(&run_id), &step, verbose).to_string());
         }
-        Ok(saved_run::value(Some(&run_id), &step).to_string())
+        Ok(saved_run::value(Some(&run_id), &step, verbose).to_string())
     }
 
     #[tool(description = "Stop a run and delete its saved file.")]
