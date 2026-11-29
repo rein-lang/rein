@@ -450,6 +450,18 @@ fn import_named_like_a_const_is_an_error() {
 }
 
 #[test]
+fn import_named_like_a_boolean_const_is_an_error() {
+    let main = "import { review } from \"./review\";\n\n/** Entry. */\nexport default function main(/** Ready? */ ready: boolean) {\n  /** Review? */\n  const review = ready;\n  if (review) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let project = project_of(&[("review", REVIEW), ("main", main)]);
+    let diags = project.check();
+    assert!(
+        has(&diags["main"], Severity::Warning, "import `review` clashes with the const `review`"),
+        "{:?}",
+        diags["main"]
+    );
+}
+
+#[test]
 fn aliased_import_of_a_destructured_field_name_is_clean() {
     let main = format!(
         "import {{ review as openReview }} from \"./review\";\n{INPUT}\n/** Entry. */\nexport default function main({{ review }}: Input) {{\n  return openReview;\n}}\n"
