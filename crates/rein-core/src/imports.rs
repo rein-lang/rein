@@ -139,7 +139,8 @@ pub fn clash(imports: &[Import], f: &Function) -> Option<Diagnostic> {
 }
 
 /// The names that the file's own declarations hold, each with its kind for a message: each parameter and each field
-/// of a struct parameter, each `const` answer, and each struct. An import's local name must not be one of them.
+/// of a struct parameter, each `const` answer and boolean const, and each struct. An import's local name must not be
+/// one of them.
 pub fn own_names(f: &Function) -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     for param in &f.params {
@@ -148,10 +149,10 @@ pub fn own_names(f: &Function) -> Vec<(String, &'static str)> {
             Param::Struct(s) => out.extend(s.fields.iter().map(|field| (field.value.clone(), "parameter"))),
         }
     }
-    walk_stmts(&f.body, &mut |s| {
-        if let Stmt::Request { response, .. } = s {
-            out.push((response.name.value.clone(), "const"));
-        }
+    walk_stmts(&f.body, &mut |s| match s {
+        Stmt::Request { response, .. } => out.push((response.name.value.clone(), "const")),
+        Stmt::Const { value, .. } => out.push((value.name.value.clone(), "const")),
+        _ => {}
     });
     out.extend(f.structs.iter().map(|s| (s.name.value.clone(), "struct")));
     out

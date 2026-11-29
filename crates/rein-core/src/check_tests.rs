@@ -1509,3 +1509,27 @@ fn two_operands_in_an_if_are_clean() {
         "  if (a && b) {\n    return `yes`;\n  }\n  return `no`;",
     ));
 }
+
+#[test]
+fn a_const_declared_twice_is_a_duplicate_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** B? */\n  const b = a;\n  /** B again? */\n  const b = a;\n  if (b) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "duplicate name `b`";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_named_like_a_parameter_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** A again? */\n  const a = a;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`a` shadows a parameter; pick another name";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_used_before_its_declaration_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** First? */\n  const first = second;\n  /** Second? */\n  const second = a;\n  if (first) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`second` is used before it is declared";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
