@@ -423,3 +423,34 @@ fn string_input_in_a_condition_is_an_error() {
         Err("`pr` is a string input; a condition cannot read it".into())
     );
 }
+
+#[test]
+fn boolean_const_passed_by_name_passes_its_value() {
+    let f = func(
+        r#"import { next } from "./next";
+
+/** d */
+export default function f(
+  /** Ready */ ready: boolean,
+  /** Blocked */ blocked: boolean,
+) {
+  const can_start = ready && !blocked;
+  return next(flag=can_start);
+}"#,
+    );
+    let bindings = BTreeMap::from([("./next".to_string(), Binding::Function("next".into()))]);
+    let hand_off = |flag: &str| {
+        Ok(Outcome::Ref {
+            target: "next".into(),
+            args: vec![("flag".into(), flag.into())],
+        })
+    };
+    assert_eq!(
+        run(&f, &inputs(&[("ready", "true"), ("blocked", "false")]), &bindings, false),
+        hand_off("true")
+    );
+    assert_eq!(
+        run(&f, &inputs(&[("ready", "true"), ("blocked", "true")]), &bindings, false),
+        hand_off("false")
+    );
+}

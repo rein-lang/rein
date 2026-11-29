@@ -1472,6 +1472,33 @@ fn edits_of(root: &Path, edit: &Value) -> EditSummary {
 }
 
 #[test]
+fn rename_a_boolean_const_renames_its_declaration_and_uses() {
+    let flow = "/** Flow. */\nexport default function flow(\n  /** Ready */ ready: boolean,\n) {\n  /** Ready to start. */\n  const can_start = ready;\n  if (can_start) {\n    return `go`;\n  }\n  return `wait`;\n}\n";
+    let root = import_project("rename-const", &[("flow.rein", flow)]);
+    let mut server = start_with_file_renames();
+    let file = open_file(&mut server, &root, "flow.rein");
+
+    let mut params = at(&file, 5, 10);
+    params["newName"] = json!("go_ahead");
+    let edit = server.request(2, "textDocument/rename", params);
+    let renamed = |s: Spot| (s, "go_ahead".to_string());
+    assert_eq!(
+        edits_of(&root, &edit["result"]),
+        (
+            vec![
+                renamed(spot("flow.rein", 5, 8, 5, 17)),
+                renamed(spot("flow.rein", 6, 6, 6, 15)),
+            ],
+            vec![]
+        ),
+        "{edit}"
+    );
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn rename_a_parameter_updates_named_arguments() {
     let root = support_ticket_project("rename_a_parameter_updates_named_arguments");
     let mut server = start_with_file_renames();
