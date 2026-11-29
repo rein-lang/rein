@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{dir_from, file, value};
+use super::{dir_from, file, fnv1a, value};
 use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
@@ -68,4 +68,12 @@ fn the_folder_and_file_are_private_to_the_user() {
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn the_digest_algorithm_is_pinned_to_fnv1a() {
+    // Published 64-bit FNV-1a vectors. A change here would break every saved run.
+    assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
+    assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+    assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
 }

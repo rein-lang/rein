@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -283,13 +282,21 @@ impl Drop for Lock {
 }
 
 /// A digest of the program source, to see an edit after the run started.
-// shortcut: hashes this project's files only, not linked programs, and `DefaultHasher` may differ between Rust versions.
+// shortcut: hashes this project's files only, not linked programs.
 fn digest(project: &Project) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut bytes = Vec::new();
     for (name, file) in &project.files {
-        (name, &file.text).hash(&mut hasher);
+        for part in [name, &file.text] {
+            bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(part.as_bytes());
+        }
     }
-    format!("{:016x}", hasher.finish())
+    format!("{:016x}", fnv1a(&bytes))
+}
+
+/// 64-bit FNV-1a. Fixed by specification, so a saved digest stays valid across Rust versions (unlike `DefaultHasher`).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
 }
 
 /// An error step when the program source differs from the one the run started with.
