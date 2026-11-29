@@ -1419,3 +1419,117 @@ fn true_and_false_are_not_names() {
     let answer = "/** F. */\nexport default async function f() {\n  /** Ok? */\n  const false: boolean = await request(`Ask.`);\n  return `b`;\n}\n";
     expect_diag(answer, Severity::Error, "`false` is a boolean literal; pick another name");
 }
+
+/// A function with a struct parameter of two boolean fields `a` and `b`, and `body` as its statements.
+fn two(body: &str) -> String {
+    format!(
+        "interface Input {{\n  /** A */\n  a: boolean;\n  /** B */\n  b: boolean;\n}}\n\n/** F. */\nexport default function f({{ a, b }}: Input) {{\n{body}\n}}\n"
+    )
+}
+
+#[test]
+fn boolean_const_is_clean() {
+    clean(&two(
+        "  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn duplicate_const_name() {
+    let src = two("  const both = a && b;\n  const both = a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "duplicate name `both`");
+}
+
+#[test]
+fn const_shadowing_a_parameter() {
+    let src = two("  const a = b;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "`a` shadows a parameter");
+}
+
+#[test]
+fn const_used_before_its_declaration() {
+    let src = two("  if (both) {\n    return `yes`;\n  }\n  const both = a && b;\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Error,
+        "`both` is used before it is declared",
+    );
+}
+
+#[test]
+fn const_of_a_union_needs_a_comparison() {
+    let src = "/** F. */\nexport default function f(\n  /** Which? */\n  kind: \"a\" | \"b\",\n) {\n  const same = kind;\n  if (same) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    expect_diag(
+        src,
+        Severity::Error,
+        "union parameter `kind` needs a comparison",
+    );
+}
+
+#[test]
+fn unused_const_is_a_warning() {
+    expect_diag(
+        &two("  const both = a && b;\n  return `no`;"),
+        Severity::Warning,
+        "unused const `both`",
+    );
+}
+
+#[test]
+fn three_operands_in_an_if_warn() {
+    let src = two("  if ((a && b) || a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn three_operands_in_a_const_value_warn() {
+    let src =
+        two("  const both = (a && b) || a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn negation_does_not_count_as_an_operand() {
+    clean(&two(
+        "  if (!(a || b)) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn two_operands_in_an_if_are_clean() {
+    clean(&two(
+        "  if (a && b) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn a_const_declared_twice_is_a_duplicate_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** B? */\n  const b = a;\n  /** B again? */\n  const b = a;\n  if (b) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "duplicate name `b`";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_named_like_a_parameter_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** A again? */\n  const a = a;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`a` shadows a parameter; pick another name";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_used_before_its_declaration_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** First? */\n  const first = second;\n  /** Second? */\n  const second = a;\n  if (first) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`second` is used before it is declared";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}

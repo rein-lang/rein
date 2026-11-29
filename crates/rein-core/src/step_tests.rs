@@ -1347,3 +1347,20 @@ fn format_without_a_local_declaration_still_checks_its_value() {
     let StepResponse::Done { instruction, .. } = step(&p, &req_with("main", &[], &[("day", "2026-11-23")])) else { panic!("not done") };
     assert!(instruction.ends_with("Task: Plan 2026-11-23."), "{instruction}");
 }
+
+#[test]
+fn const_decides_the_step_and_its_warning_does_not_block() {
+    let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
+    let p = project(&[("main.rein", src)]);
+    let res = step(
+        &p,
+        &req(
+            "main",
+            &[("main.a", "true"), ("main.b", "false"), ("main.c", "true")],
+        ),
+    );
+    assert!(
+        matches!(&res, StepResponse::Done { instruction, .. } if instruction == "go"),
+        "{res:?}"
+    );
+}

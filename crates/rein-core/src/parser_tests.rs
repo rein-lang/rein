@@ -591,3 +591,40 @@ fn for_each_input_visits_every_copy_of_a_struct_field() {
     assert!(f.structs[0].fields.iter().all(|i| i.span == Default::default()));
     assert!(f.inputs.iter().all(|i| i.span == Default::default()));
 }
+
+const CONST_FN: &str = "/** F. */\nexport default function f(\n  /** A */ a: boolean,\n  /** B */ b: boolean,\n) {\n  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+
+#[test]
+fn const_condition_parses_in_a_function_body() {
+    let f = ok(CONST_FN);
+    assert!(
+        matches!(&f.body[0], Stmt::Const { value, .. } if value.name.value == "both" && value.ty == InputType::Bool)
+    );
+}
+
+#[test]
+fn const_accepts_a_boolean_annotation() {
+    let f = ok(&CONST_FN.replace("const both =", "const both: boolean ="));
+    assert!(matches!(&f.body[0], Stmt::Const { value, .. } if value.name.value == "both"));
+}
+
+#[test]
+fn top_level_const_stays_an_error() {
+    let src = "const both = true;\n/** F. */\nexport default function f() {\n  return `x`;\n}\n";
+    assert!(!one_error(src).is_empty());
+}
+
+#[test]
+fn const_with_await_stays_a_request() {
+    let src = "/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask.`);\n  return `x`;\n}\n";
+    assert!(matches!(&ok(src).body[0], Stmt::Request { .. }));
+}
+
+#[test]
+fn doc_before_boolean_const_is_its_description() {
+    let f = ok(&CONST_FN.replace("  const both", "  /** Both ready? */\n  const both"));
+    let Stmt::Const { value, .. } = &f.body[0] else {
+        panic!("not a const")
+    };
+    assert_eq!(value.description.value, "Both ready?");
+}

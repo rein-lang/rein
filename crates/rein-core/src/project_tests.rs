@@ -323,6 +323,22 @@ fn self_await_after_a_question_is_not_warned() {
 }
 
 #[test]
+fn const_before_self_await_keeps_the_question_from_the_parameter() {
+    // A const is never asked, so it neither hides nor adds a question: the boolean parameter still is one.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Keep going? */\n  more: boolean,\n) {\n  /** Stop? */\n  const stop = !more;\n  if (stop) {\n    return `stopped`;\n  }\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
+fn const_before_self_await_without_a_question_still_warns() {
+    // Only a text parameter: the const asks nothing, so the await is still the first question at each level.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Name. */\n  name: string,\n) {\n  /** Same? */\n  const same = name === \"x\";\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
 fn mutual_await_without_a_question_warns() {
     // c4
     let diags = cycle_warnings_of(&[("a", AWAIT_B), ("b", AWAIT_A)]);
