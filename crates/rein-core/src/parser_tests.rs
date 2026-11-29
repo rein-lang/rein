@@ -104,8 +104,10 @@ fn parameter_without_doc_has_empty_description() {
 
 #[test]
 fn grouped_case_labels_share_one_body() {
-    let f = ok("/** d */\nexport default function f(c: \"a\" | \"b\" | \"c\") {\n\
-         switch (c) {\n  case \"a\":\n  case \"b\":\n    return \"ab\";\n  case \"c\": { return \"c\"; }\n}\n}");
+    let f = ok(
+        "/** d */\nexport default function f(c: \"a\" | \"b\" | \"c\") {\n\
+         switch (c) {\n  case \"a\":\n  case \"b\":\n    return \"ab\";\n  case \"c\": { return \"c\"; }\n}\n}",
+    );
     let Stmt::Switch { cases, .. } = &f.body[0] else {
         panic!("expected switch")
     };
@@ -218,9 +220,7 @@ fn doc_in_a_wrong_place_inside_the_body_is_an_error() {
 
 #[test]
 fn one_function_per_file() {
-    let msg = one_error(
-        "/** d */\nexport default function f() { return \"x\" }\nexport default function g() { return \"y\" }",
-    );
+    let msg = one_error("/** d */\nexport default function f() { return \"x\" }\nexport default function g() { return \"y\" }");
     assert!(
         msg.contains("a file holds one `export default function`"),
         "{msg}"
@@ -426,9 +426,7 @@ export default async function f() {
 
 #[test]
 fn request_answer_needs_a_doc_comment() {
-    let msg = one_error(
-        "/** d */\nexport default async function f() {\n  const ok: boolean = await request(\"x\");\n  return \"y\"\n}",
-    );
+    let msg = one_error("/** d */\nexport default async function f() {\n  const ok: boolean = await request(\"x\");\n  return \"y\"\n}");
     assert!(msg.contains("Rein has no variables"), "{msg}");
 }
 

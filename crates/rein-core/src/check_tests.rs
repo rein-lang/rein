@@ -88,18 +88,9 @@ fn a_call_must_pass_every_parameter_of_the_callee() {
 #[test]
 fn a_bare_reference_must_pass_every_parameter() {
     let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
-    expect_diag(
-        src,
-        Severity::Error,
-        "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`",
-    );
-    let typed_only =
-        "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
-    expect_diag(
-        typed_only,
-        MISSING_TYPED_ARG,
-        "`@./typed` takes 1 argument, got 0; pass `ok`",
-    );
+    expect_diag(src, Severity::Error, "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
+    let typed_only = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
+    expect_diag(typed_only, MISSING_TYPED_ARG, "`@./typed` takes 1 argument, got 0; pass `ok`");
     let awaited = "import { review } from \"./review\";\n\n/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await review;\n  if (ok) {\n    return `a`;\n  }\n  return `b`;\n}\n";
     expect_diag(awaited, Severity::Error, "`@./review` takes 3 arguments, got 0");
 }
@@ -884,21 +875,9 @@ fn format_answer_is_an_error_with_its_type() {
     let answer = |ty: &str| {
         format!("/** d */\nexport default async function f() {{\n  /** The link. */\n  const pr: {ty} = await request(`pick a PR`);\n  return `x`;\n}}")
     };
-    expect_diag(
-        &answer("Iri"),
-        Severity::Error,
-        "a value of type `Iri` is not allowed as an answer; answer a struct with a field of type `Iri`",
-    );
-    expect_diag(
-        &answer("Email"),
-        Severity::Error,
-        "a value of type `Email` is not allowed as an answer",
-    );
-    expect_diag(
-        &answer("Uri"),
-        Severity::Error,
-        "a value of type `Uri` is not allowed as an answer",
-    );
+    expect_diag(&answer("Iri"), Severity::Error, "a value of type `Iri` is not allowed as an answer; answer a struct with a field of type `Iri`");
+    expect_diag(&answer("Email"), Severity::Error, "a value of type `Email` is not allowed as an answer");
+    expect_diag(&answer("Uri"), Severity::Error, "a value of type `Uri` is not allowed as an answer");
 }
 
 #[test]

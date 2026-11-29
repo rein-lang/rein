@@ -77,8 +77,7 @@ fn or_short_circuits() {
 
 #[test]
 fn invalid_bool_value_is_error() {
-    let f =
-        func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return `2`  }");
+    let f = func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return `2`  }");
     let err = run_plain(&f, &[("a", "maybe")]).unwrap_err();
     assert!(err.contains("expected true, false, yes or no"), "{err}");
 }
@@ -149,8 +148,7 @@ fn not_equal_comparison() {
 
 #[test]
 fn yes_no_and_case_insensitive_bools() {
-    let f =
-        func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `t` } return `f`  }");
+    let f = func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `t` } return `f`  }");
     assert_eq!(
         run_plain(&f, &[("a", "YES")]),
         Ok(Outcome::Text("t".into()))
