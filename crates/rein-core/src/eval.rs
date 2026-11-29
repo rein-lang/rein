@@ -376,15 +376,9 @@ pub fn struct_values(name: &str, s: &Struct, raw: &str) -> Result<Vec<(String, S
     let example = fields.iter().map(|f| format!("\"{f}\": ...")).collect::<Vec<_>>().join(", ");
     let map = match serde_json::from_str(raw) {
         Ok(serde_json::Value::Object(map)) => map,
-        Ok(_) => {
-            return Err(format!(
-                "the answer `{name}` must be a JSON object, like {{{example}}}; got `{raw}`"
-            ))
-        }
+        Ok(_) => return Err(format!("the answer `{name}` must be a JSON object, like {{{example}}}; got `{raw}`")),
         Err(e) => {
-            return Err(format!(
-                "the answer `{name}` is not valid JSON ({e}): `{raw}`; give a JSON object, like {{{example}}}"
-            ))
+            return Err(format!("the answer `{name}` is not valid JSON ({e}): `{raw}`; give a JSON object, like {{{example}}}"))
         }
     };
     if let Some(extra) = map.keys().find(|k| !fields.contains(&k.as_str())) {
@@ -462,9 +456,7 @@ fn bool_compared(name: &str) -> Stop {
 }
 
 fn bool_in_switch(name: &str) -> Stop {
-    Stop::Error(format!(
-        "boolean parameter `{name}` cannot be used in a switch; use `if ({name})` or `if (!{name})`"
-    ))
+    Stop::Error(format!("boolean parameter `{name}` cannot be used in a switch; use `if ({name})` or `if (!{name})`"))
 }
 
 #[cfg(test)]

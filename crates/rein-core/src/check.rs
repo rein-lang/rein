@@ -116,14 +116,8 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
             ReturnValue::Call(call) => call_quoted_text(call, &mut out),
             ReturnValue::Ref(_) | ReturnValue::Template(_) => {}
         },
-        Stmt::Request {
-            awaited: Awaited::Request { arg, .. },
-            ..
-        } => value_quoted_text(arg, &mut out),
-        Stmt::Request {
-            awaited: Awaited::Call(ReturnValue::Call(call)),
-            ..
-        } => call_quoted_text(call, &mut out),
+        Stmt::Request { awaited: Awaited::Request { arg, .. }, .. } => value_quoted_text(arg, &mut out),
+        Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => call_quoted_text(call, &mut out),
         Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
     });
     out
@@ -411,20 +405,12 @@ impl<'a> Checker<'a> {
         let Some(doc) = &f.doc else {
             self.error(
                 Span::default(),
-                format!(
-                    "missing doc comment on `{name}`; put /** description */ right before `export default function`"
-                ),
+                format!("missing doc comment on `{name}`; put /** description */ right before `export default function`"),
             );
             return;
         };
-        if f.description
-            .as_ref()
-            .is_none_or(|d| d.value.trim().is_empty())
-        {
-            self.error(
-                doc.span,
-                format!("empty description on `{name}`; write the function description in the doc comment"),
-            );
+        if f.description.as_ref().is_none_or(|d| d.value.trim().is_empty()) {
+            self.error(doc.span, format!("empty description on `{name}`; write the function description in the doc comment"));
         }
         self.tags(doc);
     }
@@ -542,19 +528,13 @@ impl<'a> Checker<'a> {
             if s.export.is_some() {
                 self.error(
                     s.name.span,
-                    format!(
-                        "input struct `{}` cannot be exported; to share it, move it to its own `.struct.rein` file",
-                        s.name.value
-                    ),
+                    format!("input struct `{}` cannot be exported; to share it, move it to its own `.struct.rein` file", s.name.value),
                 );
             }
             if !used.contains(&s.name.value) {
                 self.warning(
                     s.name.span,
-                    format!(
-                        "unused struct `{}`; an inline struct is the input of the function in its file",
-                        s.name.value
-                    ),
+                    format!("unused struct `{}`; an inline struct is the input of the function in its file", s.name.value),
                 );
             }
             self.fields(s);
@@ -770,26 +750,14 @@ impl<'a> Checker<'a> {
             Err(msg) => self.error(reference.span, msg),
             Ok(Kind::Template { .. }) => self.error(
                 reference.span,
-                format!(
-                    "`@{path}` is a template; import it, then call it with arguments, like `{}(...)`",
-                    path.rsplit('/').next().unwrap_or(path)
-                ),
+                format!("`@{path}` is a template; import it, then call it with arguments, like `{}(...)`", path.rsplit('/').next().unwrap_or(path)),
             ),
             Ok(Kind::Function { params }) if !params.is_empty() => {
                 let strings = params.iter().any(|(_, t)| t.is_text());
                 let names: Vec<String> = params.into_iter().map(|(n, _)| n).collect();
-                let message = format!(
-                    "`@{path}` takes {}, got 0; pass {}",
-                    count_args(names.len()),
-                    and_list(&names)
-                );
+                let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
-                self.out.push(Diagnostic {
-                    severity,
-                    span: reference.span,
-                    message,
-                    code: None,
-                });
+                self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
             }
             Ok(Kind::Function { .. } | Kind::Request) => {}
         }
@@ -928,10 +896,7 @@ impl<'a> Checker<'a> {
                     None => self.unknown(n),
                     Some(InputType::Bool) => self.error(
                         n.span,
-                        format!(
-                            "boolean parameter `{}` cannot be interpolated; only union parameters can go in a template",
-                            n.value
-                        ),
+                        format!("boolean parameter `{}` cannot be interpolated; only union parameters can go in a template", n.value),
                     ),
                     Some(InputType::Struct(_)) => self.error(n.span, struct_in_use(&n.value)),
                     Some(_) => {}
@@ -981,9 +946,7 @@ impl<'a> Checker<'a> {
                         format!("boolean parameter `{n}` cannot be compared; use `if ({n})` or `if (!{n})`"),
                     ),
                     Some(InputType::Choice(members)) => self.check_member(n, value, &members),
-                    Some(ty @ (InputType::Text | InputType::Format(_))) => {
-                        self.error(var.span, string_in_condition(n, &ty))
-                    }
+                    Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(var.span, string_in_condition(n, &ty)),
                     Some(InputType::Struct(_)) => self.error(var.span, struct_in_use(n)),
                 }
             }
@@ -1014,9 +977,7 @@ impl<'a> Checker<'a> {
                 subject.span,
                 format!("boolean parameter `{n}` cannot be used in a switch; use `if ({n})` or `if (!{n})`"),
             ),
-            Some(ty @ (InputType::Text | InputType::Format(_))) => {
-                self.error(subject.span, string_in_condition(n, &ty))
-            }
+            Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(subject.span, string_in_condition(n, &ty)),
             Some(InputType::Struct(_)) => self.error(subject.span, struct_in_use(n)),
             Some(InputType::Choice(members)) => {
                 let mut seen: Vec<&str> = Vec::new();
