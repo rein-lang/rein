@@ -34,7 +34,7 @@ struct Name {
 struct Start {
     /// The program name, as rein_programs lists it.
     name: String,
-    /// Values of the program's string, format and schema inputs, by name. Give them once here. The run keeps them.
+    /// Values of the program's string, format, schema and string-literal union inputs, by name. Give them once here. The run keeps them.
     #[serde(default)]
     inputs: BTreeMap<String, String>,
     /// Return the saved answers and the trace as well. Off by default, because they grow each step.

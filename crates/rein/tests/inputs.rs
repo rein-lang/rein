@@ -486,3 +486,19 @@ fn step_text_mode_struct_answer_lists_fields_without_schema() {
     assert!(text.contains("  ticket: string - The ticket.\n  link: iri - The link.\n"), "{text}");
     assert!(!text.contains("schema"), "{text}");
 }
+
+#[test]
+fn stdin_request_carries_a_union_input() {
+    let flow = Flow::new(&[(
+        "main.rein",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Entry. */\nexport default function main({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait`;\n  }\n}\n",
+    )]);
+    let good = json!({"inputs": {"pr": LINK, "ci": "green"}}).to_string();
+    let out = rein(&["step", "--root", flow.path(), "--stdin"], Some(&good));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(json(&out)["instruction"], format!("Merge {LINK}"));
+    let bad = json!({"inputs": {"pr": LINK, "ci": "blue"}}).to_string();
+    let out = rein(&["step", "--root", flow.path(), "--stdin"], Some(&bad));
+    assert_eq!(code(&out), 1, "{}", stdout(&out));
+    assert!(json(&out)["message"].as_str().unwrap().contains("invalid value `blue` for `ci`"), "{}", stdout(&out));
+}

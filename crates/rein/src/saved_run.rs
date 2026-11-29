@@ -143,7 +143,8 @@ pub fn value(run: Option<&str>, step: &StepResponse, verbose: bool) -> Value {
     v
 }
 
-/// `rein start PROGRAM --input name=value ...`: prints the run id and the first step as JSON.
+/// `rein start PROGRAM --input name=value ...`: prints the run id and the first step as JSON. An input is a string,
+/// format or schema value, or a member of a string-literal union.
 pub fn start_cli(program: &str, inputs: &[String], verbose: bool) -> u8 {
     match pairs(inputs, "--input", "name=value") {
         Err(message) => print(None, &invalid_request(message), verbose),
@@ -174,7 +175,7 @@ pub fn stop_cli(run: &str) -> u8 {
             println!("{}", json!({"run": run, "stopped": true}));
             0
         }
-        Err(message) => print(Some(run), &invalid_request(message), true),
+        Err(message) => print(Some(run), &invalid_request(message), false),
     }
 }
 

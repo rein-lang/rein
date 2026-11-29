@@ -36,6 +36,9 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (code, start) = rein(&saved, &["start", "pr-handling", "--input", &format!("pr={pr}")]);
     assert_eq!(code, 2, "{start}");
     assert_eq!(start["key"], "main.draft", "{start}");
+    assert!(start.get("answers").is_none() && start.get("trace").is_none(), "{start}");
+    let (_, verbose_start) = rein(&saved, &["start", "pr-handling", "--input", &format!("pr={pr}"), "--verbose"]);
+    assert!(verbose_start["answers"].is_object(), "{verbose_start}");
     let run = start["run"].as_str().unwrap().to_string();
 
     // The second call sends only its answer. The `pr` input is not sent again.
@@ -43,6 +46,9 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     assert_eq!(code, 2, "{next}");
     assert_eq!(next["key"], "main.task", "{next}");
     assert!(next.get("answers").is_none() && next.get("trace").is_none(), "{next}");
+
+    let (_, verbose_next) = rein(&saved, &["answer", &run, "--verbose", "main.nothing=x"]);
+    assert_eq!(verbose_next["kind"], "error", "{verbose_next}");
 
     let (code, status) = rein(&saved, &["status", &run, "--verbose"]);
     assert_eq!(code, 2, "{status}");
