@@ -35,6 +35,14 @@ fn a_run_id_from_new_id_is_accepted() {
 }
 
 #[test]
+fn an_error_step_leaves_out_answers_and_trace_by_default() {
+    let step = rein_core::step::invalid_request("bad");
+    let small = value(Some("r"), &step, false);
+    assert_eq!(small["kind"], "error", "{small}");
+    assert!(small.get("answers").is_none() && small.get("trace").is_none(), "{small}");
+}
+
+#[test]
 fn value_leaves_out_answers_and_trace_unless_verbose() {
     let step: StepResponse = serde_json::from_value(serde_json::json!({
         "kind": "done", "version": 1, "instruction": "x", "answers": {"a": "b"}, "trace": ["main"]

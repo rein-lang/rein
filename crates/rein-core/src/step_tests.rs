@@ -552,6 +552,25 @@ fn union_input_that_is_not_a_member_is_an_error() {
 }
 
 #[test]
+fn union_input_that_is_not_a_member_is_an_error_in_a_walk() {
+    let mut r = req_with("merge", &[], &[("pr", "L"), ("ci", "blue")]);
+    r.walk = true;
+    let StepResponse::Error { message, .. } = step(&pr_project(), &r) else {
+        panic!("a walk still checks a union member")
+    };
+    assert_eq!(message, "invalid value `blue` for `ci`; expected one of: `green`, `red`");
+}
+
+#[test]
+fn union_input_with_a_missing_string_input_is_an_error() {
+    let res = step(&pr_project(), &req_with("merge", &[], &[("ci", "green")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert_eq!(message, "missing input `pr`; give it with --input pr=<value>");
+}
+
+#[test]
 fn hand_off_binds_the_input_for_the_target() {
     let res = step(
         &pr_project(),

@@ -63,6 +63,7 @@ fn mcp_host_walks_support_ticket_to_done_and_keeps_the_run_on_a_bad_answer() {
 
     let first = client.call("rein_start", json!({"name": "support-ticket"}));
     assert_eq!(first["kind"], "question");
+    assert!(first.get("answers").is_none() && first.get("trace").is_none(), "{first}");
     let run = first["run"].as_str().unwrap().to_string();
 
     let bad = client.call("rein_answer", json!({"run_id": run, "value": "maybe"}));
@@ -72,6 +73,7 @@ fn mcp_host_walks_support_ticket_to_done_and_keeps_the_run_on_a_bad_answer() {
         status["key"], "main.vip",
         "a bad answer keeps the run waiting on the same key"
     );
+    assert!(status.get("answers").is_none() && status.get("trace").is_none(), "{status}");
 
     for value in ["no", "how_to", "yes"] {
         let last = client.call("rein_answer", json!({"run_id": run, "value": value}));
