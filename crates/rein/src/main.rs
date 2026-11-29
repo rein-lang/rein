@@ -73,6 +73,9 @@ enum Command {
         /// Value of a `string`, format or schema input of the entry function, as name=value. Repeat for each input.
         #[arg(long = "input", value_name = "NAME=VALUE")]
         input: Vec<String>,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Answer the key a saved run waits on, as key=value. Repeat for each answer. Prints the next step as JSON.
     Answer {
@@ -81,11 +84,17 @@ enum Command {
         /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer.
         #[arg(required = true, value_name = "KEY=VALUE")]
         answer: Vec<String>,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Print the step a saved run waits on, as JSON.
     Status {
         /// Run id that `rein start` printed.
         run: String,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Delete a saved run.
     Stop {
@@ -234,9 +243,9 @@ fn main() -> ExitCode {
     let code = match Cli::parse().command {
         Command::Check { path, deny_deprecated } => cli::check(&path, deny_deprecated),
         Command::Run { flow, root, entry, json } => live_run::run(flow, root, entry, json),
-        Command::Start { program, input } => saved_run::start_cli(&program, &input),
-        Command::Answer { run, answer } => saved_run::answer_cli(&run, &answer),
-        Command::Status { run } => saved_run::status_cli(&run),
+        Command::Start { program, input, verbose } => saved_run::start_cli(&program, &input, verbose),
+        Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
+        Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
         Command::Runs => {
             println!("{}", serde_json::Value::Array(saved_run::list()));

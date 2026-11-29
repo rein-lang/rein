@@ -42,11 +42,14 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
     assert_eq!(code, 2, "{next}");
     assert_eq!(next["key"], "main.task", "{next}");
+    assert!(next.get("answers").is_none() && next.get("trace").is_none(), "{next}");
 
-    let (code, status) = rein(&saved, &["status", &run]);
+    let (code, status) = rein(&saved, &["status", &run, "--verbose"]);
     assert_eq!(code, 2, "{status}");
     assert_eq!(status["key"], "main.task", "{status}");
     assert_eq!(status["answers"]["main.draft"], "no", "{status}");
+    let (_, small) = rein(&saved, &["status", &run]);
+    assert!(small.get("answers").is_none() && small.get("trace").is_none(), "{small}");
 
     let (code, listed) = rein(&saved, &["runs"]);
     assert_eq!(code, 0);
@@ -73,7 +76,7 @@ fn a_wrong_answer_saves_nothing_and_the_run_waits_on_the_same_key() {
     assert_eq!(code, 1, "{bad}");
     assert_eq!(bad["kind"], "error", "{bad}");
 
-    let (_, status) = rein(&saved, &["status", &run]);
+    let (_, status) = rein(&saved, &["status", &run, "--verbose"]);
     assert_eq!(status["key"], "main.task", "a bad answer must not move the run: {status}");
     assert!(status["answers"].get("main.task").is_none(), "{status}");
 }

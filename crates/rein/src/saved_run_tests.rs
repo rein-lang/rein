@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{dir_from, file};
+use super::{dir_from, file, value};
+use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
     Some(OsString::from(s))
@@ -31,4 +32,17 @@ fn a_run_id_with_a_path_separator_is_refused() {
 fn a_run_id_from_new_id_is_accepted() {
     let id = super::new_id();
     assert!(file(&id).is_ok(), "{id}");
+}
+
+#[test]
+fn value_leaves_out_answers_and_trace_unless_verbose() {
+    let step: StepResponse = serde_json::from_value(serde_json::json!({
+        "kind": "done", "version": 1, "instruction": "x", "answers": {"a": "b"}, "trace": ["main"]
+    }))
+    .unwrap();
+    let small = value(Some("r"), &step, false);
+    assert!(small.get("answers").is_none() && small.get("trace").is_none(), "{small}");
+    assert_eq!(small["run"], "r");
+    let full = value(Some("r"), &step, true);
+    assert!(full["answers"].is_object() && full["trace"].is_array(), "{full}");
 }
