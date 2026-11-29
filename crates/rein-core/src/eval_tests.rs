@@ -77,7 +77,8 @@ fn or_short_circuits() {
 
 #[test]
 fn invalid_bool_value_is_error() {
-    let f = func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return `2`  }");
+    let f =
+        func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return `2`  }");
     let err = run_plain(&f, &[("a", "maybe")]).unwrap_err();
     assert!(err.contains("expected true, false, yes or no"), "{err}");
 }
@@ -148,7 +149,8 @@ fn not_equal_comparison() {
 
 #[test]
 fn yes_no_and_case_insensitive_bools() {
-    let f = func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `t` } return `f`  }");
+    let f =
+        func("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `t` } return `f`  }");
     assert_eq!(
         run_plain(&f, &[("a", "YES")]),
         Ok(Outcome::Text("t".into()))
@@ -422,4 +424,25 @@ fn string_input_in_a_condition_is_an_error() {
         run_plain(&f, &[("pr", "x")]),
         Err("`pr` is a string input; a condition cannot read it".into())
     );
+}
+
+#[test]
+fn const_is_computed_from_its_operands_and_never_asked() {
+    let f = func(&two_bools_const());
+    assert_eq!(
+        run_plain(&f, &[("a", "true"), ("b", "true")]),
+        Ok(Outcome::Text("yes".into()))
+    );
+    assert_eq!(
+        run_plain(&f, &[("a", "true"), ("b", "false")]),
+        Ok(Outcome::Text("no".into()))
+    );
+    assert_eq!(
+        run_plain(&f, &[("a", "true")]),
+        Ok(Outcome::NeedInput("b".into()))
+    );
+}
+
+fn two_bools_const() -> String {
+    "/** F. */\nexport default function f(\n  /** A */ a: boolean,\n  /** B */ b: boolean,\n) {\n  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;\n}\n".to_string()
 }

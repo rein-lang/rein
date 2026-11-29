@@ -125,7 +125,8 @@ fn template_only_used_in_a_nested_call_is_bound_and_reachable() {
 
 #[test]
 fn syntax_error_reports_only_the_syntax_error() {
-    let diags = check_one("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return )");
+    let diags =
+        check_one("/** d */\nexport default function f(\n  /** A */ a: boolean,\n) { if (a) { return `1` } return )");
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(diags[0].severity, Severity::Error);
 }
@@ -148,7 +149,8 @@ fn syntax_error_file_gets_no_cycle_warning() {
             ),
             (
                 root.join("f.rein"),
-                "import { g } from \"./g\";\n\n/** d */\nexport default function f() { return g }\nreturn )".to_string(),
+                "import { g } from \"./g\";\n\n/** d */\nexport default function f() { return g }\nreturn )"
+                    .to_string(),
             ),
             (
                 root.join("g.rein"),
@@ -320,6 +322,22 @@ fn self_await_after_a_question_is_not_warned() {
     // c10: the parameter is asked before the await, at each level.
     let diags = cycle_warnings_of(&[("a", GUARDED_SELF_AWAIT)]);
     assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
+fn const_before_self_await_keeps_the_question_from_the_parameter() {
+    // A const is never asked, so it neither hides nor adds a question: the boolean parameter still is one.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Keep going? */\n  more: boolean,\n) {\n  /** Stop? */\n  const stop = !more;\n  if (stop) {\n    return `stopped`;\n  }\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
+fn const_before_self_await_without_a_question_still_warns() {
+    // Only a text parameter: the const asks nothing, so the await is still the first question at each level.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Name. */\n  name: string,\n) {\n  /** Same? */\n  const same = name === \"x\";\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
 }
 
 #[test]
@@ -795,7 +813,8 @@ fn length_lines(project: &Project) -> Vec<String> {
 
 #[test]
 fn struct_files_are_not_checked_for_length() {
-    let mut text = String::from("/** Ticket. */\nexport default interface Ticket {\n  /** Category? */\n  category: boolean;\n");
+    let mut text =
+        String::from("/** Ticket. */\nexport default interface Ticket {\n  /** Category? */\n  category: boolean;\n");
     text.push_str(&"\n".repeat(60));
     text.push_str("}\n");
     let project = project_of(&[("ticket.struct", text.as_str())]);
@@ -948,7 +967,8 @@ fn one_manifest_sets_both_limits() {
 #[test]
 fn struct_files_are_checked_for_line_length() {
     let doc = "x".repeat(70);
-    let text = format!("/** Ticket. */\nexport default interface Ticket {{\n  /** {doc} */\n  category: boolean;\n}}\n");
+    let text =
+        format!("/** Ticket. */\nexport default interface Ticket {{\n  /** {doc} */\n  category: boolean;\n}}\n");
     let project = project_of(&[("ticket.struct", text.as_str())]);
     let errors: Vec<_> = project.check()["ticket.struct"].iter().map(|d| d.message.clone()).collect();
     assert!(!errors.iter().any(|m| m.contains(" characters; the limit is ")), "{errors:?}");
@@ -988,9 +1008,17 @@ fn a_function_with_one_caller_belongs_in_the_caller_folder() {
     let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
     let project = project_of(&files);
     let diags = project.check();
-    let warning = "`steps/fix_ci` is only called by `merge`; move it to `merge/fix_ci.rein` so the folders show the process";
-    assert!(has(&diags["steps/fix_ci"], Severity::Warning, warning), "{:?}", diags["steps/fix_ci"]);
-    assert_eq!(project.nest_target("steps/fix_ci").as_deref(), Some("merge/fix_ci"));
+    let warning =
+        "`steps/fix_ci` is only called by `merge`; move it to `merge/fix_ci.rein` so the folders show the process";
+    assert!(
+        has(&diags["steps/fix_ci"], Severity::Warning, warning),
+        "{:?}",
+        diags["steps/fix_ci"]
+    );
+    assert_eq!(
+        project.nest_target("steps/fix_ci").as_deref(),
+        Some("merge/fix_ci")
+    );
     // A callee of the entry stays at the root, a callee already in its caller's folder is in place, a function
     // with two callers is shared, and a struct is not a function.
     for name in ["main", "merge", "merge/done", "shared", "ticket.struct"] {
@@ -1005,17 +1033,34 @@ fn a_function_called_only_by_the_entry_belongs_at_the_root() {
         ("main", "import { review } from \"./security/review\";\n\n/** m */\nexport default function main() { return review }\n"),
         ("security/review", "/** r */\nexport default function review() { return `ok` }\n"),
     ]);
-    let warning = "`security/review` is only called by `main`; move it to `review.rein` so the folders show the process";
-    assert!(has(&project.check()["security/review"], Severity::Warning, warning));
-    assert_eq!(project.nest_target("security/review").as_deref(), Some("review"));
+    let warning =
+        "`security/review` is only called by `main`; move it to `review.rein` so the folders show the process";
+    assert!(has(
+        &project.check()["security/review"],
+        Severity::Warning,
+        warning
+    ));
+    assert_eq!(
+        project.nest_target("security/review").as_deref(),
+        Some("review")
+    );
 }
 
 #[test]
 fn the_nesting_warning_says_a_move_changes_keys_and_not_program_references() {
     let project = project_of(&[
-        ("main", "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n"),
-        ("a", "import { leaf } from \"./steps/leaf\";\n\n/** a */\nexport default function a() { return leaf }\n"),
-        ("steps/leaf", "/** l */\nexport default function leaf() { return `ok` }\n"),
+        (
+            "main",
+            "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n",
+        ),
+        (
+            "a",
+            "import { leaf } from \"./steps/leaf\";\n\n/** a */\nexport default function a() { return leaf }\n",
+        ),
+        (
+            "steps/leaf",
+            "/** l */\nexport default function leaf() { return `ok` }\n",
+        ),
     ]);
     let tail = "The move changes its answer keys";
     let warning = &project.check()["steps/leaf"];
@@ -1082,8 +1127,14 @@ fn a_caller_inside_the_function_folder_gives_no_nesting_warning() {
     // `x` has one caller, `x/y`, which sits in `x/`. Moving `x` to `x/y/x` would move `x/y` along, so the
     // warning would come back one level deeper each time.
     let project = project_of(&[
-        ("main", "import { y } from \"./x/y\";\n\n/** m */\nexport default function main() { return y }\n"),
-        ("x/y", "import { x } from \"../x\";\n\n/** y */\nexport default function y() { return x }\n"),
+        (
+            "main",
+            "import { y } from \"./x/y\";\n\n/** m */\nexport default function main() { return y }\n",
+        ),
+        (
+            "x/y",
+            "import { x } from \"../x\";\n\n/** y */\nexport default function y() { return x }\n",
+        ),
         ("x", "/** x */\nexport default function x() { return `x` }\n"),
     ]);
     let diags = project.check();
@@ -1122,8 +1173,14 @@ fn a_path_the_loader_skips_is_never_a_nesting_target() {
     }
     // `pick` belongs in `target/`, a folder the loader skips, so it would drop out of the project.
     let project = project_of(&[
-        ("main", "import { target } from \"./target\";\n\n/** m */\nexport default function main() { return target }\n"),
-        ("target", "import { pick } from \"./pick\";\n\n/** t */\nexport default function target() { return pick }\n"),
+        (
+            "main",
+            "import { target } from \"./target\";\n\n/** m */\nexport default function main() { return target }\n",
+        ),
+        (
+            "target",
+            "import { pick } from \"./pick\";\n\n/** t */\nexport default function target() { return pick }\n",
+        ),
         ("pick", "/** p */\nexport default function pick() { return `p` }\n"),
     ]);
     assert!(!has(&project.check()["pick"], Severity::Warning, "only called by"), "{:?}", project.check()["pick"]);
@@ -1140,10 +1197,22 @@ fn a_folder_with_its_own_main_is_never_a_nesting_target() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     };
-    write("main.rein", "import { x } from \"./x\";\n\n/** m */\nexport default function main() { return x }\n");
-    write("x.rein", "import { pick } from \"./pick\";\n\n/** x */\nexport default function x() { return pick }\n");
-    write("pick.rein", "/** p */\nexport default function pick() { return `p` }\n");
-    write("x/main.rein", "/** n */\nexport default function main() { return `n` }\n");
+    write(
+        "main.rein",
+        "import { x } from \"./x\";\n\n/** m */\nexport default function main() { return x }\n",
+    );
+    write(
+        "x.rein",
+        "import { pick } from \"./pick\";\n\n/** x */\nexport default function x() { return pick }\n",
+    );
+    write(
+        "pick.rein",
+        "/** p */\nexport default function pick() { return `p` }\n",
+    );
+    write(
+        "x/main.rein",
+        "/** n */\nexport default function main() { return `n` }\n",
+    );
     let project = Project::load(&root).unwrap();
     assert!(project.loads("pick") && !project.loads("x/pick") && project.loads("y/pick"));
     let (diags, target) = (project.check(), project.nest_target("pick"));
@@ -1164,9 +1233,18 @@ fn the_root_main_never_gets_a_nesting_warning() {
         fs::write(p, text).unwrap();
     };
     write("rein.json", r#"{"entry": "start.rein"}"#);
-    write("start.rein", "import { foo } from \"./foo\";\n\n/** s */\nexport default function start() { return foo }\n");
-    write("foo.rein", "import { main } from \"./main\";\n\n/** f */\nexport default function foo() { return main }\n");
-    write("main.rein", "/** m */\nexport default function main() { return `m` }\n");
+    write(
+        "start.rein",
+        "import { foo } from \"./foo\";\n\n/** s */\nexport default function start() { return foo }\n",
+    );
+    write(
+        "foo.rein",
+        "import { main } from \"./main\";\n\n/** f */\nexport default function foo() { return main }\n",
+    );
+    write(
+        "main.rein",
+        "/** m */\nexport default function main() { return `m` }\n",
+    );
     let project = Project::load(&root).unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(!has(&project.check()["main"], Severity::Warning, "only called by"), "{:?}", project.check()["main"]);
@@ -1201,8 +1279,14 @@ fn unknown_reachability_gives_no_nesting_warning() {
     let missing = Project::from_sources(
         root.clone(),
         vec![
-            (root.join("u.rein"), "import { v } from \"./v\";\n\n/** u */\nexport default function u() { return v }\n".to_string()),
-            (root.join("v.rein"), "import { u } from \"./u\";\n\n/** v */\nexport default function v() { return u }\n".to_string()),
+            (
+                root.join("u.rein"),
+                "import { v } from \"./v\";\n\n/** u */\nexport default function u() { return v }\n".to_string(),
+            ),
+            (
+                root.join("v.rein"),
+                "import { u } from \"./u\";\n\n/** v */\nexport default function v() { return u }\n".to_string(),
+            ),
         ],
     );
     for project in [&broken, &missing] {
@@ -1224,9 +1308,18 @@ fn reachability_starts_at_the_entry_from_the_manifest() {
         fs::write(p, text).unwrap();
     };
     write("rein.json", r#"{"entry": "flow.rein"}"#);
-    write("main.rein", "/** m */\nexport default function main() { return `m` }\n");
-    write("flow.rein", "import { step } from \"./step\";\n\n/** f */\nexport default function flow() { return step }\n");
-    write("step.rein", "/** s */\nexport default function step() { return `s` }\n");
+    write(
+        "main.rein",
+        "/** m */\nexport default function main() { return `m` }\n",
+    );
+    write(
+        "flow.rein",
+        "import { step } from \"./step\";\n\n/** f */\nexport default function flow() { return step }\n",
+    );
+    write(
+        "step.rein",
+        "/** s */\nexport default function step() { return `s` }\n",
+    );
     let project = Project::load(&root).unwrap();
     fs::remove_dir_all(&root).unwrap();
     let diags = project.check();

@@ -732,13 +732,28 @@ fn struct_answer_is_validated_field_by_field() {
     let p = crate::program_fixture::with_main(PICKER.to_string());
     let cases = [
         ("{\"task\":\"merge\"}", "missing field `pr`"),
-        ("{\"pr\":\"u/1\",\"task\":\"merge\",\"x\":\"1\"}", "`x` is not a field of `Pick`; fields are pr, task"),
-        ("{\"pr\":\"u/1\",\"task\":\"nope\"}", "invalid value `nope` for `pick.task`"),
+        (
+            "{\"pr\":\"u/1\",\"task\":\"merge\",\"x\":\"1\"}",
+            "`x` is not a field of `Pick`; fields are pr, task",
+        ),
+        (
+            "{\"pr\":\"u/1\",\"task\":\"nope\"}",
+            "invalid value `nope` for `pick.task`",
+        ),
         ("{\"pr\":\"\",\"task\":\"merge\"}", "field `pick.pr` is empty"),
         ("{\"pr\":1,\"task\":\"merge\"}", "field `pick.pr` must be a string"),
-        ("not json", "the answer `pick` is not valid JSON (expected ident at line 1 column 2): `not json`"),
-        ("{\"pr\":\"u/1\",}", "the answer `pick` is not valid JSON (trailing comma at line 1 column 13): `{\"pr\":\"u/1\",}`"),
-        ("[1]", "must be a JSON object, like {\"pr\": ..., \"task\": ...}; got `[1]`"),
+        (
+            "not json",
+            "the answer `pick` is not valid JSON (expected ident at line 1 column 2): `not json`",
+        ),
+        (
+            "{\"pr\":\"u/1\",}",
+            "the answer `pick` is not valid JSON (trailing comma at line 1 column 13): `{\"pr\":\"u/1\",}`",
+        ),
+        (
+            "[1]",
+            "must be a JSON object, like {\"pr\": ..., \"task\": ...}; got `[1]`",
+        ),
     ];
     for (raw, part) in cases {
         let StepResponse::Error { message, key, .. } = step(&p, &req("main", &[("main.pick", raw)])) else { panic!("not an error: {raw}") };
@@ -863,7 +878,8 @@ fn walk_of_a_string_in_a_template_literal_argument_has_no_error() {
 
 #[test]
 fn walk_of_a_string_in_a_template_call_has_no_error() {
-    let tpl = "/** Template. */\nexport default function tpl(\n  /** Greeting. */\n  a: Iri,\n) {\n  return `Hi ${a}`;\n}\n";
+    let tpl =
+        "/** Template. */\nexport default function tpl(\n  /** Greeting. */\n  a: Iri,\n) {\n  return `Hi ${a}`;\n}\n";
     let p = text_to_iri("import { tpl } from \"./target\";", "tpl(a=s)", tpl);
     let res = step(&p, &walk_of_s(&p));
     assert!(matches!(res, StepResponse::Done { .. }), "{res:?}");
@@ -1332,7 +1348,8 @@ fn local_interface_named_like_a_format_shadows_the_format() {
 #[test]
 fn imported_struct_named_like_a_format_is_a_struct() {
     let main = "import { Email } from \"./email.struct\";\n\n/** Entry. */\nexport default async function main() {\n  /** The address to write to. */\n  const e: Email = await request(`pick an address`);\n  return `Write ${e.address}.`;\n}\n";
-    let shared = "/** A mail address. */\nexport default interface Email {\n  /** The address. */\n  address: string;\n}\n";
+    let shared =
+        "/** A mail address. */\nexport default interface Email {\n  /** The address. */\n  address: string;\n}\n";
     let p = project(&[("main.rein", main), ("email.struct.rein", shared)]);
     let StepResponse::Done { instruction, .. } = step(&p, &req("main", &[("main.e", "{\"address\":\"a@b.c\"}")])) else { panic!("not done") };
     assert_eq!(instruction, "Write a@b.c.");
@@ -1346,4 +1363,21 @@ fn format_without_a_local_declaration_still_checks_its_value() {
     assert!(message.contains("`day`"), "{message}");
     let StepResponse::Done { instruction, .. } = step(&p, &req_with("main", &[], &[("day", "2026-11-23")])) else { panic!("not done") };
     assert!(instruction.ends_with("Task: Plan 2026-11-23."), "{instruction}");
+}
+
+#[test]
+fn const_decides_the_step_and_its_warning_does_not_block() {
+    let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
+    let p = project(&[("main.rein", src)]);
+    let res = step(
+        &p,
+        &req(
+            "main",
+            &[("main.a", "true"), ("main.b", "false"), ("main.c", "true")],
+        ),
+    );
+    assert!(
+        matches!(&res, StepResponse::Done { instruction, .. } if instruction == "go"),
+        "{res:?}"
+    );
 }

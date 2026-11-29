@@ -88,9 +88,18 @@ fn a_call_must_pass_every_parameter_of_the_callee() {
 #[test]
 fn a_bare_reference_must_pass_every_parameter() {
     let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
-    expect_diag(src, Severity::Error, "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
-    let typed_only = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
-    expect_diag(typed_only, MISSING_TYPED_ARG, "`@./typed` takes 1 argument, got 0; pass `ok`");
+    expect_diag(
+        src,
+        Severity::Error,
+        "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`",
+    );
+    let typed_only =
+        "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
+    expect_diag(
+        typed_only,
+        MISSING_TYPED_ARG,
+        "`@./typed` takes 1 argument, got 0; pass `ok`",
+    );
     let awaited = "import { review } from \"./review\";\n\n/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await review;\n  if (ok) {\n    return `a`;\n  }\n  return `b`;\n}\n";
     expect_diag(awaited, Severity::Error, "`@./review` takes 3 arguments, got 0");
 }
@@ -875,9 +884,21 @@ fn format_answer_is_an_error_with_its_type() {
     let answer = |ty: &str| {
         format!("/** d */\nexport default async function f() {{\n  /** The link. */\n  const pr: {ty} = await request(`pick a PR`);\n  return `x`;\n}}")
     };
-    expect_diag(&answer("Iri"), Severity::Error, "a value of type `Iri` is not allowed as an answer; answer a struct with a field of type `Iri`");
-    expect_diag(&answer("Email"), Severity::Error, "a value of type `Email` is not allowed as an answer");
-    expect_diag(&answer("Uri"), Severity::Error, "a value of type `Uri` is not allowed as an answer");
+    expect_diag(
+        &answer("Iri"),
+        Severity::Error,
+        "a value of type `Iri` is not allowed as an answer; answer a struct with a field of type `Iri`",
+    );
+    expect_diag(
+        &answer("Email"),
+        Severity::Error,
+        "a value of type `Email` is not allowed as an answer",
+    );
+    expect_diag(
+        &answer("Uri"),
+        Severity::Error,
+        "a value of type `Uri` is not allowed as an answer",
+    );
 }
 
 #[test]
@@ -1418,4 +1439,94 @@ fn true_and_false_are_not_names() {
     expect_diag(param, Severity::Error, "`true` is a boolean literal; pick another name");
     let answer = "/** F. */\nexport default async function f() {\n  /** Ok? */\n  const false: boolean = await request(`Ask.`);\n  return `b`;\n}\n";
     expect_diag(answer, Severity::Error, "`false` is a boolean literal; pick another name");
+}
+
+/// A function with a struct parameter of two boolean fields `a` and `b`, and `body` as its statements.
+fn two(body: &str) -> String {
+    format!(
+        "interface Input {{\n  /** A */\n  a: boolean;\n  /** B */\n  b: boolean;\n}}\n\n/** F. */\nexport default function f({{ a, b }}: Input) {{\n{body}\n}}\n"
+    )
+}
+
+#[test]
+fn boolean_const_is_clean() {
+    clean(&two(
+        "  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn duplicate_const_name() {
+    let src = two("  const both = a && b;\n  const both = a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "duplicate name `both`");
+}
+
+#[test]
+fn const_shadowing_a_parameter() {
+    let src = two("  const a = b;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "`a` shadows a parameter");
+}
+
+#[test]
+fn const_used_before_its_declaration() {
+    let src = two("  if (both) {\n    return `yes`;\n  }\n  const both = a && b;\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Error,
+        "`both` is used before it is declared",
+    );
+}
+
+#[test]
+fn const_of_a_union_needs_a_comparison() {
+    let src = "/** F. */\nexport default function f(\n  /** Which? */\n  kind: \"a\" | \"b\",\n) {\n  const same = kind;\n  if (same) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    expect_diag(
+        src,
+        Severity::Error,
+        "union parameter `kind` needs a comparison",
+    );
+}
+
+#[test]
+fn unused_const_is_a_warning() {
+    expect_diag(
+        &two("  const both = a && b;\n  return `no`;"),
+        Severity::Warning,
+        "unused const `both`",
+    );
+}
+
+#[test]
+fn three_operands_in_an_if_warn() {
+    let src = two("  if ((a && b) || a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn three_operands_in_a_const_value_warn() {
+    let src =
+        two("  const both = (a && b) || a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn negation_does_not_count_as_an_operand() {
+    clean(&two(
+        "  if (!(a || b)) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn two_operands_in_an_if_are_clean() {
+    clean(&two(
+        "  if (a && b) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
 }
