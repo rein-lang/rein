@@ -226,6 +226,10 @@ fn expand_template(env: &Env, lit: &TemplateLit) -> Eval<String> {
 /// The value of a parameter or an answer of this function, or a `true`/`false` literal, for a bare name
 /// argument. A `boolean` is passed as `true` or `false`, a union as its member.
 fn arg_value(env: &Env, name: &str) -> Eval<String> {
+    // A boolean const passed by name passes its value.
+    if let Some((_, found)) = env.consts.borrow().iter().rev().find(|(n, _)| n == name) {
+        return Ok(found.to_string());
+    }
     let input = match declared(env, name) {
         // A `true` or `false` literal. The checker allows it only for a `boolean` parameter, and no name is one.
         Err(_) if matches!(name, "true" | "false") => return Ok(name.to_string()),
