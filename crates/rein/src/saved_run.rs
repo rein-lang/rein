@@ -121,7 +121,7 @@ pub fn list() -> Vec<Value> {
     runs.iter()
         .filter_map(|run| {
             let (saved, project) = open(run).ok()?;
-            let mut v = value(Some(run), &evaluate(&project, &saved), true);
+            let mut v = value(Some(run), &evaluate(&project, &saved), false);
             v["program"] = saved.program.into();
             Some(v)
         })
