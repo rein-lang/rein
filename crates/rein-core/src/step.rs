@@ -52,6 +52,7 @@ mod answers_json {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepRequest {
     #[serde(default = "default_version")]
     pub version: u32,

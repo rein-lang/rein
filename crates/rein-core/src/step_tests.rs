@@ -1349,6 +1349,13 @@ fn format_without_a_local_declaration_still_checks_its_value() {
 }
 
 #[test]
+fn request_rejects_unknown_key_and_names_the_expected_keys() {
+    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","input":{}}"#).unwrap_err().to_string();
+    assert!(err.contains("input"), "{err}");
+    assert!(err.contains("inputs") && err.contains("answers"), "{err}");
+}
+
+#[test]
 fn const_decides_the_step_and_its_warning_does_not_block() {
     let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
     let p = project(&[("main.rein", src)]);
