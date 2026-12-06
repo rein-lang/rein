@@ -92,7 +92,7 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes
 {"kind":"request","version":1,"key":"faq.solved","function":"faq","instruction":"Reply with the help article link and ask the customer if it solved the problem.","response":{"name":"solved","type":"boolean","options":null,"description":"Did the customer confirm the article solved the problem?"},"answers":{"faq.article_found":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
-# exit 3
+# exit 0
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes --answer faq.solved=yes
 {"kind":"done","version":1,"instruction":"Close the ticket as solved.","answers":{"faq.article_found":"yes","faq.solved":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
@@ -101,11 +101,21 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to --answer f
 
 A call follows each reference in the same call. The `trace` lists the functions it visited. For a `question` or a `request`, the agent asks the user or does the step, adds the key to its answers, and steps again. Without `--json`, `rein step` prints plain text. `rein eval` evaluates one function, for debugging. The protocol and exit codes are in [spec.md section 11](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec/stepping.md#11-stepping-agent-interface).
 
+## Homebrew
+
+```sh
+brew tap rein-lang/rein https://github.com/rein-lang/rein
+brew trust rein-lang/rein
+brew install rein
+```
+
+Homebrew asks you to trust third-party taps before it installs from them. The formula builds `rein` from source, so the first install takes a few minutes.
+
 ## Quickstart
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.6 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.15 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin

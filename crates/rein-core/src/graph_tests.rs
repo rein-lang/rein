@@ -285,3 +285,16 @@ fn a_walk_reads_a_passed_value_and_marks_its_branch() {
         assert!(g.path.contains(&current.node), "{:?}", g.path);
     }
 }
+
+#[test]
+fn const_is_a_condition_labelled_by_its_doc() {
+    let p = one(
+        "  /** Not ready? */\n  const waiting = !ready;\n  if (waiting) {\n    return `wait`;\n  }\n  return `go`;",
+        "  /** Ready? */\n  ready: boolean,\n",
+    );
+    let g = flow(&p, "main");
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| n.label == "Not ready?\nwaiting: boolean" && n.kind == NodeKind::Condition));
+}
