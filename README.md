@@ -92,7 +92,7 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes
 {"kind":"request","version":1,"key":"faq.solved","function":"faq","instruction":"Reply with the help article link and ask the customer if it solved the problem.","response":{"name":"solved","type":"boolean","options":null,"description":"Did the customer confirm the article solved the problem?"},"answers":{"faq.article_found":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
-# exit 3
+# exit 0
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes --answer faq.solved=yes
 {"kind":"done","version":1,"instruction":"Close the ticket as solved.","answers":{"faq.article_found":"yes","faq.solved":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
@@ -115,7 +115,7 @@ Homebrew asks you to trust third-party taps before it installs from them. The fo
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.14 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.15 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin

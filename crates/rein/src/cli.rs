@@ -181,7 +181,16 @@ pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, 
     };
     run_log::step(&request, program.as_deref(), &response);
     print_step(&response, json || from_stdin);
-    exit_code(&response)
+    step_exit_code(&response)
+}
+
+/// The exit code of `rein step`. A request is a normal next step, so it exits 0; `rein run` and saved runs keep
+/// `exit_code`, which says what they wait for.
+fn step_exit_code(response: &StepResponse) -> u8 {
+    match response {
+        StepResponse::Request { .. } => OK,
+        _ => exit_code(response),
+    }
 }
 
 /// The request that a failed `rein step` logs, when the request itself could not be read.
