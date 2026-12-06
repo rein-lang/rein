@@ -1,5 +1,5 @@
-//! The snake_case rule for the names a function declares: its parameter, the fields of its structs, and its
-//! answers. Paths are snake_case, so names are too, and an answer key such as `ci/fix.next_step` has one style.
+//! The snake_case rule for the names a function declares: its parameter, the fields of its structs, its answers,
+//! and its boolean consts. Paths are snake_case, so names are too, and an answer key such as `ci/fix.next_step` has one style.
 
 use crate::ast::{walk_stmts, Function, Param, Stmt};
 use crate::diagnostic::Diagnostic;
@@ -16,8 +16,10 @@ pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
         names.extend(s.fields.iter().map(|field| &field.name));
     }
     walk_stmts(&f.body, &mut |s| {
-        if let Stmt::Request { response, .. } = s {
-            names.push(&response.name);
+        match s {
+            Stmt::Request { response, .. } => names.push(&response.name),
+            Stmt::Const { value, .. } => names.push(&value.name),
+            _ => {}
         }
     });
     names

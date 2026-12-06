@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    is_struct, walk_stmts, Awaited, Binding, Callee, Function, Input, InputType, ReturnValue,
-    Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
+    is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Input, InputType,
+    ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
@@ -512,12 +512,24 @@ impl Project {
     /// every parameter, and a template the names of all its parameters, so a call can bind them by name.
     fn kind_for(&self, from: &str, key: &str) -> Result<Kind, String> {
         Ok(match self.binding_for(from, key)? {
-            Binding::Function(path) => Kind::Function {
-                params: self.get(&path).map_or_else(Vec::new, |sf| {
-                    sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect()
-                }),
+            Binding::Function(path) => {
+                // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
+                if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
+                    return Err(format!("{} (in `@{path}`)", d.message));
+                }
+                let (params, optional) = self.get(&path).map_or_else(
+                    || (Vec::new(), Vec::new()),
+                    |sf| {
+                        let params = sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect();
+                        (params, optional_names(sf.function.inputs.iter()))
+                    },
+                );
+                Kind::Function { params, optional }
+            }
+            Binding::Template { function, .. } => Kind::Template {
+                params: param_names(function.inputs.iter()),
+                optional: optional_names(function.inputs.iter()),
             },
-            Binding::Template { function, .. } => Kind::Template { params: param_names(function.inputs.iter()) },
             Binding::Request => Kind::Request,
         })
     }
@@ -549,6 +561,7 @@ impl Project {
                 diags.extend(check_if_blank_lines(&sf.function, &sf.text));
                 let bindings = self.bindings(name);
                 diags.extend(self.cycle_warnings(name, &sf.function, &bindings, &hand_off, &unasked));
+                diags.extend(self.answer_union_warnings(name, &sf.function));
                 if !is_struct(name) && reachable.as_ref().is_some_and(|r| !r.contains(name)) {
                     let span = sf.function.doc.as_ref().map_or_else(Span::default, |d| d.span);
                     let entry = &self.entry;
@@ -562,6 +575,94 @@ impl Project {
                 (name.clone(), diags)
             })
             .collect()
+    }
+
+    /// The functions a call of `start` reaches by hand-off, each with the literal arguments it was given. A
+    /// `switch` on a literal argument takes only the case of that literal, so a dispatcher like `pr-split`
+    /// (`phase="check_blocked"`) reaches one phase's functions and not the others.
+    fn dispatch_reach(&self, start: String, known: BTreeMap<String, String>) -> BTreeSet<(String, BTreeMap<String, String>)> {
+        let mut seen = BTreeSet::new();
+        let mut queue = vec![(start, known)];
+        while let Some((g, known)) = queue.pop() {
+            if !seen.insert((g.clone(), known.clone())) {
+                continue;
+            }
+            let Some(sf) = self.get(&g) else { continue };
+            let bindings = self.bindings(&g);
+            let mut returns = Vec::new();
+            select_returns(&sf.function.body, &known, &mut returns);
+            for ret in returns {
+                let (key, args) = match ret {
+                    ReturnValue::Ref(r) => (r.value.as_str(), &[][..]),
+                    ReturnValue::Call(c) => (c.callee.key(), c.args.as_slice()),
+                    ReturnValue::Text(_) | ReturnValue::Template(_) => continue,
+                };
+                let Some(Binding::Function(path)) = bindings.get(key) else { continue };
+                queue.push((self.qualify(&g, path), literal_args(args, &known)));
+            }
+        }
+        seen
+    }
+
+    /// A `const` answer of a call that is a union, such as `const s: "a" | "b" = await @program(...)`, can take
+    /// any member the callee can answer. The callee's answers are the union answers of the functions it reaches by
+    /// hand-off. A warning for each member that no `switch` or `if` on the answer names: the code after the chain
+    /// handles it. The reach includes every phase of a program, so a member of another phase can warn too.
+    fn answer_union_warnings(&self, name: &str, f: &Function) -> Vec<Diagnostic> {
+        let bindings = self.bindings(name);
+        let mut out = Vec::new();
+        walk_stmts(&f.body, &mut |s| {
+            let Stmt::Request { response, awaited: Awaited::Call(ret), span } = s else { return };
+            if !matches!(response.ty, InputType::Choice(_)) {
+                return;
+            }
+            let key = match ret {
+                ReturnValue::Ref(r) => r.value.as_str(),
+                ReturnValue::Call(c) => c.callee.key(),
+                ReturnValue::Text(_) | ReturnValue::Template(_) => return,
+            };
+            let Some(Binding::Function(path)) = bindings.get(key) else { return };
+            let callee = self.qualify(name, path);
+            let args = match ret {
+                ReturnValue::Call(c) => c.args.as_slice(),
+                _ => &[],
+            };
+            // shortcut: a callee may map a switched answer to other words, so a member can warn falsely; upgrade: follow the text each answer returns.
+            let mut offered = BTreeSet::new();
+            for g in self.dispatch_reach(callee.clone(), literal_args(args, &BTreeMap::new())) {
+                let Some(sf) = self.get(&g.0) else { continue };
+                // An answer is a union the function switches on: its `switch` gives the text the caller gets.
+                let mut switched = BTreeSet::new();
+                walk_stmts(&sf.function.body, &mut |t| {
+                    if let Stmt::Switch { subject, .. } = t {
+                        switched.insert(subject.value.clone());
+                    }
+                });
+                walk_stmts(&sf.function.body, &mut |t| {
+                    if let Stmt::Request { response: r, .. } = t {
+                        if let (InputType::Choice(members), true) = (&r.ty, switched.contains(&r.name.value)) {
+                            offered.extend(members.iter().map(|m| m.value.clone()));
+                        }
+                    }
+                });
+            }
+            let declared: BTreeSet<String> = match &response.ty {
+                InputType::Choice(members) => members.iter().map(|m| m.value.clone()).collect(),
+                _ => BTreeSet::new(),
+            };
+            // Only a union that shares a member with the caller's is the same answer, not another phase's.
+            if offered.is_disjoint(&declared) {
+                return;
+            }
+            let handled = named_members(&f.body, &response.name.value);
+            let shown = if callee.starts_with('@') { callee } else { format!("@./{callee}") };
+            for member in offered.difference(&handled) {
+                let answer = &response.name.value;
+                let message = format!("`{answer}` can be `{member}`, which `{shown}` answers; no `switch` or `if` on `{answer}` names it");
+                out.push(Diagnostic::warning(*span, message));
+            }
+        });
+        out
     }
 
     /// Where function `name` belongs when one other function calls it: in a folder named after that caller,
@@ -909,6 +1010,79 @@ fn param_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
     inputs.map(|i| i.name.value.clone()).collect()
 }
 
+/// The returns a walk of `stmts` takes, given the literal values of the parameters: a `switch` on a literal takes
+/// only its matching case, and any other `switch` takes every case.
+fn select_returns<'a>(stmts: &'a [Stmt], known: &BTreeMap<String, String>, out: &mut Vec<&'a ReturnValue>) {
+    for s in stmts {
+        match s {
+            Stmt::Return(r) => out.push(&r.value),
+            Stmt::If { then, .. } => select_returns(then, known, out),
+            Stmt::Switch { subject, cases, .. } => {
+                for case in cases {
+                    let taken = match known.get(&subject.value) {
+                        Some(v) => case.values.iter().any(|c| c.value == *v),
+                        None => true,
+                    };
+                    if taken {
+                        select_returns(&case.body, known, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The literal arguments of a call, by name. A name argument passes the literal it has in `known`, if any.
+fn literal_args(args: &[Arg], known: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    args.iter()
+        .filter_map(|a| {
+            let name = a.name.as_ref()?.value.clone();
+            let value = match &a.value {
+                Value::Str(s) => s.value.clone(),
+                Value::Name(n) => known.get(&n.value)?.clone(),
+                _ => return None,
+            };
+            Some((name, value))
+        })
+        .collect()
+}
+
+/// The members of union `answer` that a `switch` case or an `if` comparison of `body` names.
+fn named_members(body: &[Stmt], answer: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    walk_stmts(body, &mut |s| match s {
+        Stmt::Switch { subject, cases, .. } if subject.value == answer => {
+            for case in cases {
+                out.extend(case.values.iter().map(|v| v.value.clone()));
+            }
+        }
+        Stmt::If { cond, .. } | Stmt::Const { cond, .. } => compared(cond, answer, &mut out),
+        _ => {}
+    });
+    out
+}
+
+/// Adds each member that `cond` compares `answer` with, `!==` included.
+fn compared(cond: &Expr, answer: &str, out: &mut BTreeSet<String>) {
+    match cond {
+        Expr::Compare { var, value, .. } if var.value == answer => {
+            out.insert(value.value.clone());
+        }
+        Expr::Not(inner, _) => compared(inner, answer, out),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            compared(a, answer, out);
+            compared(b, answer, out);
+        }
+        Expr::Var(_) | Expr::Compare { .. } => {}
+    }
+}
+
+/// The names of the parameters with a default, which a call may leave out.
+fn optional_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
+    inputs.filter(|i| i.default.is_some()).map(|i| i.name.value.clone()).collect()
+}
+
 /// `ci/fix.rein` under `root` gives `ci/fix`.
 fn name_under(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
@@ -1001,7 +1175,7 @@ fn sites_in(stmts: &[Stmt], mut asked: bool, bindings: &BTreeMap<String, Binding
             }
             // The answer comes after the statement's own edge, so later statements see it.
             Stmt::Request { .. } => asked = true,
-            Stmt::Return(_) => {}
+            Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }

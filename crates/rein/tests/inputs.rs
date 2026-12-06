@@ -152,7 +152,7 @@ fn pr_handling_review_walk_passes_the_link_to_the_review_template() {
         "review.verdict" => "clean",
         other => panic!("the walk asked an unexpected key `{other}`"),
     });
-    assert_eq!(codes, [2, 2, 2, 2, 3, 0]);
+    assert_eq!(codes, [2, 2, 2, 2, 0, 0]);
     let text = last["instruction"].as_str().unwrap();
     assert!(text.contains(LINK), "{text}");
     assert!(text.contains("Type: approve"), "{text}");
@@ -298,11 +298,11 @@ fn rein_eval_set_gives_a_string_parameter_its_value() {
 fn rein_eval_set_checks_an_iri_value_against_its_format() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  link: IRI;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
+        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
     )]);
     let bad = rein(&["eval", "main", "--root", flow.path(), "--set", "link=not-a-link", "--set", "ok=yes"], None);
     assert_eq!(code(&bad), 1, "{}{}", stdout(&bad), stderr(&bad));
-    assert!(stderr(&bad).contains("must be an absolute IRI"), "{}", stderr(&bad));
+    assert!(stderr(&bad).contains("must match format `iri`"), "{}", stderr(&bad));
 
     let good = rein(&["eval", "main", "--root", flow.path(), "--set", &format!("link={LINK}"), "--set", "ok=yes"], None);
     assert_eq!(code(&good), 0, "{}{}", stdout(&good), stderr(&good));
@@ -451,7 +451,7 @@ fn eval_need_input_of_a_schema_type_carries_its_json_schema() {
 
 #[test]
 fn eval_need_input_of_a_builtin_format_carries_its_json_schema() {
-    let main = "interface Input {\n  /** The link. */\n  link: IRI;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ link, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${link}.`;\n  }\n\n  return `Open ${link}.`;\n}\n";
+    let main = "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ link, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${link}.`;\n  }\n\n  return `Open ${link}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", main)]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", "urgent=no", "--json"], None);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
@@ -478,11 +478,27 @@ fn eval_need_input_of_a_schema_type_text_mode_is_unchanged() {
 
 #[test]
 fn step_text_mode_struct_answer_lists_fields_without_schema() {
-    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: IRI;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", pick), ("ticket.schema.json", TICKET_JSON)]);
     let out = step_in(flow.path(), &[]);
-    assert_eq!(code(&out), 3, "{}", stderr(&out));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("  ticket: string - The ticket.\n  link: iri - The link.\n"), "{text}");
     assert!(!text.contains("schema"), "{text}");
+}
+
+#[test]
+fn stdin_request_carries_a_union_input() {
+    let flow = Flow::new(&[(
+        "main.rein",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Entry. */\nexport default function main({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait`;\n  }\n}\n",
+    )]);
+    let good = json!({"inputs": {"pr": LINK, "ci": "green"}}).to_string();
+    let out = rein(&["step", "--root", flow.path(), "--stdin"], Some(&good));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(json(&out)["instruction"], format!("Merge {LINK}"));
+    let bad = json!({"inputs": {"pr": LINK, "ci": "blue"}}).to_string();
+    let out = rein(&["step", "--root", flow.path(), "--stdin"], Some(&bad));
+    assert_eq!(code(&out), 1, "{}", stdout(&out));
+    assert!(json(&out)["message"].as_str().unwrap().contains("invalid value `blue` for `ci`"), "{}", stdout(&out));
 }

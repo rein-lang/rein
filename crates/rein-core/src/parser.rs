@@ -283,7 +283,7 @@ impl Parser {
             } else {
                 let input = self.param(doc, true)?;
                 f.inputs.push(input.clone());
-                f.params.push(Param::Scalar(input));
+                f.params.push(Param::Scalar(Box::new(input)));
             }
             if *self.peek() != Tok::Comma {
                 break;
@@ -357,13 +357,26 @@ impl Parser {
             ));
         }
         let ty = self.param_type()?;
+        let default = self.default_value(&ty)?;
         let span = name.span.to(self.last_span());
         // A missing doc block gives an empty description; the checker reports it.
         let description = doc.as_ref().map_or_else(
             || Spanned { value: String::new(), span: name.span },
             |d| d.description.clone(),
         );
-        Ok(Input { span, name, ty, description, doc })
+        Ok(Input { span, name, ty, description, doc, default })
+    }
+
+    /// `= "value"` after a `string` parameter: the value a caller that omits it gets. Only a `string` has one.
+    fn default_value(&mut self, ty: &InputType) -> Result<Option<Spanned<String>>, Diagnostic> {
+        if *self.peek() != Tok::Assign {
+            return Ok(None);
+        }
+        if !matches!(ty, InputType::Text) {
+            return Err(Diagnostic::error(self.span(), "only a `string` parameter can have a default, like `name: string = \"-\"`".to_string()));
+        }
+        self.bump();
+        self.string("a string default, like \"-\"").map(Some)
     }
 
     /// The type of a `request` answer: a struct name or a `@./` reference, or a scalar type. The checker accepts a struct.
@@ -378,7 +391,7 @@ impl Parser {
         }
     }
 
-    /// `boolean`, `string`, a format type such as `IRI`, or a union of strings with an optional leading `|`.
+    /// `boolean`, `string`, a format type such as `Iri`, or a union of strings with an optional leading `|`.
     fn param_type(&mut self) -> Result<InputType, Diagnostic> {
         if *self.peek() == Tok::Boolean {
             self.bump();
@@ -404,7 +417,7 @@ impl Parser {
         if *self.peek() == Tok::Pipe {
             self.bump();
         }
-        let example = crate::formats::Format::ALL[0].name();
+        let example = "Iri";
         let expected = format!("`boolean`, `string`, a format type like `{example}`, or a string type, like \"green\"");
         let mut members = vec![self.string(&expected)?];
         while *self.peek() == Tok::Pipe {
@@ -429,7 +442,13 @@ impl Parser {
                 if !matches!(self.peek(), Tok::Reserved(w) if w == "const") {
                     return Err(Diagnostic::error(doc.span, DOC_PLACES));
                 }
+                if self.bool_const_next() {
+                    return self.const_stmt(Some(doc));
+                }
                 self.request_stmt(Some(doc))
+            }
+            Tok::Reserved(word) if word == "const" && self.bool_const_next() => {
+                self.const_stmt(None)
             }
             Tok::Reserved(word) if word == "const" => self.request_stmt(None),
             Tok::Ident(word) if word == "await" => Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
@@ -547,6 +566,61 @@ impl Parser {
         Ok(Stmt::Return(Spanned { value, span: start.to(span) }))
     }
 
+    /// True when the tokens at the position are `const name = ...` or `const name: boolean = ...`, and the value
+    /// is not an `await`. Such a `const` is a condition, not an answer.
+    fn bool_const_next(&self) -> bool {
+        let at = |k: usize| self.toks.get(self.pos + k).map(|(t, _)| t);
+        let rhs = match (at(2), at(3)) {
+            (Some(Tok::Assign), _) => 3,
+            (Some(Tok::Colon), Some(Tok::Boolean)) => 5,
+            _ => return false,
+        };
+        matches!(at(1), Some(Tok::Ident(_)))
+            && at(rhs - 1) == Some(&Tok::Assign)
+            && !matches!(at(rhs), Some(Tok::Ident(w)) if w == "await")
+    }
+
+    /// `/** doc */ const name = condition;` or `const name: boolean = condition;`. The doc comment is optional and
+    /// labels the decision in the graph. The semicolon is optional.
+    fn const_stmt(&mut self, doc: Option<DocBlock>) -> Result<Stmt, Diagnostic> {
+        let start = self.bump();
+        let name = self.ident("const name")?;
+        if *self.peek() == Tok::Colon {
+            self.bump();
+            self.expect(Tok::Boolean, "`boolean`")?;
+        }
+        self.expect(Tok::Assign, "`=`")?;
+        // A text value is not a condition: it gets the same message as any other variable.
+        if matches!(self.peek(), Tok::Str(_) | Tok::Template(_)) {
+            return Err(Diagnostic::error(start, NO_VARIABLES));
+        }
+        let cond = self.expr()?;
+        if *self.peek() == Tok::Semi {
+            self.bump();
+        }
+        let span = start.to(self.last_span());
+        let description = doc.as_ref().map_or_else(
+            || Spanned {
+                value: String::new(),
+                span: name.span,
+            },
+            |d| d.description.clone(),
+        );
+        let value = Input {
+            span: name.span.to(self.last_span()),
+            name,
+            ty: InputType::Bool,
+            description,
+            doc,
+            default: None,
+        };
+        Ok(Stmt::Const {
+            value: Box::new(value),
+            cond,
+            span,
+        })
+    }
+
     /// `/** question */ const name: type = await request(arg);`. The semicolon is optional.
     fn request_stmt(&mut self, doc: Option<DocBlock>) -> Result<Stmt, Diagnostic> {
         let start = self.bump();
@@ -570,7 +644,7 @@ impl Parser {
         }
         let span = start.to(close);
         let description = doc.description.clone();
-        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc) };
+        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc), default: None };
         Ok(Stmt::Request { response: Box::new(response), awaited, span })
     }
 

@@ -101,6 +101,18 @@ fn describe_defaults_to_main() {
 }
 
 #[test]
+fn describe_shows_a_string_default() {
+    let root = temp_dir("describe-default");
+    fs::write(root.join("main.rein"), "interface Input {\n  /** Note? */\n  note: string = \"-\";\n}\n\n/** Entry. */\nexport default function main({ note }: Input) {\n  return `Note ${note}.`;\n}\n").unwrap();
+
+    let out = rein(&["describe", "--root", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(json(&out)["inputs"][0]["default"], "-");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn describe_prints_schema() {
     let out = rein(&["describe", "merge_pr", "--root", "examples/rein/merge-pr"]);
     assert_eq!(code(&out), 0);
@@ -244,13 +256,17 @@ fn undocumented_function_does_not_run() {
 
 #[test]
 fn missing_main_is_a_project_error() {
-    let root = temp_dir("nomain");
+    // Not under the system temp dir: `check` walks up to the nearest main.rein, and a stray /tmp/main.rein would win.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-cli-nomain-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
     fs::write(root.join("other.rein"), "/** Other. */\nexport default function other() {\n  return `x`;\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let marker = root.join("main.rein").display().to_string();
+    // `rein` runs from the repo and prints paths under it relative to it, as when target/ is in the repo.
+    let marker = root.join("main.rein");
+    let marker = marker.strip_prefix(repo()).unwrap_or(&marker).display().to_string();
     let expected = format!("{marker}:1:1: error: project has no main.rein; it is the agent's entry point");
     assert!(stdout.contains(&expected) || stdout.contains("rein.toml:1:1: error: project has no main.rein"), "{stdout}");
 
@@ -302,6 +318,25 @@ fn check_directory_inside_project_reports_only_its_files() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ci/fix.rein") && stdout.contains("cannot find function `@./gone`"), "{stdout}");
     assert!(!stdout.contains("other.rein"), "{stdout}");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn check_folder_of_installed_programs_checks_each_program() {
+    // An installed-programs folder has no main.rein of its own: each program in it is checked, scoped ones too.
+    let root = temp_dir("programs");
+    fs::create_dir_all(root.join("good")).unwrap();
+    fs::write(root.join("good/main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::create_dir_all(root.join("@acme/bad")).unwrap();
+    fs::write(root.join("@acme/bad/main.rein"), "/** Entry. */\nexport default function main() {\n  return @./gone;\n}\n").unwrap();
+
+    let out = rein(&["check", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("== ") && stdout.contains("/good") && stdout.contains("/@acme/bad"), "{stdout}");
+    assert!(stdout.contains("cannot find function `@./gone`"), "{stdout}");
+    assert!(!stdout.contains("no main.rein"), "{stdout}");
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -566,4 +601,19 @@ fn step_on_a_project_with_at_references_shows_no_deprecation() {
     assert_eq!(code(&out), 0, "{stdout}");
     assert!(!stdout.contains("deprecated"), "{stdout}");
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn describe_without_main_fails_fast() {
+    // Describe must not walk a folder that has no main.rein: that walk is what made it hang.
+    let dir = std::env::temp_dir().join(format!("rein-describe-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .args(["describe", "issue-creation", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code(&out), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no main.rein"), "{}", String::from_utf8_lossy(&out.stderr));
 }

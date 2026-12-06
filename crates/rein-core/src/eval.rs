@@ -40,6 +40,8 @@ struct Env<'a> {
     bindings: &'a BTreeMap<String, Binding<'a>>,
     /// True for a walk with stand-in values, which checks no format of a template argument.
     walk: bool,
+    /// The `const` values bound on the path so far, in order. Each block drops its own when it ends.
+    consts: RefCell<Vec<(String, bool)>>,
 }
 
 /// Runs `f`. `walk` is true for a walk with stand-in input values, which checks no format of a template argument.
@@ -57,8 +59,22 @@ pub fn run(
     if let Some(name) = unknown.first() {
         return Err(format!("unknown input `{name}`"));
     }
-    let expanded = with_struct_fields(f, inputs);
-    let env = Env { f, inputs: &expanded, bindings, answers: RefCell::new(Vec::new()), walk };
+    // A `string` parameter the caller omitted takes its default, so every visit sees the same values.
+    let mut filled = inputs.clone();
+    for input in &f.inputs {
+        if let Some(default) = &input.default {
+            filled.entry(input.name.value.clone()).or_insert_with(|| default.value.clone());
+        }
+    }
+    let expanded = with_struct_fields(f, &filled);
+    let env = Env {
+        f,
+        inputs: &expanded,
+        bindings,
+        answers: RefCell::new(Vec::new()),
+        walk,
+        consts: RefCell::new(Vec::new()),
+    };
     match exec(&env, &f.body) {
         Ok(Some(out)) => Ok(out),
         Ok(None) => Err("no return reached; every path must return".to_string()),
@@ -85,16 +101,31 @@ pub fn with_struct_fields(f: &Function, inputs: &HashMap<String, String>) -> Has
 pub fn holds(f: &Function, cond: &Expr, inputs: &HashMap<String, String>) -> Option<bool> {
     let bindings = BTreeMap::new();
     let answers = inputs.keys().filter_map(|k| f.response(k)).collect();
+    // The graph walk keeps each `const` value in `inputs`, as "true" or "false".
+    let consts = inputs
+        .iter()
+        .filter(|(k, _)| f.constant(k).is_some())
+        .filter_map(|(k, v)| parse_bool(k, v).ok().map(|b| (k.clone(), b)))
+        .collect();
     // A condition has no template argument, so no format check runs here.
-    let env = Env { f, inputs, bindings: &bindings, answers: RefCell::new(answers), walk: false };
+    let env = Env {
+        f,
+        inputs,
+        bindings: &bindings,
+        answers: RefCell::new(answers),
+        walk: false,
+        consts: RefCell::new(consts),
+    };
     eval(&env, cond).ok()
 }
 
-/// Runs one block. The answers it binds are dropped when it ends.
+/// Runs one block. The answers and `const` values it binds are dropped when it ends.
 fn exec<'a>(env: &Env<'a>, stmts: &'a [Stmt]) -> Eval<Option<Outcome>> {
     let mark = env.answers.borrow().len();
+    let consts = env.consts.borrow().len();
     let out = exec_stmts(env, stmts);
     env.answers.borrow_mut().truncate(mark);
+    env.consts.borrow_mut().truncate(consts);
     out
 }
 
@@ -115,6 +146,13 @@ fn exec_stmts<'a>(env: &Env<'a>, stmts: &'a [Stmt]) -> Eval<Option<Outcome>> {
                 };
                 check_answer(env.f, response, raw)?;
                 env.answers.borrow_mut().push(response);
+                None
+            }
+            Stmt::Const { value, cond, .. } => {
+                let found = eval(env, cond)?;
+                env.consts
+                    .borrow_mut()
+                    .push((value.name.value.clone(), found));
                 None
             }
             Stmt::Return(r) => Some(returned(env, &r.value)?),
@@ -195,6 +233,10 @@ fn expand_template(env: &Env, lit: &TemplateLit) -> Eval<String> {
 /// The value of a parameter or an answer of this function, or a `true`/`false` literal, for a bare name
 /// argument. A `boolean` is passed as `true` or `false`, a union as its member.
 fn arg_value(env: &Env, name: &str) -> Eval<String> {
+    // A boolean const passed by name passes its value.
+    if let Some((_, found)) = env.consts.borrow().iter().rev().find(|(n, _)| n == name) {
+        return Ok(found.to_string());
+    }
     let input = match declared(env, name) {
         // A `true` or `false` literal. The checker allows it only for a `boolean` parameter, and no name is one.
         Err(_) if matches!(name, "true" | "false") => return Ok(name.to_string()),
@@ -237,12 +279,13 @@ fn expand_call(env: &Env, call: &Call) -> Eval<String> {
         match piece {
             Piece::Text(t) => out.push_str(t),
             Piece::Name(n) => {
-                let arg = args.iter().find(|(key, _)| *key == n.value).map(|(_, value)| value);
-                let arg = arg.ok_or_else(|| Stop::Error(format!("unknown parameter `{}`", n.value)))?;
+                let given = args.iter().find(|(key, _)| *key == n.value).map(|(_, value)| value.clone());
+                let default = function.input(&n.value).and_then(|i| i.default.as_ref()).map(|d| d.value.clone());
+                let arg = given.or(default).ok_or_else(|| Stop::Error(format!("unknown parameter `{}`", n.value)))?;
                 if let (false, Some(InputType::Format(format))) = (env.walk, function.input(&n.value).map(|i| &i.ty)) {
-                    format.check(&n.value, arg).map_err(Stop::Error)?;
+                    format.check(&n.value, &arg).map_err(Stop::Error)?;
                 }
-                out.push_str(arg);
+                out.push_str(&arg);
             }
         }
     }
@@ -269,6 +312,15 @@ fn target(env: &Env, reference: &str) -> Eval<String> {
 fn eval(env: &Env, e: &Expr) -> Eval<bool> {
     match e {
         Expr::Var(v) => {
+            if let Some((_, found)) = env
+                .consts
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == v.value)
+            {
+                return Ok(*found);
+            }
             let input = declared(env, &v.value)?;
             match input.ty {
                 InputType::Text | InputType::Format(_) => Err(Stop::Error(string_in_condition(&v.value, &input.ty))),
@@ -334,8 +386,12 @@ fn check_answer(f: &Function, input: &Input, raw: &str) -> Eval<()> {
 pub fn struct_values(name: &str, s: &Struct, raw: &str) -> Result<Vec<(String, String)>, String> {
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.value.as_str()).collect();
     let example = fields.iter().map(|f| format!("\"{f}\": ...")).collect::<Vec<_>>().join(", ");
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
-        return Err(format!("the answer `{name}` must be a JSON object, like {{{example}}}"));
+    let map = match serde_json::from_str(raw) {
+        Ok(serde_json::Value::Object(map)) => map,
+        Ok(_) => return Err(format!("the answer `{name}` must be a JSON object, like {{{example}}}; got `{raw}`")),
+        Err(e) => {
+            return Err(format!("the answer `{name}` is not valid JSON ({e}): `{raw}`; give a JSON object, like {{{example}}}"))
+        }
     };
     if let Some(extra) = map.keys().find(|k| !fields.contains(&k.as_str())) {
         return Err(format!("`{extra}` is not a field of `{}`; fields are {}", s.name.value, fields.join(", ")));
