@@ -285,12 +285,14 @@ impl<'a> Builder<'a> {
     }
 
     fn question(&mut self, f: &Function, name: &str) -> String {
-        let input = f.input(name).or_else(|| f.response(name));
+        let input = f.input(name).or_else(|| f.response(name)).or_else(|| f.constant(name));
         let ty = input.map_or_else(String::new, |i| i.ty.ts_type());
         let text = input.map_or("", |i| i.description.value.as_str());
         let label = if text.is_empty() { format!("{name}: {ty}") } else { format!("{text}\n{name}: {ty}") };
         // A parameter that every caller passes is a test on a value, not a question the run asks.
-        let kind = if f.input(name).is_some() && self.passed(name) { NodeKind::Condition } else { NodeKind::Question };
+        // A `const` is computed, so it is a test too.
+        let computed = f.constant(name).is_some() || (f.input(name).is_some() && self.passed(name));
+        let kind = if computed { NodeKind::Condition } else { NodeKind::Question };
         let id = self.node(kind, label);
         if let Some(n) = self.graph.nodes.last_mut() {
             n.name = Some(name.to_string());
@@ -384,6 +386,15 @@ impl<'a> Builder<'a> {
                 }
                 let answered = on && self.vars.contains_key(&response.name.value);
                 self.block(f, rest, (node, None), answered);
+            }
+            Stmt::Const { value, cond, .. } => {
+                // A `const` is no step: its value is kept for the conditions after it.
+                if on {
+                    if let Some(found) = eval::holds(f, cond, &self.vars) {
+                        self.vars.insert(value.name.value.clone(), found.to_string());
+                    }
+                }
+                self.block(f, rest, from, on);
             }
             Stmt::Return(r) => self.ret(&r.value, from, on),
         }

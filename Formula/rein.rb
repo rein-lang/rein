@@ -1,8 +1,8 @@
 class Rein < Formula
   desc "Small language for agent decision processes"
   homepage "https://rein-lang.com"
-  url "https://github.com/rein-lang/rein/archive/refs/tags/v0.1.6.tar.gz"
-  sha256 "0ff3cda8ac4db35f20c92f89740ebd2fcc6768217cf7cfce2946609b8f8f5659"
+  url "https://github.com/rein-lang/rein/archive/refs/tags/v0.1.7.tar.gz"
+  sha256 "790e999aaf866254169554c62320795d5b94b5116ecb732823f87405e268ad44"
   license "MIT"
   head "https://github.com/rein-lang/rein.git", branch: "main"
 

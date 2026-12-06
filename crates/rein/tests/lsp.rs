@@ -173,7 +173,8 @@ fn read_frame(reader: &mut BufReader<impl Read>) -> Option<Value> {
 /// Project with a valid target function. Returns its root.
 fn temp_project(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
+    // Not under the system temp dir: rein walks up to the nearest main.rein, and a stray /tmp/main.rein would win.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("target.rein"),
@@ -729,7 +730,7 @@ const ALIAS_NAMED: &str = "import { target as t } from \"./target\";\n\n/** Alia
 /// A project with `target.rein` and each of `files`. Returns its canonical root.
 fn import_project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("target.rein"), TARGET_SRC).unwrap();
     for (file, text) in files {
@@ -1102,7 +1103,7 @@ const PING: &[(&str, &str)] = &[
 /// A new empty directory named after `tag`. Returns its canonical path.
 fn fresh_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-lsp-{tag}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::canonicalize(root).unwrap()
 }
@@ -1468,6 +1469,33 @@ fn edits_of(root: &Path, edit: &Value) -> EditSummary {
     }
     texts.sort();
     (texts, renames)
+}
+
+#[test]
+fn rename_a_boolean_const_renames_its_declaration_and_uses() {
+    let flow = "/** Flow. */\nexport default function flow(\n  /** Ready */ ready: boolean,\n) {\n  /** Ready to start. */\n  const can_start = ready;\n  if (can_start) {\n    return `go`;\n  }\n  return `wait`;\n}\n";
+    let root = import_project("rename-const", &[("flow.rein", flow)]);
+    let mut server = start_with_file_renames();
+    let file = open_file(&mut server, &root, "flow.rein");
+
+    let mut params = at(&file, 5, 10);
+    params["newName"] = json!("go_ahead");
+    let edit = server.request(2, "textDocument/rename", params);
+    let renamed = |s: Spot| (s, "go_ahead".to_string());
+    assert_eq!(
+        edits_of(&root, &edit["result"]),
+        (
+            vec![
+                renamed(spot("flow.rein", 5, 8, 5, 17)),
+                renamed(spot("flow.rein", 6, 6, 6, 15)),
+            ],
+            vec![]
+        ),
+        "{edit}"
+    );
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
