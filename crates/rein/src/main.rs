@@ -63,6 +63,9 @@ enum Command {
         /// Function to start from, as its path under the root without `.rein`. Default: `main`.
         #[arg(long)]
         entry: Option<String>,
+        /// Value of a `string`, format, schema or string-literal union parameter of the entry, as name=value. Repeat for each input.
+        #[arg(long = "input", value_name = "NAME=VALUE")]
+        input: Vec<String>,
         /// Speak JSON Lines: one step object out, one `{"key","value"}` answer in, per line.
         #[arg(long)]
         json: bool,
@@ -243,7 +246,7 @@ enum Command {
 fn main() -> ExitCode {
     let code = match Cli::parse().command {
         Command::Check { path, deny_deprecated } => cli::check(&path, deny_deprecated),
-        Command::Run { flow, root, entry, json } => live_run::run(flow, root, entry, json),
+        Command::Run { flow, root, entry, input, json } => live_run::run(flow, root, entry, input, json),
         Command::Start { program, input, verbose } => saved_run::start_cli(&program, &input, verbose),
         Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
