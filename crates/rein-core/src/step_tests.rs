@@ -217,7 +217,7 @@ fn unknown_key_is_an_error() {
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip");
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip; drop `main.nope` from the answers, or send a new value for `main.nope`");
     assert_eq!(key, Some("main.nope".into()));
 }
 
@@ -227,7 +227,7 @@ fn key_without_a_function_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `vip`; valid keys: main.vip");
+    assert_eq!(message, "unknown key `vip`; valid keys: main.vip; drop `vip` from the answers, or send a new value for `vip`");
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn invalid_boolean_value_is_an_error() {
     };
     assert_eq!(
         message,
-        "invalid value `maybe` for `vip`; expected true, false, yes or no"
+        "invalid value `maybe` for `vip`; expected true, false, yes or no; drop `main.vip` from the answers, or send a new value for `main.vip`"
     );
     assert_eq!(key, Some("main.vip".into()));
 }
@@ -638,7 +638,7 @@ fn string_answer_key_is_still_an_error() {
     };
     assert_eq!(
         message,
-        "`main.pr` is a string parameter; only a template takes one"
+        "`main.pr` is a string parameter; only a template takes one; drop `main.pr` from the answers, or send a new value for `main.pr`"
     );
     assert_eq!(key, Some("main.pr".into()));
 }
@@ -773,7 +773,7 @@ fn empty_format_field_is_rejected_like_an_empty_string_field() {
         let p = crate::program_fixture::with_main(source);
         let raw = "{\"value\":\"\",\"name\":\"x\"}";
         let StepResponse::Error { message, .. } = step(&p, &req("main", &[("main.pick", raw)])) else { panic!("not an error: {ty}") };
-        assert_eq!(message, "field `pick.value` is empty; give some text", "{ty}");
+        assert_eq!(message, "field `pick.value` is empty; give some text; drop `main.pick` from the answers, or send a new value for `main.pick`", "{ty}");
     }
 }
 

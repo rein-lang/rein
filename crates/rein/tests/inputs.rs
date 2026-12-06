@@ -270,7 +270,7 @@ fn answer_naming_a_string_input_is_still_an_error() {
     assert_eq!(code(&out), 1);
     let v = json(&out);
     assert_eq!(v["key"], "main.pr");
-    assert_eq!(v["message"], "`main.pr` is a string parameter; only a template takes one");
+    assert_eq!(v["message"], "`main.pr` is a string parameter; only a template takes one; drop `main.pr` from the answers, or send a new value for `main.pr`");
 }
 
 #[test]
