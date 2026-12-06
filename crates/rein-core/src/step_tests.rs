@@ -513,6 +513,20 @@ fn missing_entry_input_is_an_error() {
 }
 
 #[test]
+fn two_missing_entry_inputs_are_named_in_one_error() {
+    let p = project(&[("main.rein", "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n/** Entry. */\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n")]);
+    let res = step(&p, &req("main", &[]));
+    let StepResponse::Error { message, key, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert_eq!(
+        message,
+        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value>"
+    );
+    assert_eq!(key, None);
+}
+
+#[test]
 fn unknown_entry_input_is_an_error() {
     let res = step(
         &pr_project(),

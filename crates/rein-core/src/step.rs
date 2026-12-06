@@ -655,7 +655,19 @@ pub fn key_parts(key: &str) -> Option<(&str, &str)> {
 
 /// The error for a `string` input that was not given.
 fn missing_input(name: &str) -> String {
-    format!("missing input `{name}`; give it with --input {name}=<value>")
+    missing_inputs(&[name])
+}
+
+/// The error for the `string` inputs `names` that are not given: one name, or all of them in one list.
+fn missing_inputs(names: &[&str]) -> String {
+    match names {
+        [name] => format!("missing input `{name}`; give it with --input {name}=<value>"),
+        _ => {
+            let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+            let flags = names.iter().map(|n| format!("--input {n}=<value>")).collect::<Vec<_>>().join(" ");
+            format!("missing inputs {list}; give them with {flags}")
+        }
+    }
 }
 
 /// The entry's `string` inputs must all be given. A string-literal union input may be given too, as one of its
@@ -669,8 +681,13 @@ fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: 
             _ => return Err(format!("unknown input `{name}`")),
         }
     }
-    if let Some(input) = entry.text_inputs().find(|i| !given.contains_key(&i.name.value) && i.default.is_none()) {
-        return Err(missing_input(&input.name.value));
+    let missing: Vec<&str> = entry
+        .text_inputs()
+        .filter(|i| !given.contains_key(&i.name.value) && i.default.is_none())
+        .map(|i| i.name.value.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(missing_inputs(&missing));
     }
     if !walk {
         check_formats(entry, |name| given.get(name).map(String::as_str))?;
