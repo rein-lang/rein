@@ -2,11 +2,30 @@
 
 # Rein
 
+Rein programs are apps for AI agents; skills are manuals.
+
 Status: proof of concept. Syntax can still change.
 
-Rein is a language for agent processes. Other tools manage the harness or a graph that the agent runs in. Rein does not. It gives the agent instructions for what to do. Each function is one file. It returns the next step as text, as a reference to another function, or as a template call. When it needs a fact, it asks the agent. When it needs a step done, it sends the agent a request and waits for the answer.
+Agents skip steps in long skill texts. You cannot see which path they took.
 
-Rein mimics TypeScript syntax and types, except `@` references. There are no imports, no `else`, and no `default`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
+A Rein program asks one question at a time. The agent answers, and the program gives the next step.
+
+- **No skipped steps.** The agent gets the next step only after it answers.
+- **The same result each run.** The same answers lead to the same step.
+- **See what happened.** `rein watch` shows the agents that run now and the step each one waits on. `rein graph` and `rein debug` show the path.
+- **Change it safely.** `rein check` reports each place that needs a new case.
+- **Install, share and update like an app.** `rein install -g <package>`, `rein list` and `rein update`.
+- **The agent finds its apps.** `rein agent-context` and `rein hook` give the agent the list of visible programs. The agent starts the one that matches the task.
+- **Asks a person when it must.** A program can stop, ask a person, and branch on the answer.
+- **Programs call programs.** One program hands off to another.
+
+Skills teach. Programs run the work. Read more at [rein-lang.com](https://rein-lang.com) and [Rein and skills](https://rein-lang.com/docs/rein-vs-skills).
+
+## The language
+
+Each function is one file. It returns the next step as text, as a reference to another function, or as a template call.
+
+Rein mimics TypeScript syntax and types, except `@` references. Imports name the declared function, such as `import { fix } from "./ci/fix";`. There is no `else`, and no `default` in a `switch`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
 
 Rein is not TypeScript, and it does not handle logic. See [Why not an existing language](https://rein-lang.com/docs/why-not-a-programming-language).
 
@@ -73,7 +92,7 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes
 {"kind":"request","version":1,"key":"faq.solved","function":"faq","instruction":"Reply with the help article link and ask the customer if it solved the problem.","response":{"name":"solved","type":"boolean","options":null,"description":"Did the customer confirm the article solved the problem?"},"answers":{"faq.article_found":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
-# exit 3
+# exit 0
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes --answer faq.solved=yes
 {"kind":"done","version":1,"instruction":"Close the ticket as solved.","answers":{"faq.article_found":"yes","faq.solved":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
@@ -82,11 +101,21 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to --answer f
 
 A call follows each reference in the same call. The `trace` lists the functions it visited. For a `question` or a `request`, the agent asks the user or does the step, adds the key to its answers, and steps again. Without `--json`, `rein step` prints plain text. `rein eval` evaluates one function, for debugging. The protocol and exit codes are in [spec.md section 11](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec/stepping.md#11-stepping-agent-interface).
 
+## Homebrew
+
+```sh
+brew tap rein-lang/rein https://github.com/rein-lang/rein
+brew trust rein-lang/rein
+brew install rein
+```
+
+Homebrew asks you to trust third-party taps before it installs from them. The formula builds `rein` from source, so the first install takes a few minutes.
+
 ## Quickstart
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.0 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.15 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin
@@ -131,6 +160,10 @@ The docs site and the landing page live in [rein-lang/rein-lang.com](https://git
 - [Why not an existing language](https://rein-lang.com/docs/why-not-a-programming-language): why Rein handles decision trees, not logic.
 
 Enable the repo hooks once with `git config core.hooksPath .githooks`. The pre-push hook needs `linecheck` and runs it. It builds `rein` from the branch and runs `rein check` on every installed program (`scripts/check-installed-programs.sh`). A checker change that breaks an installed program blocks the push. The CLI pages of the site are the output of `rein docs-cli`, copied into rein-lang/rein-lang.com.
+
+## Credits
+
+Thanks to [NOPLAB](https://github.com/NOPLAB) for the `rein` name on crates.io ([sard#37](https://github.com/MechanicalGirlDev/sard/issues/37#issuecomment-7093315427)). Versions 0.1.0 and 0.1.1 of the `rein` crate are their earlier library. That library is now [sard](https://github.com/MechanicalGirlDev/sard).
 
 ## License
 

@@ -1,12 +1,16 @@
 //! Recursive descent parser: tokens to a `Function` syntax tree.
 
 use crate::ast::{
-    Arg, Awaited, Call, Callee, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue, Spanned, Stmt, Struct,
-    StructParam, StructRef, TemplateLit, Value,
+    Arg, Awaited, Call, Callee, Case, DocBlock, Expr, Function, Import, Input, InputType, Param, Piece, ReturnValue, Spanned,
+    Stmt, Struct, StructParam, StructRef, TemplateLit, Value,
 };
 use crate::diagnostic::{Diagnostic, Span};
+use crate::formats::Format;
 use crate::doc::parse_doc;
+use crate::imports;
+use std::collections::HashSet;
 use crate::lexer::{lex, Tok};
+use crate::schema_types::FormatType;
 
 /// Parses one function file. Stops at the first error and returns the
 /// tree built so far, plus that one error.
@@ -16,25 +20,45 @@ pub fn parse(src: &str) -> (Function, Vec<Diagnostic>) {
         Ok(toks) => toks,
         Err(d) => return (f, vec![d]),
     };
-    let mut p = Parser { toks, pos: 0 };
+    let local_types = interface_names(&toks);
+    let mut p = Parser { toks, pos: 0, imports: Vec::new(), items: false, local_types };
     let diags = match p.file(&mut f) {
         Ok(()) => vec![],
         Err(d) => vec![d],
     };
+    f.imports = p.imports;
     (f, diags)
 }
 
 struct Parser {
     toks: Vec<(Tok, Span)>,
     pos: usize,
+    /// The `import` lines so far. A use of a local name reads its path, see [`imports::reference`].
+    imports: Vec<Import>,
+    /// True once the file has a doc block, an interface or an export. An `import` after that is an error.
+    items: bool,
+    /// The names of the file's `interface`s, found before parsing, so a use can come before its declaration.
+    local_types: HashSet<String>,
 }
+
+/// The names that follow an `interface` keyword anywhere in the file.
+fn interface_names(toks: &[(Tok, Span)]) -> HashSet<String> {
+    toks.windows(2)
+        .filter_map(|w| match (&w[0].0, &w[1].0) {
+            (Tok::Ident(kw), Tok::Ident(name)) if kw == "interface" => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const IMPORTS_FIRST: &str = "imports come first; move this `import` above the doc comment and the declarations";
 
 const DOC_PLACES: &str =
     "the doc comment must go right before `export default function`, an `interface`, a parameter, a field, or a const answer";
 const NO_VARIABLES: &str = "Rein has no variables, except `/** question */ const x: type = await request(...)`";
-const ONLY_AWAIT: &str = "only `request` or a reference like `@program` can be awaited";
+const ONLY_AWAIT: &str = "only `request` or an imported program can be awaited";
 const AWAIT_NEEDS_CONST: &str =
-    "`await` gives an answer; write `/** question */ const name: Type = await @program(...);`, then read `name`";
+    "`await` gives an answer; import the program, then write `/** question */ const name: Type = await program(...);`, then read `name`";
 const NO_ELSE: &str = "Rein has no `else`: end the `if` block with a return, and handle the other case after it";
 
 fn no_default(span: Span) -> Diagnostic {
@@ -134,12 +158,18 @@ impl Parser {
     fn file(&mut self, f: &mut Function) -> Result<(), Diagnostic> {
         loop {
             if *self.peek() == Tok::Import {
-                return Err(Diagnostic::error(
-                    self.span(),
-                    "Rein has no imports; reference functions with `@./path` and use std functions directly",
-                ));
+                if self.items {
+                    return Err(Diagnostic::error(self.span(), IMPORTS_FIRST));
+                }
+                let import = imports::parse_import(&self.toks, &mut self.pos)?;
+                imports::add(&mut self.imports, import)?;
+                continue;
             }
             let doc = self.doc_block();
+            if *self.peek() == Tok::Import {
+                return Err(Diagnostic::error(doc.map_or(self.span(), |d| d.span), IMPORTS_FIRST));
+            }
+            self.items = true;
             if self.is_word("interface") {
                 let s = self.struct_decl(doc, None, false)?;
                 f.structs.push(s);
@@ -156,6 +186,10 @@ impl Parser {
                     let s = self.struct_decl(doc, Some(export), default)?;
                     f.structs.push(s);
                     continue;
+                }
+                if !default && matches!(self.peek(), Tok::LBrace | Tok::Star) {
+                    let message = "`export ... from` is not supported; write `import { name } from \"path\";`";
+                    return Err(Diagnostic::error(self.span(), message));
                 }
                 if !default {
                     return Err(self.unexpected("`default`"));
@@ -202,7 +236,19 @@ impl Parser {
                 f.bind_answer_struct(&answer, found);
             }
         }
+        if let Some(d) = imports::clash(&self.imports, f) {
+            return Err(d);
+        }
         Ok(())
+    }
+
+    /// The built-in format a name stands for. A file's own `interface` or import of that name wins: a local
+    /// type shadows a built-in format, as in TypeScript.
+    fn format_named(&self, word: &str) -> Option<Format> {
+        if self.local_types.contains(word) || imports::is_import(&self.imports, word) {
+            return None;
+        }
+        Format::from_name(word)
     }
 
     fn is_word(&self, word: &str) -> bool {
@@ -237,7 +283,7 @@ impl Parser {
             } else {
                 let input = self.param(doc, true)?;
                 f.inputs.push(input.clone());
-                f.params.push(Param::Scalar(input));
+                f.params.push(Param::Scalar(Box::new(input)));
             }
             if *self.peek() != Tok::Comma {
                 break;
@@ -265,8 +311,11 @@ impl Parser {
         self.expect(Tok::Colon, "`:`")?;
         let ty = match self.peek().clone() {
             Tok::Ref(path) => StructRef::Ref(Spanned { value: path, span: self.bump() }),
-            Tok::Ident(name) => StructRef::Local(Spanned { value: name, span: self.bump() }),
-            _ => return Err(self.unexpected("a struct name, or a reference like `@./name`")),
+            Tok::Ident(name) => {
+                let span = self.bump();
+                imports::struct_ref(&mut self.imports, &name, span)?
+            }
+            _ => return Err(self.unexpected("a struct name, or an imported struct")),
         };
         Ok(StructParam { fields, ty, span: start.to(self.last_span()) })
     }
@@ -296,7 +345,9 @@ impl Parser {
         self.expect(Tok::Colon, "`:`")?;
         let struct_type = match self.peek() {
             Tok::Ref(p) => Some(format!("@{p}")),
-            Tok::Ident(w) if w != "string" => Some(w.clone()),
+            Tok::Ident(w) if w != "string" && self.format_named(w).is_none() && !imports::is_schema(&self.imports, w) => {
+                Some(w.clone())
+            }
             _ => None,
         };
         if let (true, Some(ty)) = (param, struct_type) {
@@ -306,27 +357,41 @@ impl Parser {
             ));
         }
         let ty = self.param_type()?;
+        let default = self.default_value(&ty)?;
         let span = name.span.to(self.last_span());
         // A missing doc block gives an empty description; the checker reports it.
         let description = doc.as_ref().map_or_else(
             || Spanned { value: String::new(), span: name.span },
             |d| d.description.clone(),
         );
-        Ok(Input { span, name, ty, description, doc })
+        Ok(Input { span, name, ty, description, doc, default })
+    }
+
+    /// `= "value"` after a `string` parameter: the value a caller that omits it gets. Only a `string` has one.
+    fn default_value(&mut self, ty: &InputType) -> Result<Option<Spanned<String>>, Diagnostic> {
+        if *self.peek() != Tok::Assign {
+            return Ok(None);
+        }
+        if !matches!(ty, InputType::Text) {
+            return Err(Diagnostic::error(self.span(), "only a `string` parameter can have a default, like `name: string = \"-\"`".to_string()));
+        }
+        self.bump();
+        self.string("a string default, like \"-\"").map(Some)
     }
 
     /// The type of a `request` answer: a struct name or a `@./` reference, or a scalar type. The checker accepts a struct.
     fn answer_type(&mut self) -> Result<InputType, Diagnostic> {
         match self.peek().clone() {
             Tok::Ref(path) => Ok(InputType::Struct(StructRef::Ref(Spanned { value: path, span: self.bump() }))),
-            Tok::Ident(name) if name != "string" => {
-                Ok(InputType::Struct(StructRef::Local(Spanned { value: name, span: self.bump() })))
+            Tok::Ident(name) if name != "string" && self.format_named(&name).is_none() && !imports::is_schema(&self.imports, &name) => {
+                let span = self.bump();
+                Ok(InputType::Struct(imports::struct_ref(&mut self.imports, &name, span)?))
             }
             _ => self.param_type(),
         }
     }
 
-    /// `boolean`, or a union of strings with an optional leading `|`.
+    /// `boolean`, `string`, a format type such as `Iri`, or a union of strings with an optional leading `|`.
     fn param_type(&mut self) -> Result<InputType, Diagnostic> {
         if *self.peek() == Tok::Boolean {
             self.bump();
@@ -336,10 +401,25 @@ impl Parser {
             self.bump();
             return Ok(InputType::Text);
         }
+        if let Tok::Ident(w) = self.peek() {
+            if let Some(format) = self.format_named(w) {
+                self.bump();
+                return Ok(InputType::Format(FormatType::Builtin(format)));
+            }
+        }
+        if let Tok::Ident(w) = self.peek().clone() {
+            let span = self.span();
+            if let Some(schema) = imports::schema_ref(&mut self.imports, &w, span) {
+                self.bump();
+                return Ok(InputType::Format(FormatType::Schema(schema)));
+            }
+        }
         if *self.peek() == Tok::Pipe {
             self.bump();
         }
-        let mut members = vec![self.string("`boolean` or a string type, like \"green\"")?];
+        let example = "Iri";
+        let expected = format!("`boolean`, `string`, a format type like `{example}`, or a string type, like \"green\"");
+        let mut members = vec![self.string(&expected)?];
         while *self.peek() == Tok::Pipe {
             self.bump();
             members.push(self.string("a string type, like \"green\"")?);
@@ -362,7 +442,13 @@ impl Parser {
                 if !matches!(self.peek(), Tok::Reserved(w) if w == "const") {
                     return Err(Diagnostic::error(doc.span, DOC_PLACES));
                 }
+                if self.bool_const_next() {
+                    return self.const_stmt(Some(doc));
+                }
                 self.request_stmt(Some(doc))
+            }
+            Tok::Reserved(word) if word == "const" && self.bool_const_next() => {
+                self.const_stmt(None)
             }
             Tok::Reserved(word) if word == "const" => self.request_stmt(None),
             Tok::Ident(word) if word == "await" => Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
@@ -440,7 +526,7 @@ impl Parser {
     fn return_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.bump();
         if *self.peek() == Tok::Semi || *self.peek() == Tok::RBrace {
-            return Err(Diagnostic::error(start, "`return` needs a value: a string, a template, or `@./function`"));
+            return Err(Diagnostic::error(start, "`return` needs a value: a string, a template, or an imported function"));
         }
         let (value, span) = match self.peek().clone() {
             Tok::Str(s) => {
@@ -463,17 +549,76 @@ impl Parser {
                 }
             }
             Tok::Ident(word) if word == "await" => return Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
+            Tok::Ident(name) if *self.next_tok() != Tok::LParen && imports::is_import(&self.imports, &name) => {
+                let span = self.bump();
+                (ReturnValue::Ref(imports::reference(&mut self.imports, &name, span)?), span)
+            }
             Tok::Ident(_) if *self.next_tok() == Tok::LParen => {
                 let call = self.call()?;
                 let span = call.span;
                 (ReturnValue::Call(call), span)
             }
-            _ => return Err(self.unexpected("a string, a template literal, or a reference like `@./path`")),
+            _ => return Err(self.unexpected("a string, a template literal, or an imported function")),
         };
         if *self.peek() == Tok::Semi {
             self.bump();
         }
         Ok(Stmt::Return(Spanned { value, span: start.to(span) }))
+    }
+
+    /// True when the tokens at the position are `const name = ...` or `const name: boolean = ...`, and the value
+    /// is not an `await`. Such a `const` is a condition, not an answer.
+    fn bool_const_next(&self) -> bool {
+        let at = |k: usize| self.toks.get(self.pos + k).map(|(t, _)| t);
+        let rhs = match (at(2), at(3)) {
+            (Some(Tok::Assign), _) => 3,
+            (Some(Tok::Colon), Some(Tok::Boolean)) => 5,
+            _ => return false,
+        };
+        matches!(at(1), Some(Tok::Ident(_)))
+            && at(rhs - 1) == Some(&Tok::Assign)
+            && !matches!(at(rhs), Some(Tok::Ident(w)) if w == "await")
+    }
+
+    /// `/** doc */ const name = condition;` or `const name: boolean = condition;`. The doc comment is optional and
+    /// labels the decision in the graph. The semicolon is optional.
+    fn const_stmt(&mut self, doc: Option<DocBlock>) -> Result<Stmt, Diagnostic> {
+        let start = self.bump();
+        let name = self.ident("const name")?;
+        if *self.peek() == Tok::Colon {
+            self.bump();
+            self.expect(Tok::Boolean, "`boolean`")?;
+        }
+        self.expect(Tok::Assign, "`=`")?;
+        // A text value is not a condition: it gets the same message as any other variable.
+        if matches!(self.peek(), Tok::Str(_) | Tok::Template(_)) {
+            return Err(Diagnostic::error(start, NO_VARIABLES));
+        }
+        let cond = self.expr()?;
+        if *self.peek() == Tok::Semi {
+            self.bump();
+        }
+        let span = start.to(self.last_span());
+        let description = doc.as_ref().map_or_else(
+            || Spanned {
+                value: String::new(),
+                span: name.span,
+            },
+            |d| d.description.clone(),
+        );
+        let value = Input {
+            span: name.span.to(self.last_span()),
+            name,
+            ty: InputType::Bool,
+            description,
+            doc,
+            default: None,
+        };
+        Ok(Stmt::Const {
+            value: Box::new(value),
+            cond,
+            span,
+        })
     }
 
     /// `/** question */ const name: type = await request(arg);`. The semicolon is optional.
@@ -499,7 +644,7 @@ impl Parser {
         }
         let span = start.to(close);
         let description = doc.description.clone();
-        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc) };
+        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc), default: None };
         Ok(Stmt::Request { response: Box::new(response), awaited, span })
     }
 
@@ -515,7 +660,19 @@ impl Parser {
             let span = self.bump();
             return Ok((Awaited::Call(ReturnValue::Ref(Spanned { value: path, span })), span));
         }
-        let callee = self.ident("`request` or a reference like `@program`")?;
+        if let Tok::Ident(name) = self.peek().clone() {
+            if imports::is_import(&self.imports, &name) {
+                if *self.next_tok() == Tok::LParen {
+                    let call = self.call()?;
+                    let span = call.span;
+                    return Ok((Awaited::Call(ReturnValue::Call(call)), span));
+                }
+                let span = self.bump();
+                let target = imports::reference(&mut self.imports, &name, span)?;
+                return Ok((Awaited::Call(ReturnValue::Ref(target)), span));
+            }
+        }
+        let callee = self.ident("`request` or an imported program")?;
         if callee.value != "request" {
             return Err(Diagnostic::error(callee.span, ONLY_AWAIT));
         }
@@ -560,9 +717,13 @@ impl Parser {
             }
             Tok::Ident(name) => {
                 let span = self.bump();
-                Callee::Std(Spanned { value: name, span })
+                if imports::is_import(&self.imports, &name) {
+                    Callee::Ref(imports::reference(&mut self.imports, &name, span)?)
+                } else {
+                    Callee::Std(Spanned { value: name, span })
+                }
             }
-            _ => return Err(self.unexpected("a reference like `@./path`, or a std name")),
+            _ => return Err(self.unexpected("an imported function, or a std name")),
         };
         self.expect(Tok::LParen, "`(`")?;
         let mut args = Vec::new();
