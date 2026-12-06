@@ -16,7 +16,8 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("rein-cli-flows-{tag}-{}-{nanos}-{n}", std::process::id()));
+    // Not under the system temp dir: rein walks up to the nearest main.rein, and a stray /tmp/main.rein would win.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-cli-flows-{tag}-{}-{nanos}-{n}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -300,12 +301,12 @@ fn install_other_name_is_a_package_for_pnpm() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("pnpm is not installed"));
 }
 
-/// A program with no `rein/` folder, no manifest and no `main.rein`: the file is the program. It refs `@./ci/fix`.
+/// A program with no `rein/` folder, no manifest and no `main.rein`: the file is the program. It imports `./ci/fix`.
 fn write_file_program(base: &Path) -> PathBuf {
     write(
         base,
         "x/review.rein",
-        "/**\n * Review a failing change.\n */\nexport default function review(\n  /** Is CI green? */\n  green: boolean,\n) {\n  if (green) {\n    return `approved`;\n  }\n  return @./ci/fix;\n}\n",
+        "import { fix } from \"./ci/fix\";\n\n/**\n * Review a failing change.\n */\nexport default function review(\n  /** Is CI green? */\n  green: boolean,\n) {\n  if (green) {\n    return `approved`;\n  }\n  return fix;\n}\n",
     );
     write(
         base,

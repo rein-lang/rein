@@ -2,6 +2,7 @@
 //! over stdio. `rein serve --mcp` holds many. Each step comes from `rein_core::step`, so the
 //! evaluator is not duplicated here.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
@@ -9,7 +10,7 @@ use rein_core::project::Project;
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::Value;
 
-use crate::cli::{exit_code, field_lines, load_flow, print_step, shown_type};
+use crate::cli::{exit_code, field_lines, load_flow, parse_inputs, print_step, shown_type};
 use crate::run_log::Log;
 
 /// One live run. It keeps its answers and the step it waits on.
@@ -21,7 +22,12 @@ pub struct Run {
 
 impl Run {
     pub fn start(project: Project, entry: String) -> Run {
-        let request = StepRequest { version: PROTOCOL_VERSION, entry, answers: Answers::new(), flow: None, inputs: Default::default() };
+        Run::start_with(project, entry, BTreeMap::new())
+    }
+
+    /// Starts a run with the `--input` values of the entry function.
+    pub fn start_with(project: Project, entry: String, inputs: BTreeMap<String, String>) -> Run {
+        let request = StepRequest { version: PROTOCOL_VERSION, entry, answers: Answers::new(), flow: None, inputs, walk: false };
         let last = step(&project, &request);
         Run { project, request, last }
     }
@@ -33,10 +39,7 @@ impl Run {
 
     /// The key the run waits on. `None` when the run ended.
     pub fn asked(&self) -> Option<&str> {
-        match &self.last {
-            StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),
-            _ => None,
-        }
+        self.last.asked()
     }
 
     /// Answers `key` (default: the asked key) and steps. An error step leaves the run as it was.
@@ -63,7 +66,7 @@ impl Run {
 const RUN_ID: &str = "run-1";
 
 /// `rein run`: writes one step per line and reads one answer per line, until the flow ends.
-pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, json: bool) -> u8 {
+pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, input: Vec<String>, json: bool) -> u8 {
     let program = flow.clone();
     let (project, default_entry) = match load_flow(root, flow) {
         Ok(found) => found,
@@ -74,7 +77,15 @@ pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, j
         }
     };
     let entry = entry.unwrap_or(default_entry);
-    let mut run = Run::start(project, entry.clone());
+    let inputs = match parse_inputs(&input) {
+        Ok(inputs) => inputs,
+        Err(message) => {
+            let response = invalid_request(message);
+            show(&response, json);
+            return exit_code(&response);
+        }
+    };
+    let mut run = Run::start_with(project, entry.clone(), inputs);
     let mut log = Log::process("run");
     log.start(Some(RUN_ID), program.as_deref(), &entry, run.last());
     let code = drive(&mut run, &mut log, json);

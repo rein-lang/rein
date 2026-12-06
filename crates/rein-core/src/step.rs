@@ -52,6 +52,7 @@ mod answers_json {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepRequest {
     #[serde(default = "default_version")]
     pub version: u32,
@@ -64,9 +65,13 @@ pub struct StepRequest {
     /// passes a root instead. The stepping itself ignores it: it runs on the project it is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
-    /// The values of the entry function's `string` parameters, by name. The agent is never asked for them.
+    /// The values of the entry function's `string`, format and schema parameters, by name. The agent is never asked for them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
+    /// True for a walk with stand-in input values, such as rein graph or the debug walk: format checks are skipped,
+    /// because the values are not real.
+    #[serde(skip)]
+    pub walk: bool,
 }
 
 fn default_version() -> u32 {
@@ -89,6 +94,9 @@ pub enum StepResponse {
         r#type: String,
         options: Option<Vec<String>>,
         description: String,
+        /// The key form and answer shape, such as ``answer `main.ok` with a bare value: true or false``.
+        #[serde(default)]
+        answer: String,
         #[serde(with = "answers_json")]
         answers: Answers,
         trace: Vec<String>,
@@ -134,15 +142,21 @@ pub struct ResponseSpec {
     /// The fields of a struct answer, when `type` is `struct`. The answer is a JSON object with exactly these fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldSpec>>,
+    /// The key form and answer shape, such as ``answer `main.pick` with one JSON object: {"pr": string}``.
+    #[serde(default)]
+    pub answer: String,
 }
 
 /// One field of a struct answer. `type` is `boolean`, `union` or `string`; a union lists its `options`.
+/// `schema` is the JSON Schema of a format type, such as `{"type": "string", "format": "iri"}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldSpec {
     pub name: String,
     pub r#type: String,
     pub options: Option<Vec<String>>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
 }
 
 /// One error from the checker. `file` is the project path, such as `ci/fix.rein`.
@@ -159,15 +173,21 @@ pub fn step(project: &Project, req: &StepRequest) -> StepResponse {
     run(project, req, &mut Vec::new())
 }
 
+/// The value that a walk gives an unset `string` or format input: `<name>`.
+pub fn walk_value(input: &Input) -> String {
+    format!("<{}>", input.name.value)
+}
+
 /// The owner of each function a step walks, in walk order, as [`scoped`] gives it: `main`, then `main.b>fn`.
-/// `rein graph` reads a function's answers through the first of its owners. A `string` input of `entry` is walked
-/// as `<name>`: no condition reads an input, so the walk is the same as with the real inputs.
-/// Each owner comes with the values passed to that visit, so a walk reads a passed `boolean` as `rein step` does.
+/// `rein graph` reads a function's answers through the first of its owners. An unset `string` or format input of
+/// `entry` is walked with [`walk_value`]: no condition reads an input, so the walk is the same as with the real inputs.
+/// The walk sets [`StepRequest::walk`], so it checks no format. Each owner comes with the values passed to that visit,
+/// so a walk reads a passed `boolean` as `rein step` does.
 pub fn owners(project: &Project, entry: &str, answers: &Answers) -> Vec<(String, BTreeMap<String, String>)> {
     let inputs = project.get(entry).map_or_else(BTreeMap::new, |sf| {
-        sf.function.text_inputs().map(|i| (i.name.value.clone(), format!("<{}>", i.name.value))).collect()
+        sf.function.text_inputs().map(|i| (i.name.value.clone(), walk_value(i))).collect()
     });
-    let req = StepRequest { version: PROTOCOL_VERSION, entry: entry.to_string(), answers: answers.clone(), flow: None, inputs };
+    let req = StepRequest { version: PROTOCOL_VERSION, entry: entry.to_string(), answers: answers.clone(), flow: None, inputs, walk: true };
     let mut owners = Vec::new();
     run(project, &req, &mut owners);
     owners
@@ -206,7 +226,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         let message = "templates are called from functions, not run";
         return failure(message, None, Vec::new(), answers, Vec::new());
     }
-    if let Err(message) = check_entry_inputs(&entry.function, &req.inputs) {
+    if let Err(message) = check_entry_inputs(&entry.function, &req.inputs, req.walk) {
         return failure(message, None, Vec::new(), answers, Vec::new());
     }
 
@@ -236,18 +256,18 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         owners.push((owner.clone(), strings.clone()));
         let mut inputs = inputs_of(&owner, &req.answers);
         inputs.extend(strings.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let outcome = match eval::run(&sf.function, &inputs, &project.bindings(&current)) {
+        let outcome = match eval::run(&sf.function, &inputs, &project.bindings(&current), req.walk) {
             Ok(outcome) => outcome,
             Err(message) => return failure(message, None, Vec::new(), answers, trace),
         };
         match outcome {
             // Auto-follow: the agent does not need to see a hop that asks nothing.
-            Outcome::Ref { target, args } => match bind(project, &current, &target, args) {
+            Outcome::Ref { target, args } => match bind(project, &current, &target, args, req.walk) {
                 Ok((target, bound)) => (current, strings) = (target, bound),
                 Err(message) => return failure(message, None, Vec::new(), answers, trace),
             },
             // A call with return: walk the callee as a hand-off, and remember who waits for its text.
-            Outcome::Call { target, args, response } => match bind(project, &current, &target, args) {
+            Outcome::Call { target, args, response } => match bind(project, &current, &target, args, req.walk) {
                 Ok((target, bound)) => {
                     // Each call gets its own keys, so a second call of `fn`, or a recursive call, asks again.
                     let caller = std::mem::replace(&mut current, target);
@@ -284,18 +304,21 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
                 };
                 // The agent is never asked for a `string` input. The entry's are checked up front, so this
                 // only guards a value that did not reach the function.
-                if input.ty == InputType::Text {
+                if input.ty.is_text() {
                     return failure(missing_input(&name), None, Vec::new(), answers, trace);
                 }
                 let (r#type, options) = type_of(input);
+                let key = format!("{owner}.{name}");
+                let answer = answer_form(&key, &r#type, &options, None);
                 return StepResponse::Question {
                     version: PROTOCOL_VERSION,
-                    key: format!("{owner}.{name}"),
+                    key,
                     function: current.clone(),
                     name,
                     r#type,
                     options,
                     description: input.description.value.clone(),
+                    answer,
                     answers,
                     trace,
                 };
@@ -311,12 +334,14 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
 
 /// The function a hand-off or a call from `from` goes to, and the values of all its parameters, bound by name
 /// from `args`. Every `string` parameter is given. A `boolean` or union parameter that the caller did not pass is
-/// asked as a question, until the checker makes passing it required (see `check::MISSING_TYPED_ARG`).
+/// asked as a question, until the checker makes passing it required (see `check::MISSING_TYPED_ARG`). A walk
+/// (`walk`) checks no format of a passed value.
 fn bind(
     project: &Project,
     from: &str,
     target: &str,
     args: Vec<(String, String)>,
+    walk: bool,
 ) -> Result<(String, BTreeMap<String, String>), String> {
     let target = project.qualify(from, target);
     let Some(next) = project.get(&target) else {
@@ -327,8 +352,16 @@ fn bind(
     for input in &next.function.inputs {
         let name = &input.name.value;
         match given.remove(name) {
-            Some(value) => _ = bound.insert(name.clone(), value),
-            None if input.ty == InputType::Text => return Err(format!("`{target}` is missing argument `{name}`")),
+            Some(value) => {
+                if let (InputType::Format(format), false) = (&input.ty, walk) {
+                    format.check(name, &value).map_err(|msg| format!("`{target}`: {msg}"))?;
+                }
+                _ = bound.insert(name.clone(), value);
+            }
+            // A `string` with a default is filled in when the callee runs (see `eval::run`).
+            None if input.ty.is_text() && input.default.is_none() => {
+                return Err(format!("`{target}` is missing argument `{name}`"));
+            }
             None => {}
         }
     }
@@ -356,16 +389,20 @@ fn request(
         return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
     };
     let (r#type, options) = type_of(input);
+    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
+    let key = format!("{owner}.{response}");
+    let answer = answer_form(&key, &r#type, &options, fields.as_deref());
     let spec = ResponseSpec {
         name: response.to_string(),
         r#type,
         options,
         description: input.description.value.clone(),
-        fields: f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs),
+        fields,
+        answer,
     };
     StepResponse::Request {
         version: PROTOCOL_VERSION,
-        key: format!("{owner}.{response}"),
+        key,
         function: function.to_string(),
         instruction,
         response: spec,
@@ -397,10 +434,11 @@ pub fn type_of(input: &Input) -> (String, Option<Vec<String>>) {
         .ty
         .options()
         .map(|o| o.into_iter().map(str::to_string).collect());
-    let name = match input.ty {
+    let name = match &input.ty {
         InputType::Bool => "boolean",
         InputType::Choice(_) => "union",
         InputType::Text => "string",
+        InputType::Format(f) => f.json_name(),
         InputType::Struct(_) => "struct",
     };
     (name.to_string(), options)
@@ -411,7 +449,13 @@ fn field_specs(s: &Struct) -> Vec<FieldSpec> {
         .iter()
         .map(|f| {
             let (r#type, options) = type_of(f);
-            FieldSpec { name: f.name.value.clone(), r#type, options, description: f.description.value.clone() }
+            FieldSpec {
+                name: f.name.value.clone(),
+                r#type,
+                options,
+                description: f.description.value.clone(),
+                schema: f.ty.json_schema(),
+            }
         })
         .collect()
 }
@@ -448,17 +492,61 @@ fn error_diagnostics(project: &Project, entry: &str) -> Vec<StepDiagnostic> {
     out
 }
 
+/// The key form and answer shape for an answer. A struct answer is one JSON object under its own key, with a value
+/// for each field. Any other answer is a bare value: `true` or `false`, or one member of a union.
+pub fn answer_form(key: &str, r#type: &str, options: &Option<Vec<String>>, fields: Option<&[FieldSpec]>) -> String {
+    if let Some(list) = fields {
+        let shape: Vec<String> = list.iter().map(|f| format!("\"{}\": {}", f.name, value_form(&f.r#type, &f.options, true))).collect();
+        return format!("answer `{key}` with one JSON object, not one key per field: {{{}}}", shape.join(", "));
+    }
+    format!("answer `{key}` with a bare value: {}", value_form(r#type, options, false))
+}
+
+/// The values a field or answer accepts. `json` writes them as JSON, with quoted text.
+fn value_form(r#type: &str, options: &Option<Vec<String>>, json: bool) -> String {
+    match options {
+        Some(list) if json => list.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(" or "),
+        Some(list) => format!("one of {}", list.join(", ")),
+        None if r#type == "boolean" => "true or false".to_string(),
+        None if json => format!("a JSON {}", r#type),
+        None => format!("a {} value", r#type),
+    }
+}
+
+/// Every key the walk from `entry` can answer: each parameter and `const` answer of each function it reaches by
+/// hand-off. A key inside a call, such as `main.b>fn.ok`, is not listed.
+fn valid_keys(project: &Project, entry: &str) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    for function in handoff_reach(project, entry.to_string()) {
+        let Some(sf) = project.get(&function) else { continue };
+        for input in sf.function.inputs.iter().filter(|i| !i.ty.is_text()) {
+            keys.insert(format!("{function}.{}", input.name.value));
+        }
+        walk_stmts(&sf.function.body, &mut |s| {
+            if let Stmt::Request { response, .. } = s {
+                keys.insert(format!("{function}.{}", response.name.value));
+            }
+        });
+    }
+    keys.into_iter().collect()
+}
+
 /// The `(key, message)` of the first answer that names no parameter or answer, or has a bad value.
 fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<(), (String, String)> {
     for (key, raw) in answers {
         let Some((function, input)) = declared(project, entry, key) else {
-            return Err((key.clone(), format!("unknown key `{key}`")));
+            let valid = valid_keys(project, entry);
+            let list = if valid.is_empty() { "this flow asks for no answer".to_string() } else { valid.join(", ") };
+            return Err((key.clone(), format!("unknown key `{key}`; valid keys: {list}")));
         };
-        if input.ty == InputType::Text {
-            return Err((
-                key.clone(),
-                format!("`{key}` is a string parameter; only a template takes one"),
-            ));
+        if input.ty.is_text() {
+            let message = match input.ty {
+                InputType::Format(_) => {
+                    format!("`{key}` is a parameter of type `{}`; only a caller passes one", input.ty.ts_type())
+                }
+                _ => format!("`{key}` is a string parameter; only a template takes one"),
+            };
+            return Err((key.clone(), message));
         }
         eval::check_value(function, input, raw).map_err(|message| (key.clone(), message))?;
     }
@@ -570,15 +658,35 @@ fn missing_input(name: &str) -> String {
     format!("missing input `{name}`; give it with --input {name}=<value>")
 }
 
-/// The entry's `string` inputs must all be given, and no other name may be. Checked before the flow runs.
-fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>) -> Result<(), String> {
-    if let Some(name) = given.keys().find(|k| !entry.text_inputs().any(|i| i.name.value == **k)) {
-        return Err(format!("unknown input `{name}`"));
+/// The entry's `string` inputs must all be given. A string-literal union input may be given too, as one of its
+/// members; one not given is asked. No other name may be given. Checked before the flow runs. A walk (`walk`)
+/// checks no format of a given value.
+fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: bool) -> Result<(), String> {
+    for (name, value) in given {
+        match entry.input(name) {
+            Some(input) if input.ty.is_text() => {}
+            Some(input) if matches!(input.ty, InputType::Choice(_)) => eval::check_value(entry, input, value)?,
+            _ => return Err(format!("unknown input `{name}`")),
+        }
     }
-    match entry.text_inputs().find(|i| !given.contains_key(&i.name.value)) {
-        Some(input) => Err(missing_input(&input.name.value)),
-        None => Ok(()),
+    if let Some(input) = entry.text_inputs().find(|i| !given.contains_key(&i.name.value) && i.default.is_none()) {
+        return Err(missing_input(&input.name.value));
     }
+    if !walk {
+        check_formats(entry, |name| given.get(name).map(String::as_str))?;
+    }
+    Ok(())
+}
+
+/// Checks each format input of `entry` that `value_of` gives a value to against its format. A name with no
+/// value is skipped. `rein step` and `rein eval` both check their `string` inputs with it.
+pub fn check_formats<'a>(entry: &Function, value_of: impl Fn(&str) -> Option<&'a str>) -> Result<(), String> {
+    for input in entry.text_inputs() {
+        if let (InputType::Format(format), Some(value)) = (&input.ty, value_of(&input.name.value)) {
+            format.check(&input.name.value, value)?;
+        }
+    }
+    Ok(())
 }
 
 /// The answers that belong to `function`, keyed by the bare name the evaluator uses.
@@ -590,6 +698,16 @@ pub(crate) fn inputs_of(function: &str, answers: &Answers) -> HashMap<String, St
             (owner == function).then(|| (name.to_string(), raw.clone()))
         })
         .collect()
+}
+
+impl StepResponse {
+    /// The key this step waits on. `None` when the run ended or failed.
+    pub fn asked(&self) -> Option<&str> {
+        match self {
+            StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),
+            _ => None,
+        }
+    }
 }
 
 /// A response for a request that cannot be stepped, such as bad JSON. It carries no answers.
