@@ -101,6 +101,18 @@ fn describe_defaults_to_main() {
 }
 
 #[test]
+fn describe_shows_a_string_default() {
+    let root = temp_dir("describe-default");
+    fs::write(root.join("main.rein"), "interface Input {\n  /** Note? */\n  note: string = \"-\";\n}\n\n/** Entry. */\nexport default function main({ note }: Input) {\n  return `Note ${note}.`;\n}\n").unwrap();
+
+    let out = rein(&["describe", "--root", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(json(&out)["inputs"][0]["default"], "-");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn describe_prints_schema() {
     let out = rein(&["describe", "merge_pr", "--root", "examples/rein/merge-pr"]);
     assert_eq!(code(&out), 0);
@@ -219,7 +231,7 @@ fn eval_refuses_function_with_errors() {
 #[test]
 fn undocumented_function_does_not_run() {
     let root = temp_dir("nodoc");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./bare;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "import { bare } from \"./bare\";\n\n/** Entry. */\nexport default function main() {\n  return bare;\n}\n").unwrap();
     fs::write(root.join("bare.rein"), "// A line comment is not a doc comment.\nexport default function bare() {\n  return `x`;\n}\n").unwrap();
     let message = "missing doc comment on `bare`; put /** description */ right before `export default function`";
 
@@ -244,13 +256,17 @@ fn undocumented_function_does_not_run() {
 
 #[test]
 fn missing_main_is_a_project_error() {
-    let root = temp_dir("nomain");
+    // Not under the system temp dir: `check` walks up to the nearest main.rein, and a stray /tmp/main.rein would win.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-cli-nomain-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
     fs::write(root.join("other.rein"), "/** Other. */\nexport default function other() {\n  return `x`;\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let marker = root.join("main.rein").display().to_string();
+    // `rein` runs from the repo and prints paths under it relative to it, as when target/ is in the repo.
+    let marker = root.join("main.rein");
+    let marker = marker.strip_prefix(repo()).unwrap_or(&marker).display().to_string();
     let expected = format!("{marker}:1:1: error: project has no main.rein; it is the agent's entry point");
     assert!(stdout.contains(&expected) || stdout.contains("rein.toml:1:1: error: project has no main.rein"), "{stdout}");
 
@@ -302,6 +318,25 @@ fn check_directory_inside_project_reports_only_its_files() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ci/fix.rein") && stdout.contains("cannot find function `@./gone`"), "{stdout}");
     assert!(!stdout.contains("other.rein"), "{stdout}");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn check_folder_of_installed_programs_checks_each_program() {
+    // An installed-programs folder has no main.rein of its own: each program in it is checked, scoped ones too.
+    let root = temp_dir("programs");
+    fs::create_dir_all(root.join("good")).unwrap();
+    fs::write(root.join("good/main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::create_dir_all(root.join("@acme/bad")).unwrap();
+    fs::write(root.join("@acme/bad/main.rein"), "/** Entry. */\nexport default function main() {\n  return @./gone;\n}\n").unwrap();
+
+    let out = rein(&["check", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("== ") && stdout.contains("/good") && stdout.contains("/@acme/bad"), "{stdout}");
+    assert!(stdout.contains("cannot find function `@./gone`"), "{stdout}");
+    assert!(!stdout.contains("no main.rein"), "{stdout}");
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -476,7 +511,7 @@ fn docs_cli_names_every_subcommand_and_stays_hidden() {
 #[test]
 fn named_arguments_bind_in_any_order() {
     let root = temp_dir("named");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./greet(name=`world`, greeting=`Hello`);\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "import { greet } from \"./greet\";\n\n/** Entry. */\nexport default function main() {\n  return greet(name=`world`, greeting=`Hello`);\n}\n").unwrap();
     fs::write(root.join("greet.rein"), GREET).unwrap();
 
     let out = rein(&["eval", "main", "--root", root.to_str().unwrap()]);
@@ -525,4 +560,60 @@ fn step_with_root_starts_at_the_entry_in_the_manifest() {
     assert_eq!(json(&out)["instruction"], "go");
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// A project whose entry calls `@./ci/fix`, a deprecated reference.
+fn deprecated_project(tag: &str) -> PathBuf {
+    let root = temp_dir(tag);
+    fs::create_dir_all(root.join("ci")).unwrap();
+    fs::write(root.join("ci/fix.rein"), "/** Fix CI. */\nexport default function fix() {\n  return `Fix the CI.`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Main. */\nexport default function main() {\n  return @./ci/fix;\n}\n").unwrap();
+    root
+}
+
+#[test]
+fn check_summary_counts_deprecated_references_and_exits_zero() {
+    let root = deprecated_project("deprecated-summary");
+    let out = rein(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 0, "{stderr}");
+    assert!(stderr.contains("1 deprecated imports and references; they become errors on 2026-12-19"), "{stderr}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("warning: `@./ci/fix` is deprecated"));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn check_deny_deprecated_makes_each_deprecation_an_error() {
+    let root = deprecated_project("deprecated-deny");
+    let out = rein(&["check", root.to_str().unwrap(), "--deny-deprecated"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(code(&out), 1, "{stdout}");
+    assert!(stdout.contains("error: `@./ci/fix` is deprecated"), "{stdout}");
+    assert!(!stdout.contains("warning: `@./ci/fix`"), "{stdout}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn step_on_a_project_with_at_references_shows_no_deprecation() {
+    let root = deprecated_project("deprecated-step");
+    let out = rein(&["step", "--root", root.to_str().unwrap(), "--json"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(code(&out), 0, "{stdout}");
+    assert!(!stdout.contains("deprecated"), "{stdout}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn describe_without_main_fails_fast() {
+    // Describe must not walk a folder that has no main.rein: that walk is what made it hang.
+    let dir = std::env::temp_dir().join(format!("rein-describe-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .args(["describe", "issue-creation", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code(&out), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no main.rein"), "{}", String::from_utf8_lossy(&out.stderr));
 }
