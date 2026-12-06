@@ -303,7 +303,7 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         StepResponse::Question { key, r#type, options, description, answer, answers, trace, .. } => {
             println!("question: {key}: {} - {description}", shown_type(r#type, options));
             println!("{answer}");
-            println!("hint: rerun with --answer {key}=<value>");
+            println!("hint: rerun with --answer {}", shell_word(&format!("{key}=<value>")));
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
         }
@@ -316,10 +316,10 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
                 println!("{line}");
             }
             if fields.is_empty() {
-                println!("hint: rerun with --answer {key}=<value>");
+                println!("hint: rerun with --answer {}", shell_word(&format!("{key}=<value>")));
             } else {
                 let shape: Vec<String> = fields.iter().map(|f| format!("\"{}\":...", f.name)).collect();
-                println!("hint: rerun with --answer {key}='{{{}}}'", shape.join(","));
+                println!("hint: rerun with --answer {}", shell_word(&format!("{key}={{{}}}", shape.join(","))));
             }
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
@@ -343,12 +343,19 @@ fn print_answers(answers: &BTreeMap<String, String>) {
     if answers.is_empty() {
         return;
     }
-    // A struct answer is JSON text, so it needs quotes in a shell.
-    let flags: Vec<String> = answers
-        .iter()
-        .map(|(k, v)| if v.starts_with('{') { format!("--answer {k}='{v}'") } else { format!("--answer {k}={v}") })
-        .collect();
+    // A key such as `main.b>fn.ok` or a JSON struct value breaks an unquoted shell array, so each flag is quoted.
+    let flags: Vec<String> = answers.iter().map(|(k, v)| format!("--answer {}", shell_word(&format!("{k}={v}")))).collect();
     println!("answers: {}", flags.join(" "));
+}
+
+/// `text` as one shell word: bare when every character is plain, else single-quoted.
+pub(crate) fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=,:@+%".contains(c));
+    if plain {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// One indented line per field of a struct answer: `  name: type - description`.
