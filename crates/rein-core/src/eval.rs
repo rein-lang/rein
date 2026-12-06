@@ -59,7 +59,14 @@ pub fn run(
     if let Some(name) = unknown.first() {
         return Err(format!("unknown input `{name}`"));
     }
-    let expanded = with_struct_fields(f, inputs);
+    // A `string` parameter the caller omitted takes its default, so every visit sees the same values.
+    let mut filled = inputs.clone();
+    for input in &f.inputs {
+        if let Some(default) = &input.default {
+            filled.entry(input.name.value.clone()).or_insert_with(|| default.value.clone());
+        }
+    }
+    let expanded = with_struct_fields(f, &filled);
     let env = Env {
         f,
         inputs: &expanded,
@@ -272,12 +279,13 @@ fn expand_call(env: &Env, call: &Call) -> Eval<String> {
         match piece {
             Piece::Text(t) => out.push_str(t),
             Piece::Name(n) => {
-                let arg = args.iter().find(|(key, _)| *key == n.value).map(|(_, value)| value);
-                let arg = arg.ok_or_else(|| Stop::Error(format!("unknown parameter `{}`", n.value)))?;
+                let given = args.iter().find(|(key, _)| *key == n.value).map(|(_, value)| value.clone());
+                let default = function.input(&n.value).and_then(|i| i.default.as_ref()).map(|d| d.value.clone());
+                let arg = given.or(default).ok_or_else(|| Stop::Error(format!("unknown parameter `{}`", n.value)))?;
                 if let (false, Some(InputType::Format(format))) = (env.walk, function.input(&n.value).map(|i| &i.ty)) {
-                    format.check(&n.value, arg).map_err(Stop::Error)?;
+                    format.check(&n.value, &arg).map_err(Stop::Error)?;
                 }
-                out.push_str(arg);
+                out.push_str(&arg);
             }
         }
     }

@@ -283,7 +283,7 @@ impl Parser {
             } else {
                 let input = self.param(doc, true)?;
                 f.inputs.push(input.clone());
-                f.params.push(Param::Scalar(input));
+                f.params.push(Param::Scalar(Box::new(input)));
             }
             if *self.peek() != Tok::Comma {
                 break;
@@ -357,13 +357,26 @@ impl Parser {
             ));
         }
         let ty = self.param_type()?;
+        let default = self.default_value(&ty)?;
         let span = name.span.to(self.last_span());
         // A missing doc block gives an empty description; the checker reports it.
         let description = doc.as_ref().map_or_else(
             || Spanned { value: String::new(), span: name.span },
             |d| d.description.clone(),
         );
-        Ok(Input { span, name, ty, description, doc })
+        Ok(Input { span, name, ty, description, doc, default })
+    }
+
+    /// `= "value"` after a `string` parameter: the value a caller that omits it gets. Only a `string` has one.
+    fn default_value(&mut self, ty: &InputType) -> Result<Option<Spanned<String>>, Diagnostic> {
+        if *self.peek() != Tok::Assign {
+            return Ok(None);
+        }
+        if !matches!(ty, InputType::Text) {
+            return Err(Diagnostic::error(self.span(), "only a `string` parameter can have a default, like `name: string = \"-\"`".to_string()));
+        }
+        self.bump();
+        self.string("a string default, like \"-\"").map(Some)
     }
 
     /// The type of a `request` answer: a struct name or a `@./` reference, or a scalar type. The checker accepts a struct.
@@ -599,6 +612,7 @@ impl Parser {
             ty: InputType::Bool,
             description,
             doc,
+            default: None,
         };
         Ok(Stmt::Const {
             value: Box::new(value),
@@ -630,7 +644,7 @@ impl Parser {
         }
         let span = start.to(close);
         let description = doc.description.clone();
-        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc) };
+        let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc), default: None };
         Ok(Stmt::Request { response: Box::new(response), awaited, span })
     }
 

@@ -1392,3 +1392,34 @@ fn struct_answer_form_asks_for_one_object_under_its_key() {
     let color = Some(vec!["green".to_string(), "red".to_string()]);
     assert_eq!(answer_form("main.color", "union", &color, None), "answer `main.color` with a bare value: one of green, red");
 }
+
+#[test]
+fn an_omitted_string_parameter_takes_its_default() {
+    let p = project(&[
+        ("main.rein", "import { report } from \"./report\";\n\n/** Entry. */\nexport default function main(\n  /** Note? */\n  note: string = \"none\",\n) {\n  return report(pr=note);\n}\n"),
+        ("report.rein", "/** Report. */\nexport default function report(\n  /** Pr? */\n  pr: string,\n) {\n  return `Report ${pr}.`;\n}\n"),
+    ]);
+    let run_with = |pairs: &[(&str, &str)]| {
+        let mut r = req("main", &[]);
+        r.inputs = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        step(&p, &r)
+    };
+    let text = |res: StepResponse| match res {
+        StepResponse::Done { instruction, .. } => instruction,
+        other => panic!("wanted done, got {other:?}"),
+    };
+    assert_eq!(text(run_with(&[])), "Report none.");
+    assert_eq!(text(run_with(&[("note", "42")])), "Report 42.");
+}
+
+#[test]
+fn an_omitted_template_parameter_takes_its_default() {
+    let p = project(&[
+        ("main.rein", "import { line } from \"./line\";\n\n/** Entry. */\nexport default function main() {\n  return line(name=`Ana`);\n}\n"),
+        ("line.rein", "interface Input {\n  /** Who? */\n  name: string;\n  /** Mark? */\n  mark: string = \"!\";\n}\n/** Line. */\nexport default function line({ name, mark }: Input) {\n  return `Hello ${name}${mark}`;\n}\n"),
+    ]);
+    match step(&p, &req("main", &[])) {
+        StepResponse::Done { instruction, .. } => assert_eq!(instruction, "Hello Ana!"),
+        other => panic!("wanted done, got {other:?}"),
+    }
+}
