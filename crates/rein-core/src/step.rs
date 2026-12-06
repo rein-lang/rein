@@ -93,6 +93,9 @@ pub enum StepResponse {
         r#type: String,
         options: Option<Vec<String>>,
         description: String,
+        /// The key form and answer shape, such as ``answer `main.ok` with a bare value: true or false``.
+        #[serde(default)]
+        answer: String,
         #[serde(with = "answers_json")]
         answers: Answers,
         trace: Vec<String>,
@@ -138,6 +141,9 @@ pub struct ResponseSpec {
     /// The fields of a struct answer, when `type` is `struct`. The answer is a JSON object with exactly these fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldSpec>>,
+    /// The key form and answer shape, such as ``answer `main.pick` with one JSON object: {"pr": string}``.
+    #[serde(default)]
+    pub answer: String,
 }
 
 /// One field of a struct answer. `type` is `boolean`, `union` or `string`; a union lists its `options`.
@@ -301,14 +307,17 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
                     return failure(missing_input(&name), None, Vec::new(), answers, trace);
                 }
                 let (r#type, options) = type_of(input);
+                let key = format!("{owner}.{name}");
+                let answer = answer_form(&key, &r#type, &options, None);
                 return StepResponse::Question {
                     version: PROTOCOL_VERSION,
-                    key: format!("{owner}.{name}"),
+                    key,
                     function: current.clone(),
                     name,
                     r#type,
                     options,
                     description: input.description.value.clone(),
+                    answer,
                     answers,
                     trace,
                 };
@@ -376,16 +385,20 @@ fn request(
         return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
     };
     let (r#type, options) = type_of(input);
+    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
+    let key = format!("{owner}.{response}");
+    let answer = answer_form(&key, &r#type, &options, fields.as_deref());
     let spec = ResponseSpec {
         name: response.to_string(),
         r#type,
         options,
         description: input.description.value.clone(),
-        fields: f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs),
+        fields,
+        answer,
     };
     StepResponse::Request {
         version: PROTOCOL_VERSION,
-        key: format!("{owner}.{response}"),
+        key,
         function: function.to_string(),
         instruction,
         response: spec,
@@ -475,11 +488,52 @@ fn error_diagnostics(project: &Project, entry: &str) -> Vec<StepDiagnostic> {
     out
 }
 
+/// The key form and answer shape for an answer. A struct answer is one JSON object under its own key, with a value
+/// for each field. Any other answer is a bare value: `true` or `false`, or one member of a union.
+pub fn answer_form(key: &str, r#type: &str, options: &Option<Vec<String>>, fields: Option<&[FieldSpec]>) -> String {
+    if let Some(list) = fields {
+        let shape: Vec<String> = list.iter().map(|f| format!("\"{}\": {}", f.name, value_form(&f.r#type, &f.options, true))).collect();
+        return format!("answer `{key}` with one JSON object, not one key per field: {{{}}}", shape.join(", "));
+    }
+    format!("answer `{key}` with a bare value: {}", value_form(r#type, options, false))
+}
+
+/// The values a field or answer accepts. `json` writes them as JSON, with quoted text.
+fn value_form(r#type: &str, options: &Option<Vec<String>>, json: bool) -> String {
+    match options {
+        Some(list) if json => list.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join(" or "),
+        Some(list) => format!("one of {}", list.join(", ")),
+        None if r#type == "boolean" => "true or false".to_string(),
+        None if json => format!("a JSON {}", r#type),
+        None => format!("a {} value", r#type),
+    }
+}
+
+/// Every key the walk from `entry` can answer: each parameter and `const` answer of each function it reaches by
+/// hand-off. A key inside a call, such as `main.b>fn.ok`, is not listed.
+fn valid_keys(project: &Project, entry: &str) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    for function in handoff_reach(project, entry.to_string()) {
+        let Some(sf) = project.get(&function) else { continue };
+        for input in sf.function.inputs.iter().filter(|i| !i.ty.is_text()) {
+            keys.insert(format!("{function}.{}", input.name.value));
+        }
+        walk_stmts(&sf.function.body, &mut |s| {
+            if let Stmt::Request { response, .. } = s {
+                keys.insert(format!("{function}.{}", response.name.value));
+            }
+        });
+    }
+    keys.into_iter().collect()
+}
+
 /// The `(key, message)` of the first answer that names no parameter or answer, or has a bad value.
 fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<(), (String, String)> {
     for (key, raw) in answers {
         let Some((function, input)) = declared(project, entry, key) else {
-            return Err((key.clone(), format!("unknown key `{key}`")));
+            let valid = valid_keys(project, entry);
+            let list = if valid.is_empty() { "this flow asks for no answer".to_string() } else { valid.join(", ") };
+            return Err((key.clone(), format!("unknown key `{key}`; valid keys: {list}")));
         };
         if input.ty.is_text() {
             let message = match input.ty {

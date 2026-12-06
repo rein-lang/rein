@@ -571,3 +571,18 @@ fn step_on_a_project_with_at_references_shows_no_deprecation() {
     assert!(!stdout.contains("deprecated"), "{stdout}");
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn describe_without_main_fails_fast() {
+    // Describe must not walk a folder that has no main.rein: that walk is what made it hang.
+    let dir = std::env::temp_dir().join(format!("rein-describe-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .args(["describe", "issue-creation", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code(&out), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no main.rein"), "{}", String::from_utf8_lossy(&out.stderr));
+}

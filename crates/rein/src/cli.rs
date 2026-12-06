@@ -249,8 +249,9 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         return;
     }
     match response {
-        StepResponse::Question { key, r#type, options, description, answers, trace, .. } => {
+        StepResponse::Question { key, r#type, options, description, answer, answers, trace, .. } => {
             println!("question: {key}: {} - {description}", shown_type(r#type, options));
+            println!("{answer}");
             println!("hint: rerun with --answer {key}=<value>");
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
@@ -258,6 +259,7 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         StepResponse::Request { key, instruction, response, answers, trace, .. } => {
             println!("request: {instruction}");
             println!("then answer: {key}: {} - {}", shown_type(&response.r#type, &response.options), response.description);
+            println!("{}", response.answer);
             let fields = response.fields.as_deref().unwrap_or_default();
             for line in field_lines(fields) {
                 println!("{line}");
@@ -312,7 +314,12 @@ pub(crate) fn shown_type(kind: &str, options: &Option<Vec<String>>) -> String {
 }
 
 pub fn describe(function: &str, root: Option<PathBuf>) -> u8 {
-    let project = match load(root) {
+    let root = root.unwrap_or_else(|| Project::find_root(Path::new(".")));
+    // Without a main.rein, the loader reads every file under the folder, which can take minutes. Stop here.
+    if !root.join("main.rein").is_file() {
+        return fail(false, &format!("no main.rein in {} or above; run from a project folder or pass --root", root.display()));
+    }
+    let project = match load(Some(root)) {
         Ok(p) => p,
         Err(msg) => return fail(false, &msg),
     };

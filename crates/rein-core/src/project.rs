@@ -512,11 +512,17 @@ impl Project {
     /// every parameter, and a template the names of all its parameters, so a call can bind them by name.
     fn kind_for(&self, from: &str, key: &str) -> Result<Kind, String> {
         Ok(match self.binding_for(from, key)? {
-            Binding::Function(path) => Kind::Function {
-                params: self.get(&path).map_or_else(Vec::new, |sf| {
-                    sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect()
-                }),
-            },
+            Binding::Function(path) => {
+                // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
+                if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
+                    return Err(format!("{} (in `@{path}`)", d.message));
+                }
+                Kind::Function {
+                    params: self.get(&path).map_or_else(Vec::new, |sf| {
+                        sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect()
+                    }),
+                }
+            }
             Binding::Template { function, .. } => Kind::Template { params: param_names(function.inputs.iter()) },
             Binding::Request => Kind::Request,
         })

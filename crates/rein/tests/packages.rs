@@ -231,10 +231,13 @@ fn global_flag_runs_in_the_user_folder_and_is_not_passed_on() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let out = sb.rein(&sb.repo(), &["uninstall", "--global", "pr-v1"]).env("REIN_PNPM", &pnpm).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(
-        calls(&sb),
-        [call(&user, &["add", "--ignore-scripts", "pr-handling@^2"]), call(&user, &["remove", "pr-v1"])]
-    );
+    // pnpm runs in a copy beside the live store, which the run then swaps in. Programs never see a half-built store.
+    let calls = calls(&sb);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|c| c[0].contains("/npm.staging-")), "{calls:?}");
+    assert_eq!(calls[0][1..].join(" "), "add --ignore-scripts pr-handling@^2");
+    assert_eq!(calls[1][1..].join(" "), "remove pr-v1");
+    assert!(user.join("package.json").is_file());
     assert!(!sb.repo().join("rein/npm").exists());
 }
 
