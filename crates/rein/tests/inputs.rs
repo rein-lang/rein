@@ -205,6 +205,22 @@ fn missing_input_is_an_error_response() {
 }
 
 #[test]
+fn missing_inputs_are_all_named_in_one_error() {
+    let flow = Flow::new(&[(
+        "main.rein",
+        "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n",
+    )]);
+    let out = step_in(flow.path(), &["--json"]);
+    assert_eq!(code(&out), 1);
+    let v = json(&out);
+    assert_eq!(v["kind"], "error");
+    assert_eq!(
+        v["message"],
+        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value>"
+    );
+}
+
+#[test]
 fn missing_input_is_printed_in_text_mode() {
     let root = example();
     let out = step_in(root.to_str().unwrap(), &[]);
@@ -254,7 +270,7 @@ fn answer_naming_a_string_input_is_still_an_error() {
     assert_eq!(code(&out), 1);
     let v = json(&out);
     assert_eq!(v["key"], "main.pr");
-    assert_eq!(v["message"], "`main.pr` is a string parameter; only a template takes one");
+    assert_eq!(v["message"], "`main.pr` is a string parameter; only a template takes one; drop `main.pr` from the answers you send");
 }
 
 #[test]
