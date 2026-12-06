@@ -323,6 +323,22 @@ fn self_await_after_a_question_is_not_warned() {
 }
 
 #[test]
+fn const_before_self_await_keeps_the_question_from_the_parameter() {
+    // A const is never asked, so it neither hides nor adds a question: the boolean parameter still is one.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Keep going? */\n  more: boolean,\n) {\n  /** Stop? */\n  const stop = !more;\n  if (stop) {\n    return `stopped`;\n  }\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
+fn const_before_self_await_without_a_question_still_warns() {
+    // Only a text parameter: the const asks nothing, so the await is still the first question at each level.
+    let src = "import { a as a2 } from \"./a\";\n\n/** Recurse. */\nexport default async function a(\n  /** Name. */\n  name: string,\n) {\n  /** Same? */\n  const same = name === \"x\";\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n";
+    let diags = cycle_warnings_of(&[("a", src)]);
+    assert!(has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
 fn mutual_await_without_a_question_warns() {
     // c4
     let diags = cycle_warnings_of(&[("a", AWAIT_B), ("b", AWAIT_A)]);
@@ -530,11 +546,11 @@ fn import_path_errors() {
     // From ci/fix the directory is `ci`; two steps up leaves the root.
     assert_eq!(
         project.resolve("ci/fix", "../../top").unwrap_err(),
-        "`@../../top` leaves the project root"
+        "the path \"../../top\" leaves the project root"
     );
     assert_eq!(
         project.resolve("top", "../top").unwrap_err(),
-        "`@../top` leaves the project root"
+        "the path \"../top\" leaves the project root"
     );
 }
 
@@ -1257,4 +1273,73 @@ fn program_hand_off_passes_every_parameter() {
     // The `@pr-handling/main` deprecation is not what this test checks.
     let rest: Vec<_> = full.check()["main"].iter().filter(|d| !d.is_deprecated()).cloned().collect();
     assert!(rest.is_empty(), "{:?}", rest);
+}
+
+#[test]
+fn schema_path_without_dot_slash_names_the_written_path_in_the_error() {
+    // The parser rejects a bare path before a project binds it, so this checks `load_schema` directly.
+    let err = load_schema(Path::new("/proj"), "main", "ticket.schema")
+        .err()
+        .expect("a path without `./` does not load");
+    assert_eq!(err, "a file path is relative: write `import { name } from \"./ticket.schema\"`");
+}
+
+#[test]
+fn callee_with_a_parse_error_reports_that_error_not_its_arity() {
+    let root = PathBuf::from("/proj");
+    let project = Project::from_sources(
+        root.clone(),
+        vec![
+            (root.join("main.rein"), "import { other } from \"./other\";\n\n/** m */\nexport default function main() { return other(\"a\") }\n".to_string()),
+            (root.join("other.rein"), "/** d */\nexport default function other() { return `x`\n".to_string()),
+        ],
+    );
+    let diags = project.check();
+    assert!(!has(&diags["main"], Severity::Error, "takes no arguments"), "{:?}", diags["main"]);
+    assert!(diags["main"].iter().any(|d| d.severity == Severity::Error), "{:?}", diags["main"]);
+}
+
+/// `main` takes the answer of `ask`, which can be `a`, `b` or `c`. `handles` is the caller's `if` or `switch`.
+fn answer_union_project(handles: &str) -> crate::project::Project {
+    crate::project_fixture::project(&[
+        ("main.rein", &format!("import {{ ask }} from \"./ask\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const pick: \"a\" | \"b\" | \"c\" = await ask;\n{handles}\n}}\n")),
+        ("ask.rein", "/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"a\" | \"b\" | \"c\" = await request(`Pick one.`);\n  switch (state) {\n    case \"a\":\n      return `A.`;\n    case \"b\":\n      return `B.`;\n    case \"c\":\n      return `C.`;\n  }\n}\n"),
+    ])
+}
+
+#[test]
+fn an_answer_union_member_no_branch_names_is_a_warning() {
+    let if_only = "  if (pick === \"a\") {\n    return `Got a.`;\n  }\n  return `Other.`;";
+    let diags = answer_union_project(if_only).check().remove("main").unwrap();
+    assert!(has(&diags, Severity::Warning, "`pick` can be `c`, which `@./ask` answers; no `switch` or `if` on `pick` names it"), "{diags:?}");
+    // `b` falls through to `Other.` without a name of its own, so it warns too.
+    assert!(has(&diags, Severity::Warning, "`pick` can be `b`, which `@./ask` answers"), "{diags:?}");
+    assert!(!has(&diags, Severity::Warning, "can be `a`"), "{diags:?}");
+    assert!(!has(&diags, Severity::Error, "can be"), "{diags:?}");
+
+    let switch = "  switch (pick) {\n    case \"a\":\n      return `A.`;\n    case \"b\":\n      return `B.`;\n    case \"c\":\n      return `C.`;\n  }";
+    let diags = answer_union_project(switch).check().remove("main").unwrap();
+    assert!(!has(&diags, Severity::Warning, "can be"), "{diags:?}");
+}
+
+/// `main` calls `pick` with `phase`, which picks `one` or `two`. Each has its own answer union, and `main` handles
+/// `p` and `q` of its own union. `one` also answers `t`, and `two` also answers `s`.
+fn phase_project(phase: &str) -> crate::project::Project {
+    crate::project_fixture::project(&[
+        ("main.rein", &format!("import {{ pick }} from \"./pick\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const got: \"p\" | \"q\" = await pick(phase=\"{phase}\");\n  switch (got) {{\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n  }}\n}}\n")),
+        ("pick.rein", "import { one } from \"./one\";\nimport { two } from \"./two\";\n\ninterface Input {\n  /** Which phase? */\n  phase: \"one\" | \"two\";\n}\n\n/** Pick a phase. */\nexport default function pick({ phase }: Input) {\n  switch (phase) {\n    case \"one\":\n      return one;\n    case \"two\":\n      return two;\n  }\n}\n"),
+        ("one.rein", "/** One. */\nexport default async function one() {\n  /** Which? */\n  const state: \"p\" | \"q\" | \"t\" = await request(`Pick one.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n    case \"t\":\n      return `T.`;\n  }\n}\n"),
+        ("two.rein", "/** Two. */\nexport default async function two() {\n  /** Which? */\n  const state: \"p\" | \"s\" = await request(`Pick two.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"s\":\n      return `S.`;\n  }\n}\n"),
+    ])
+}
+
+#[test]
+fn a_dispatched_call_warns_only_for_its_own_phase() {
+    let one = phase_project("one").check().remove("main").unwrap();
+    assert!(has(&one, Severity::Warning, "`got` can be `t`, which `@./pick` answers"), "{one:?}");
+    assert!(!has(&one, Severity::Warning, "can be `s`"), "{one:?}");
+
+    let two = phase_project("two").check().remove("main").unwrap();
+    assert!(has(&two, Severity::Warning, "`got` can be `s`, which `@./pick` answers"), "{two:?}");
+    assert!(!has(&two, Severity::Warning, "can be `t`"), "{two:?}");
 }

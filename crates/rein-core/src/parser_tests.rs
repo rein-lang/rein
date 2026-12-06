@@ -95,6 +95,20 @@ fn parameter_doc_block_can_be_multi_line() {
 }
 
 #[test]
+fn a_string_parameter_can_have_a_default() {
+    let f = ok("/** d */\nexport default function f(\n  /** Repos? */\n  repos: string = \"-\",\n  /** Pr? */\n  pr: string,\n) { return @./a }");
+    assert_eq!(f.inputs[0].default.as_ref().map(|d| d.value.as_str()), Some("-"));
+    assert!(f.inputs[1].default.is_none());
+}
+
+#[test]
+fn a_default_is_only_for_a_string_parameter() {
+    let msg = "only a `string` parameter can have a default, like `name: string = \"-\"`";
+    assert_eq!(one_error("/** d */\nexport default function f(/** B? */ b: boolean = \"-\") { return @./a }"), msg);
+    assert_eq!(one_error("/** d */\nexport default function f(/** C? */ c: \"a\" | \"b\" = \"a\") { return @./a }"), msg);
+}
+
+#[test]
 fn parameter_without_doc_has_empty_description() {
     let f = ok("/** d */\nexport default function f(a: boolean) { return \"x\" }");
     assert_eq!(f.inputs[0].description.value, "");
@@ -369,6 +383,23 @@ fn string_parameter_type_is_text() {
 }
 
 #[test]
+fn format_parameter_type_is_the_iri_format() {
+    let f = ok("/** d */\nexport default function f(\n  /** L */ link: Iri,\n) { return \"x\" }");
+    assert_eq!(f.inputs[0].ty, InputType::Format(crate::schema_types::FormatType::Builtin(crate::formats::Format::from_name("Iri").unwrap())));
+}
+
+#[test]
+fn imported_template_named_like_a_format_shadows_the_format() {
+    // Any import of the name shadows the format, whatever the imported thing is. A template import is no exception.
+    let src = "import { Email } from \"./email\";\n\n/** d */\nexport default function f(\n  /** The address. */ mail: Email,\n) { return Email(a=`x`) }";
+    let (_, diags) = parse(src);
+    assert!(
+        diags.iter().any(|d| d.message.contains("a struct parameter is destructured") && d.message.contains("Email")),
+        "{diags:?}"
+    );
+}
+
+#[test]
 fn request_const_parses_with_its_doc_and_type() {
     let f = ok(r#"/** d */
 export default async function f() {
@@ -548,4 +579,66 @@ fn await_outside_a_const_answer_gives_the_fix() {
 fn a_doc_comment_before_a_bare_await_gives_the_await_hint() {
     let msg = one_error("/** d */\nexport default async function f() {\n  /** Q? */\n  await @./x;\n  return `y`\n}");
     assert!(msg.contains("const name: Type = await program(...)"), "{msg}");
+}
+
+#[test]
+fn schema_import_as_parameter_type_is_a_schema_format() {
+    let f = ok("import { Ticket } from \"./ticket.schema\";\n/** d */\nexport default function f(\n  /** T */ t: Ticket,\n) { return `${t}` }");
+    assert!(
+        matches!(&f.inputs[0].ty, InputType::Format(crate::schema_types::FormatType::Schema(r)) if r.name.value == "Ticket"),
+        "{:?}",
+        f.inputs[0].ty
+    );
+}
+
+#[test]
+fn for_each_input_visits_every_copy_of_a_struct_field() {
+    // A local struct parameter: the field is in `structs` and its copy is in `inputs`. Both must be visited.
+    let src = "interface Pair {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n\n/** d */\nexport default function f({ a, b }: Pair) { return `${a}${b}` }";
+    let mut f = ok(src);
+    let mut visited = 0;
+    f.for_each_input_mut(&mut |i| {
+        visited += 1;
+        i.span = Default::default();
+    });
+    assert!(visited >= 4, "each field has a struct copy and an input copy: {visited}");
+    assert!(f.structs[0].fields.iter().all(|i| i.span == Default::default()));
+    assert!(f.inputs.iter().all(|i| i.span == Default::default()));
+}
+
+const CONST_FN: &str = "/** F. */\nexport default function f(\n  /** A */ a: boolean,\n  /** B */ b: boolean,\n) {\n  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+
+#[test]
+fn const_condition_parses_in_a_function_body() {
+    let f = ok(CONST_FN);
+    assert!(
+        matches!(&f.body[0], Stmt::Const { value, .. } if value.name.value == "both" && value.ty == InputType::Bool)
+    );
+}
+
+#[test]
+fn const_accepts_a_boolean_annotation() {
+    let f = ok(&CONST_FN.replace("const both =", "const both: boolean ="));
+    assert!(matches!(&f.body[0], Stmt::Const { value, .. } if value.name.value == "both"));
+}
+
+#[test]
+fn top_level_const_stays_an_error() {
+    let src = "const both = true;\n/** F. */\nexport default function f() {\n  return `x`;\n}\n";
+    assert!(!one_error(src).is_empty());
+}
+
+#[test]
+fn const_with_await_stays_a_request() {
+    let src = "/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask.`);\n  return `x`;\n}\n";
+    assert!(matches!(&ok(src).body[0], Stmt::Request { .. }));
+}
+
+#[test]
+fn doc_before_boolean_const_is_its_description() {
+    let f = ok(&CONST_FN.replace("  const both", "  /** Both ready? */\n  const both"));
+    let Stmt::Const { value, .. } = &f.body[0] else {
+        panic!("not a const")
+    };
+    assert_eq!(value.description.value, "Both ready?");
 }

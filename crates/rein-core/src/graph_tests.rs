@@ -131,6 +131,7 @@ fn walk_follows_a_compound_condition_and_stops_at_a_missing_answer() {
         answers: Default::default(),
         flow: None,
         inputs: Default::default(),
+        walk: false,
     };
     req.answers.insert("main.a".into(), "yes".into());
     req.answers.insert("main.b".into(), "no".into());
@@ -178,6 +179,7 @@ fn walk_marks_the_call_that_step_walks_when_one_function_is_called_twice() {
             answers: Default::default(),
             flow: None,
             inputs: Default::default(),
+            walk: false,
         };
         for (k, v) in pairs {
             req.answers.insert(k.to_string(), v.to_string());
@@ -270,6 +272,7 @@ fn a_walk_reads_a_passed_value_and_marks_its_branch() {
         answers: Default::default(),
         flow: None,
         inputs: Default::default(),
+        walk: false,
     };
     for go in ["no", "yes"] {
         req.answers.insert("main.go".into(), go.into());
@@ -281,4 +284,17 @@ fn a_walk_reads_a_passed_value_and_marks_its_branch() {
         assert_eq!(current.kind, "done");
         assert!(g.path.contains(&current.node), "{:?}", g.path);
     }
+}
+
+#[test]
+fn const_is_a_condition_labelled_by_its_doc() {
+    let p = one(
+        "  /** Not ready? */\n  const waiting = !ready;\n  if (waiting) {\n    return `wait`;\n  }\n  return `go`;",
+        "  /** Ready? */\n  ready: boolean,\n",
+    );
+    let g = flow(&p, "main");
+    assert!(g
+        .nodes
+        .iter()
+        .any(|n| n.label == "Not ready?\nwaiting: boolean" && n.kind == NodeKind::Condition));
 }
