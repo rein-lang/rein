@@ -323,6 +323,25 @@ fn check_directory_inside_project_reports_only_its_files() {
 }
 
 #[test]
+fn check_folder_of_installed_programs_checks_each_program() {
+    // An installed-programs folder has no main.rein of its own: each program in it is checked, scoped ones too.
+    let root = temp_dir("programs");
+    fs::create_dir_all(root.join("good")).unwrap();
+    fs::write(root.join("good/main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::create_dir_all(root.join("@acme/bad")).unwrap();
+    fs::write(root.join("@acme/bad/main.rein"), "/** Entry. */\nexport default function main() {\n  return @./gone;\n}\n").unwrap();
+
+    let out = rein(&["check", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("== ") && stdout.contains("/good") && stdout.contains("/@acme/bad"), "{stdout}");
+    assert!(stdout.contains("cannot find function `@./gone`"), "{stdout}");
+    assert!(!stdout.contains("no main.rein"), "{stdout}");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn check_rejects_a_non_rein_file() {
     let root = temp_dir("notrein");
     fs::write(root.join("notes.txt"), "hello").unwrap();
