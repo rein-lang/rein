@@ -282,7 +282,7 @@ pub enum Binding<'a> {
 #[derive(Debug, Clone)]
 pub enum Param {
     /// `/** question */ name: type`, where the type is `boolean`, `string` or a union.
-    Scalar(Input),
+    Scalar(Box<Input>),
     /// `{ a, b }: Name` or `{ a, b }: @./name`. The function reads the fields by name.
     Struct(StructParam),
 }
@@ -350,6 +350,8 @@ pub struct Input {
     pub description: Spanned<String>,
     /// The parameter's doc block. `None` when the parameter has none.
     pub doc: Option<DocBlock>,
+    /// The value a caller that omits a `string` parameter gets, as in `name: string = "-"`. `None` when it is required.
+    pub default: Option<Spanned<String>>,
     pub span: Span,
 }
 

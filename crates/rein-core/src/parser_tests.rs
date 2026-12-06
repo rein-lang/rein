@@ -95,6 +95,20 @@ fn parameter_doc_block_can_be_multi_line() {
 }
 
 #[test]
+fn a_string_parameter_can_have_a_default() {
+    let f = ok("/** d */\nexport default function f(\n  /** Repos? */\n  repos: string = \"-\",\n  /** Pr? */\n  pr: string,\n) { return @./a }");
+    assert_eq!(f.inputs[0].default.as_ref().map(|d| d.value.as_str()), Some("-"));
+    assert!(f.inputs[1].default.is_none());
+}
+
+#[test]
+fn a_default_is_only_for_a_string_parameter() {
+    let msg = "only a `string` parameter can have a default, like `name: string = \"-\"`";
+    assert_eq!(one_error("/** d */\nexport default function f(/** B? */ b: boolean = \"-\") { return @./a }"), msg);
+    assert_eq!(one_error("/** d */\nexport default function f(/** C? */ c: \"a\" | \"b\" = \"a\") { return @./a }"), msg);
+}
+
+#[test]
 fn parameter_without_doc_has_empty_description() {
     let f = ok("/** d */\nexport default function f(a: boolean) { return \"x\" }");
     assert_eq!(f.inputs[0].description.value, "");

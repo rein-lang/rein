@@ -517,13 +517,19 @@ impl Project {
                 if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
                     return Err(format!("{} (in `@{path}`)", d.message));
                 }
-                Kind::Function {
-                    params: self.get(&path).map_or_else(Vec::new, |sf| {
-                        sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect()
-                    }),
-                }
+                let (params, optional) = self.get(&path).map_or_else(
+                    || (Vec::new(), Vec::new()),
+                    |sf| {
+                        let params = sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect();
+                        (params, optional_names(sf.function.inputs.iter()))
+                    },
+                );
+                Kind::Function { params, optional }
             }
-            Binding::Template { function, .. } => Kind::Template { params: param_names(function.inputs.iter()) },
+            Binding::Template { function, .. } => Kind::Template {
+                params: param_names(function.inputs.iter()),
+                optional: optional_names(function.inputs.iter()),
+            },
             Binding::Request => Kind::Request,
         })
     }
@@ -913,6 +919,11 @@ fn unknown_program(name: &str) -> String {
 /// The names of some parameters, in order.
 fn param_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
     inputs.map(|i| i.name.value.clone()).collect()
+}
+
+/// The names of the parameters with a default, which a call may leave out.
+fn optional_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
+    inputs.filter(|i| i.default.is_some()).map(|i| i.name.value.clone()).collect()
 }
 
 /// `ci/fix.rein` under `root` gives `ci/fix`.

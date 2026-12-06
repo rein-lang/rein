@@ -357,7 +357,10 @@ fn bind(
                 }
                 _ = bound.insert(name.clone(), value);
             }
-            None if input.ty.is_text() => return Err(format!("`{target}` is missing argument `{name}`")),
+            // A `string` with a default is filled in when the callee runs (see `eval::run`).
+            None if input.ty.is_text() && input.default.is_none() => {
+                return Err(format!("`{target}` is missing argument `{name}`"));
+            }
             None => {}
         }
     }
@@ -665,7 +668,7 @@ fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: 
             _ => return Err(format!("unknown input `{name}`")),
         }
     }
-    if let Some(input) = entry.text_inputs().find(|i| !given.contains_key(&i.name.value)) {
+    if let Some(input) = entry.text_inputs().find(|i| !given.contains_key(&i.name.value) && i.default.is_none()) {
         return Err(missing_input(&input.name.value));
     }
     if !walk {

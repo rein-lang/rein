@@ -15,8 +15,9 @@ use crate::stdlib;
 /// A value the function needs during the run comes from `await request(...)` inside it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
-    Function { params: Vec<(String, InputType)> },
-    Template { params: Vec<String> },
+    /// `optional` names the parameters with a default, which a call may leave out.
+    Function { params: Vec<(String, InputType)>, optional: Vec<String> },
+    Template { params: Vec<String>, optional: Vec<String> },
     Request,
 }
 
@@ -439,7 +440,7 @@ impl<'a> Checker<'a> {
             .params
             .iter()
             .filter_map(|p| match p {
-                Param::Scalar(i) => Some(i),
+                Param::Scalar(i) => Some(i.as_ref()),
                 Param::Struct(_) => None,
             })
             .collect();
@@ -524,7 +525,20 @@ impl<'a> Checker<'a> {
                 StructRef::Ref(_) => None,
             })
             .collect();
+        let answer_structs: Vec<String> = f
+            .answer_struct_refs()
+            .into_iter()
+            .filter_map(|(_, r)| match r {
+                StructRef::Local(n) => Some(n.value),
+                StructRef::Ref(_) => None,
+            })
+            .collect();
         for s in &f.structs {
+            if answer_structs.contains(&s.name.value) {
+                for field in s.fields.iter().filter(|field| field.default.is_some()) {
+                    self.error(field.name.span, format!("`{}` is a field of an answer, which has no default; only a function input does", field.name.value));
+                }
+            }
             if s.export.is_some() {
                 self.error(
                     s.name.span,
@@ -752,9 +766,13 @@ impl<'a> Checker<'a> {
                 reference.span,
                 format!("`@{path}` is a template; import it, then call it with arguments, like `{}(...)`", path.rsplit('/').next().unwrap_or(path)),
             ),
-            Ok(Kind::Function { params }) if !params.is_empty() => {
-                let strings = params.iter().any(|(_, t)| t.is_text());
-                let names: Vec<String> = params.into_iter().map(|(n, _)| n).collect();
+            Ok(Kind::Function { params, optional }) if !params.is_empty() => {
+                let required: Vec<(String, InputType)> = params.into_iter().filter(|(n, _)| !optional.contains(n)).collect();
+                if required.is_empty() {
+                    return;
+                }
+                let strings = required.iter().any(|(_, t)| t.is_text());
+                let names: Vec<String> = required.into_iter().map(|(n, _)| n).collect();
                 let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
                 self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
@@ -773,14 +791,16 @@ impl<'a> Checker<'a> {
                 Ok(Kind::Function { .. }) if !hand_off => {
                     self.error(path.span, "A hand-off cannot be an argument of a call.");
                 }
-                Ok(Kind::Function { params }) if params.is_empty() => {
+                Ok(Kind::Function { params, .. }) if params.is_empty() => {
                     self.error(call.span, format!("`@{}` takes no arguments; return it without a call", path.value));
                 }
-                Ok(Kind::Function { params }) => {
-                    self.arguments(call, &params, &format!("@{}", path.value));
+                Ok(Kind::Function { params, optional }) => {
+                    self.arguments(call, &params, &optional, &format!("@{}", path.value));
                     typed = params;
                 }
-                Ok(Kind::Template { params }) => self.arguments(call, &texts(params), &format!("@{}", path.value)),
+                Ok(Kind::Template { params, optional }) => {
+                    self.arguments(call, &texts(params), &optional, &format!("@{}", path.value));
+                }
                 Ok(Kind::Request) => {}
             },
             Callee::Std(name) => match stdlib::item(&name.value) {
@@ -790,7 +810,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Binding::Template { function, .. }) => {
                     let params: Vec<String> = function.inputs.iter().map(|i| i.name.value.clone()).collect();
-                    self.arguments(call, &texts(params), &name.value);
+                    self.arguments(call, &texts(params), &[], &name.value);
                 }
                 // Std names are templates or `request`, never functions.
                 Ok(Binding::Function(_)) => {}
@@ -860,7 +880,7 @@ impl<'a> Checker<'a> {
     /// The arguments of a call bind by name. Each one is `name=value`, its name is a parameter, and no name
     /// repeats. Every parameter is given, by name or by its place in a positional argument. `params` holds each
     /// parameter with its type; a missing `boolean` or union one is a [`MISSING_TYPED_ARG`].
-    fn arguments(&mut self, call: &Call, params: &[(String, InputType)], target: &str) {
+    fn arguments(&mut self, call: &Call, params: &[(String, InputType)], optional: &[String], target: &str) {
         let list = params.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ");
         let mut given: BTreeSet<&str> = BTreeSet::new();
         for (i, arg) in call.args.iter().enumerate() {
@@ -879,7 +899,7 @@ impl<'a> Checker<'a> {
         }
         for (i, (p, ty)) in params.iter().enumerate() {
             let positional = call.args.get(i).is_some_and(|a| a.name.is_none());
-            if !given.contains(p.as_str()) && !positional {
+            if !given.contains(p.as_str()) && !positional && !optional.contains(p) {
                 let severity = if ty.is_text() { Severity::Error } else { MISSING_TYPED_ARG };
                 let message = format!("missing argument `{p}` in call to `{target}`; write `{p}=value`");
                 self.out.push(Diagnostic { severity, span: call.span, message, code: None });

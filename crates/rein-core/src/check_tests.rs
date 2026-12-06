@@ -46,26 +46,32 @@ fn resolves(path: &str) -> Result<Kind, String> {
     if path == "./tpl" {
         return Ok(Kind::Template {
             params: tpl().inputs.iter().map(|i| i.name.value.clone()).collect(),
+            optional: Vec::new(),
         });
     }
     if path.contains("missing") {
         return Err(format!("cannot find function `@{path}`"));
     }
     if path == "./merge" {
-        return Ok(Kind::Function { params: vec![("pr".into(), InputType::Text)] });
+        return Ok(Kind::Function { params: vec![("pr".into(), InputType::Text)], optional: Vec::new() });
     }
     if path == "./review" {
         let ci = ["green", "red"].map(|m| Spanned { value: m.to_string(), span: Span::default() });
         let params = vec![("pr".into(), InputType::Text), ("big".into(), InputType::Bool), ("ci".into(), InputType::Choice(ci.to_vec()))];
-        return Ok(Kind::Function { params });
+        return Ok(Kind::Function { params, optional: Vec::new() });
     }
     if path == "./typed" {
-        return Ok(Kind::Function { params: vec![("ok".into(), InputType::Bool)] });
+        return Ok(Kind::Function { params: vec![("ok".into(), InputType::Bool)], optional: Vec::new() });
     }
     if path == "./iri" {
-        return Ok(Kind::Function { params: vec![("link".into(), InputType::Format(crate::schema_types::FormatType::Builtin(crate::formats::Format::from_name("Iri").unwrap())))] });
+        return Ok(Kind::Function { params: vec![("link".into(), InputType::Format(crate::schema_types::FormatType::Builtin(crate::formats::Format::from_name("Iri").unwrap())))], optional: Vec::new() });
     }
-    Ok(Kind::Function { params: Vec::new() })
+    if path == "./opt" {
+        // `comment` has a default, so a call may leave it out.
+        let params = vec![("pr".into(), InputType::Text), ("comment".into(), InputType::Text)];
+        return Ok(Kind::Function { params, optional: vec!["comment".into()] });
+    }
+    Ok(Kind::Function { params: Vec::new(), optional: Vec::new() })
 }
 
 /// A caller of `./review`, which takes `pr`, `big` and `ci`. `args` are the call's arguments.
@@ -83,6 +89,16 @@ fn a_call_must_pass_every_parameter_of_the_callee() {
     expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `@./review`; write `ci=value`");
     expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `@./review`");
     expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `@./review`");
+}
+
+#[test]
+fn an_optional_string_parameter_may_be_left_out() {
+    let call = |args: &str| {
+        format!("import {{ opt }} from \"./opt\";\n\n/** F. */\nexport default function f(/** PR? */ pr: string) {{\n  return opt({args});\n}}\n")
+    };
+    clean(&call("pr=pr"));
+    clean(&call("pr=pr, comment=`x`"));
+    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `@./opt`; write `pr=value`");
 }
 
 #[test]

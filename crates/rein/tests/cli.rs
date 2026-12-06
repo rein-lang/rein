@@ -101,6 +101,18 @@ fn describe_defaults_to_main() {
 }
 
 #[test]
+fn describe_shows_a_string_default() {
+    let root = temp_dir("describe-default");
+    fs::write(root.join("main.rein"), "interface Input {\n  /** Note? */\n  note: string = \"-\";\n}\n\n/** Entry. */\nexport default function main({ note }: Input) {\n  return `Note ${note}.`;\n}\n").unwrap();
+
+    let out = rein(&["describe", "--root", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(json(&out)["inputs"][0]["default"], "-");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn describe_prints_schema() {
     let out = rein(&["describe", "merge_pr", "--root", "examples/rein/merge-pr"]);
     assert_eq!(code(&out), 0);
