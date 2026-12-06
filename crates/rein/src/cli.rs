@@ -175,6 +175,18 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
     }
 }
 
+/// The `--input name=value` flags as a map. A name given twice is an error.
+pub(crate) fn parse_inputs(inputs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut given = BTreeMap::new();
+    for i in inputs {
+        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
+        if given.insert(name.to_string(), value.to_string()).is_some() {
+            return Err(format!("input `{name}` set twice"));
+        }
+    }
+    Ok(given)
+}
+
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
 pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool) -> Result<StepRequest, String> {
     if from_stdin {
@@ -191,13 +203,7 @@ pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &
             return Err(format!("answer `{key}` given twice"));
         }
     }
-    let mut given = BTreeMap::new();
-    for i in inputs {
-        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
-        if given.insert(name.to_string(), value.to_string()).is_some() {
-            return Err(format!("input `{name}` set twice"));
-        }
-    }
+    let given = parse_inputs(inputs)?;
     Ok(StepRequest {
         version: PROTOCOL_VERSION,
         entry: entry.unwrap_or_else(|| ENTRY.to_string()),
