@@ -175,6 +175,18 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
     }
 }
 
+/// The `--input name=value` flags as a map. A name given twice is an error.
+pub(crate) fn parse_inputs(inputs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut given = BTreeMap::new();
+    for i in inputs {
+        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
+        if given.insert(name.to_string(), value.to_string()).is_some() {
+            return Err(format!("input `{name}` set twice"));
+        }
+    }
+    Ok(given)
+}
+
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
 pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool) -> Result<StepRequest, String> {
     if from_stdin {
@@ -191,13 +203,7 @@ pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &
             return Err(format!("answer `{key}` given twice"));
         }
     }
-    let mut given = BTreeMap::new();
-    for i in inputs {
-        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
-        if given.insert(name.to_string(), value.to_string()).is_some() {
-            return Err(format!("input `{name}` set twice"));
-        }
-    }
+    let given = parse_inputs(inputs)?;
     Ok(StepRequest {
         version: PROTOCOL_VERSION,
         entry: entry.unwrap_or_else(|| ENTRY.to_string()),
@@ -243,8 +249,9 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         return;
     }
     match response {
-        StepResponse::Question { key, r#type, options, description, answers, trace, .. } => {
+        StepResponse::Question { key, r#type, options, description, answer, answers, trace, .. } => {
             println!("question: {key}: {} - {description}", shown_type(r#type, options));
+            println!("{answer}");
             println!("hint: rerun with --answer {key}=<value>");
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
@@ -252,6 +259,7 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         StepResponse::Request { key, instruction, response, answers, trace, .. } => {
             println!("request: {instruction}");
             println!("then answer: {key}: {} - {}", shown_type(&response.r#type, &response.options), response.description);
+            println!("{}", response.answer);
             let fields = response.fields.as_deref().unwrap_or_default();
             for line in field_lines(fields) {
                 println!("{line}");
@@ -306,7 +314,12 @@ pub(crate) fn shown_type(kind: &str, options: &Option<Vec<String>>) -> String {
 }
 
 pub fn describe(function: &str, root: Option<PathBuf>) -> u8 {
-    let project = match load(root) {
+    let root = root.unwrap_or_else(|| Project::find_root(Path::new(".")));
+    // Without a main.rein, the loader reads every file under the folder, which can take minutes. Stop here.
+    if !root.join("main.rein").is_file() {
+        return fail(false, &format!("no main.rein in {} or above; run from a project folder or pass --root", root.display()));
+    }
+    let project = match load(Some(root)) {
         Ok(p) => p,
         Err(msg) => return fail(false, &msg),
     };

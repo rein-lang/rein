@@ -61,6 +61,7 @@ fn question_at_main_when_no_answers() {
             r#type: "boolean".into(),
             options: None,
             description: "Is the customer on the VIP plan?".into(),
+            answer: "answer `main.vip` with a bare value: true or false".into(),
             answers: answers(&[]),
             trace: trace(&["main"]),
         }
@@ -80,6 +81,7 @@ fn answers_for_main_auto_follow_into_merge_pr() {
             r#type: "boolean".into(),
             options: None,
             description: "Does the PR change only docs?".into(),
+            answer: "answer `merge_pr.docs_only` with a bare value: true or false".into(),
             answers: answers(&[("main.path", "merge")]),
             trace: trace(&["main", "merge_pr"]),
         }
@@ -157,6 +159,7 @@ fn async_request_stops_then_the_answer_continues() {
                 options: None,
                 description: "Did the article solve it?".into(),
                 fields: None,
+                answer: "answer `answer/faq.solved` with a bare value: true or false".into(),
             },
             answers: answers(&[("answer/faq.article_found", "yes")]),
             trace: trace(&["main", "answer/faq"]),
@@ -214,7 +217,7 @@ fn unknown_key_is_an_error() {
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.nope`");
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip");
     assert_eq!(key, Some("main.nope".into()));
 }
 
@@ -224,7 +227,7 @@ fn key_without_a_function_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `vip`");
+    assert_eq!(message, "unknown key `vip`; valid keys: main.vip");
 }
 
 #[test]
@@ -1370,4 +1373,22 @@ fn const_decides_the_step_and_its_warning_does_not_block() {
         matches!(&res, StepResponse::Done { instruction, .. } if instruction == "go"),
         "{res:?}"
     );
+}
+
+#[test]
+fn struct_answer_form_asks_for_one_object_under_its_key() {
+    let field = |name: &str, ty: &str| FieldSpec {
+        name: name.into(),
+        r#type: ty.into(),
+        options: None,
+        description: String::new(),
+        schema: None,
+    };
+    let fields = [field("problem", "string"), field("ok", "boolean")];
+    assert_eq!(
+        answer_form("checks.local", "struct", &None, Some(&fields)),
+        "answer `checks.local` with one JSON object, not one key per field: {\"problem\": a JSON string, \"ok\": true or false}"
+    );
+    let color = Some(vec!["green".to_string(), "red".to_string()]);
+    assert_eq!(answer_form("main.color", "union", &color, None), "answer `main.color` with a bare value: one of green, red");
 }
