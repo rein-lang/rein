@@ -281,3 +281,29 @@ fn run_json_lines_walks_to_done_and_survives_a_bad_answer() {
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
 }
+
+#[test]
+fn split_json_answer_says_how_to_quote_it() {
+    // The shell splits an unquoted JSON answer at its spaces, so `task:merge}` reads as a program name.
+    let out = rein(&["step", "--json", "--answer", "main.pick={\"pr\":\"x\",", "task:merge}"], None);
+    assert_eq!(code(&out), 1);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("quote the whole key=value") && message.contains("--stdin"), "{v}");
+}
+
+#[test]
+fn split_json_answer_on_the_command_line_says_how_to_quote_it() {
+    // Clap rejects the stray words of a split JSON answer before any flow is read.
+    let out = rein(&["step", "--flow", "nope", "--answer", "main.pick={\"pr\":\"x\",", "\"task\":\"merge\"}"], None);
+    assert_eq!(code(&out), 2);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("hint: quote the whole key=value"), "{text}");
+}
+
+#[test]
+fn help_shows_a_quoted_json_answer() {
+    let out = rein(&["step", "--help"], None);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("quote the whole key=value") && text.contains("--stdin"), "{text}");
+}

@@ -760,6 +760,7 @@ fn struct_answer_is_validated_field_by_field() {
     for (raw, part) in cases {
         let StepResponse::Error { message, key, .. } = step(&p, &req("main", &[("main.pick", raw)])) else { panic!("not an error: {raw}") };
         assert!(message.contains(part), "{raw}: {message}");
+        assert!(message.ends_with("; drop `main.pick` from the answers you send"), "{raw}: {message}");
         assert_eq!(key.as_deref(), Some("main.pick"));
     }
 }

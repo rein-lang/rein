@@ -165,7 +165,7 @@ pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, 
     let flow = flow.or_else(|| built.as_ref().ok().and_then(|r| r.flow.clone()));
     let program = flow.clone().or_else(|| root.as_ref().map(|r| r.display().to_string()));
     let (request, response) = match built {
-        Err(message) => (empty_request(), invalid_request(message)),
+        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers))),
         Ok(mut request) => {
             let response = match load_flow(root, flow) {
                 Ok((project, entry)) => {
@@ -174,7 +174,7 @@ pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, 
                     }
                     step_flow(&project, &request)
                 }
-                Err(message) => invalid_request(message),
+                Err(message) => invalid_request(split_json_message(message, answers)),
             };
             (request, response)
         }
@@ -236,6 +236,27 @@ pub(crate) fn parse_inputs(inputs: &[String]) -> Result<BTreeMap<String, String>
         }
     }
     Ok(given)
+}
+
+/// The fix for a JSON answer that the shell split at its spaces.
+pub(crate) const SPLIT_JSON_HINT: &str = "quote the whole key=value for a JSON answer, such as --answer 'main.pick={\"pr\":\"x\"}', or send a long answer with --stdin";
+
+/// True when a `key=value` item holds a JSON object that does not parse. A shell leaves that when it splits the object at its spaces.
+pub(crate) fn has_split_json<S: AsRef<str>>(items: &[S]) -> bool {
+    items.iter().any(|item| {
+        item.as_ref()
+            .split_once('=')
+            .is_some_and(|(_, value)| value.starts_with('{') && serde_json::from_str::<serde_json::Value>(value).is_err())
+    })
+}
+
+/// `message`, with the quoting fix added when a split JSON answer is among `answers`.
+pub(crate) fn split_json_message(message: String, answers: &[String]) -> String {
+    if has_split_json(answers) {
+        format!("{message}; {SPLIT_JSON_HINT}")
+    } else {
+        message
+    }
 }
 
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
