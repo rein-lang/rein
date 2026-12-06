@@ -38,6 +38,48 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
+    let programs = installed_programs(given);
+    if programs.is_empty() {
+        return check_one(given, deny_deprecated);
+    }
+    // A folder of installed programs: check each one, so a caller is checked against its installed callees.
+    let mut code = OK;
+    for dir in &programs {
+        println!("== {}", dir.display());
+        if check_one(dir, deny_deprecated) != OK {
+            code = FAILED;
+        }
+    }
+    code
+}
+
+/// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
+/// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
+fn installed_programs(dir: &Path) -> Vec<PathBuf> {
+    let has_main = |d: &Path| d.join("main.rein").is_file();
+    if !dir.is_dir() || has_main(dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
+        if !scoped {
+            if has_main(&path) {
+                out.push(path);
+            }
+            continue;
+        }
+        if let Ok(inner) = fs::read_dir(&path) {
+            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Checks the project that holds `given`: its rows, then the counts.
+fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     let scope = absolute(given);
     let root = Project::find_root(&scope);
     let project = match scopes::load_linked(&root) {
@@ -139,7 +181,16 @@ pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, 
     };
     run_log::step(&request, program.as_deref(), &response);
     print_step(&response, json || from_stdin);
-    exit_code(&response)
+    step_exit_code(&response)
+}
+
+/// The exit code of `rein step`. A request is a normal next step, so it exits 0; `rein run` and saved runs keep
+/// `exit_code`, which says what they wait for.
+fn step_exit_code(response: &StepResponse) -> u8 {
+    match response {
+        StepResponse::Request { .. } => OK,
+        _ => exit_code(response),
+    }
 }
 
 /// The request that a failed `rein step` logs, when the request itself could not be read.
@@ -175,6 +226,18 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
     }
 }
 
+/// The `--input name=value` flags as a map. A name given twice is an error.
+pub(crate) fn parse_inputs(inputs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut given = BTreeMap::new();
+    for i in inputs {
+        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
+        if given.insert(name.to_string(), value.to_string()).is_some() {
+            return Err(format!("input `{name}` set twice"));
+        }
+    }
+    Ok(given)
+}
+
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
 pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool) -> Result<StepRequest, String> {
     if from_stdin {
@@ -191,13 +254,7 @@ pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &
             return Err(format!("answer `{key}` given twice"));
         }
     }
-    let mut given = BTreeMap::new();
-    for i in inputs {
-        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
-        if given.insert(name.to_string(), value.to_string()).is_some() {
-            return Err(format!("input `{name}` set twice"));
-        }
-    }
+    let given = parse_inputs(inputs)?;
     Ok(StepRequest {
         version: PROTOCOL_VERSION,
         entry: entry.unwrap_or_else(|| ENTRY.to_string()),
@@ -243,8 +300,9 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         return;
     }
     match response {
-        StepResponse::Question { key, r#type, options, description, answers, trace, .. } => {
+        StepResponse::Question { key, r#type, options, description, answer, answers, trace, .. } => {
             println!("question: {key}: {} - {description}", shown_type(r#type, options));
+            println!("{answer}");
             println!("hint: rerun with --answer {key}=<value>");
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
@@ -252,6 +310,7 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         StepResponse::Request { key, instruction, response, answers, trace, .. } => {
             println!("request: {instruction}");
             println!("then answer: {key}: {} - {}", shown_type(&response.r#type, &response.options), response.description);
+            println!("{}", response.answer);
             let fields = response.fields.as_deref().unwrap_or_default();
             for line in field_lines(fields) {
                 println!("{line}");
@@ -306,7 +365,12 @@ pub(crate) fn shown_type(kind: &str, options: &Option<Vec<String>>) -> String {
 }
 
 pub fn describe(function: &str, root: Option<PathBuf>) -> u8 {
-    let project = match load(root) {
+    let root = root.unwrap_or_else(|| Project::find_root(Path::new(".")));
+    // Without a main.rein, the loader reads every file under the folder, which can take minutes. Stop here.
+    if !root.join("main.rein").is_file() {
+        return fail(false, &format!("no main.rein in {} or above; run from a project folder or pass --root", root.display()));
+    }
+    let project = match load(Some(root)) {
         Ok(p) => p,
         Err(msg) => return fail(false, &msg),
     };
@@ -495,6 +559,9 @@ fn input_json(input: &Input) -> Value {
     });
     if let Some(options) = input.ty.options() {
         v["options"] = json!(options);
+    }
+    if let Some(default) = &input.default {
+        v["default"] = json!(default.value);
     }
     if let Some(schema) = input.ty.json_schema() {
         v["schema"] = schema;

@@ -61,6 +61,7 @@ fn question_at_main_when_no_answers() {
             r#type: "boolean".into(),
             options: None,
             description: "Is the customer on the VIP plan?".into(),
+            answer: "answer `main.vip` with a bare value: true or false".into(),
             answers: answers(&[]),
             trace: trace(&["main"]),
         }
@@ -80,6 +81,7 @@ fn answers_for_main_auto_follow_into_merge_pr() {
             r#type: "boolean".into(),
             options: None,
             description: "Does the PR change only docs?".into(),
+            answer: "answer `merge_pr.docs_only` with a bare value: true or false".into(),
             answers: answers(&[("main.path", "merge")]),
             trace: trace(&["main", "merge_pr"]),
         }
@@ -157,6 +159,7 @@ fn async_request_stops_then_the_answer_continues() {
                 options: None,
                 description: "Did the article solve it?".into(),
                 fields: None,
+                answer: "answer `answer/faq.solved` with a bare value: true or false".into(),
             },
             answers: answers(&[("answer/faq.article_found", "yes")]),
             trace: trace(&["main", "answer/faq"]),
@@ -214,7 +217,7 @@ fn unknown_key_is_an_error() {
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.nope`");
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip");
     assert_eq!(key, Some("main.nope".into()));
 }
 
@@ -224,7 +227,7 @@ fn key_without_a_function_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `vip`");
+    assert_eq!(message, "unknown key `vip`; valid keys: main.vip");
 }
 
 #[test]
@@ -531,6 +534,43 @@ fn a_boolean_parameter_is_not_an_input() {
         panic!("{res:?}")
     };
     assert_eq!(message, "unknown input `draft`");
+}
+
+#[test]
+fn union_input_is_given_as_a_member() {
+    let res = step(&pr_project(), &req_with("merge", &[], &[("pr", "L"), ("ci", "green")]));
+    let StepResponse::Done { instruction, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert_eq!(instruction, "Merge L.");
+}
+
+#[test]
+fn union_input_that_is_not_a_member_is_an_error() {
+    let res = step(&pr_project(), &req_with("merge", &[], &[("pr", "L"), ("ci", "blue")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert_eq!(message, "invalid value `blue` for `ci`; expected one of: `green`, `red`");
+}
+
+#[test]
+fn union_input_that_is_not_a_member_is_an_error_in_a_walk() {
+    let mut r = req_with("merge", &[], &[("pr", "L"), ("ci", "blue")]);
+    r.walk = true;
+    let StepResponse::Error { message, .. } = step(&pr_project(), &r) else {
+        panic!("a walk still checks a union member")
+    };
+    assert_eq!(message, "invalid value `blue` for `ci`; expected one of: `green`, `red`");
+}
+
+#[test]
+fn union_input_with_a_missing_string_input_is_an_error() {
+    let res = step(&pr_project(), &req_with("merge", &[], &[("ci", "green")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert_eq!(message, "missing input `pr`; give it with --input pr=<value>");
 }
 
 #[test]
@@ -1309,4 +1349,77 @@ fn format_without_a_local_declaration_still_checks_its_value() {
     assert!(message.contains("`day`"), "{message}");
     let StepResponse::Done { instruction, .. } = step(&p, &req_with("main", &[], &[("day", "2026-11-23")])) else { panic!("not done") };
     assert!(instruction.ends_with("Task: Plan 2026-11-23."), "{instruction}");
+}
+
+#[test]
+fn request_rejects_unknown_key_and_names_the_expected_keys() {
+    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","input":{}}"#).unwrap_err().to_string();
+    assert!(err.contains("input"), "{err}");
+    assert!(err.contains("inputs") && err.contains("answers"), "{err}");
+}
+
+#[test]
+fn const_decides_the_step_and_its_warning_does_not_block() {
+    let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
+    let p = project(&[("main.rein", src)]);
+    let res = step(
+        &p,
+        &req(
+            "main",
+            &[("main.a", "true"), ("main.b", "false"), ("main.c", "true")],
+        ),
+    );
+    assert!(
+        matches!(&res, StepResponse::Done { instruction, .. } if instruction == "go"),
+        "{res:?}"
+    );
+}
+
+#[test]
+fn struct_answer_form_asks_for_one_object_under_its_key() {
+    let field = |name: &str, ty: &str| FieldSpec {
+        name: name.into(),
+        r#type: ty.into(),
+        options: None,
+        description: String::new(),
+        schema: None,
+    };
+    let fields = [field("problem", "string"), field("ok", "boolean")];
+    assert_eq!(
+        answer_form("checks.local", "struct", &None, Some(&fields)),
+        "answer `checks.local` with one JSON object, not one key per field: {\"problem\": a JSON string, \"ok\": true or false}"
+    );
+    let color = Some(vec!["green".to_string(), "red".to_string()]);
+    assert_eq!(answer_form("main.color", "union", &color, None), "answer `main.color` with a bare value: one of green, red");
+}
+
+#[test]
+fn an_omitted_string_parameter_takes_its_default() {
+    let p = project(&[
+        ("main.rein", "import { report } from \"./report\";\n\n/** Entry. */\nexport default function main(\n  /** Note? */\n  note: string = \"none\",\n) {\n  return report(pr=note);\n}\n"),
+        ("report.rein", "/** Report. */\nexport default function report(\n  /** Pr? */\n  pr: string,\n) {\n  return `Report ${pr}.`;\n}\n"),
+    ]);
+    let run_with = |pairs: &[(&str, &str)]| {
+        let mut r = req("main", &[]);
+        r.inputs = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        step(&p, &r)
+    };
+    let text = |res: StepResponse| match res {
+        StepResponse::Done { instruction, .. } => instruction,
+        other => panic!("wanted done, got {other:?}"),
+    };
+    assert_eq!(text(run_with(&[])), "Report none.");
+    assert_eq!(text(run_with(&[("note", "42")])), "Report 42.");
+}
+
+#[test]
+fn an_omitted_template_parameter_takes_its_default() {
+    let p = project(&[
+        ("main.rein", "import { line } from \"./line\";\n\n/** Entry. */\nexport default function main() {\n  return line(name=`Ana`);\n}\n"),
+        ("line.rein", "interface Input {\n  /** Who? */\n  name: string;\n  /** Mark? */\n  mark: string = \"!\";\n}\n/** Line. */\nexport default function line({ name, mark }: Input) {\n  return `Hello ${name}${mark}`;\n}\n"),
+    ]);
+    match step(&p, &req("main", &[])) {
+        StepResponse::Done { instruction, .. } => assert_eq!(instruction, "Hello Ana!"),
+        other => panic!("wanted done, got {other:?}"),
+    }
 }
