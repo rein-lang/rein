@@ -1298,3 +1298,48 @@ fn callee_with_a_parse_error_reports_that_error_not_its_arity() {
     assert!(!has(&diags["main"], Severity::Error, "takes no arguments"), "{:?}", diags["main"]);
     assert!(diags["main"].iter().any(|d| d.severity == Severity::Error), "{:?}", diags["main"]);
 }
+
+/// `main` takes the answer of `ask`, which can be `a`, `b` or `c`. `handles` is the caller's `if` or `switch`.
+fn answer_union_project(handles: &str) -> crate::project::Project {
+    crate::project_fixture::project(&[
+        ("main.rein", &format!("import {{ ask }} from \"./ask\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const pick: \"a\" | \"b\" | \"c\" = await ask;\n{handles}\n}}\n")),
+        ("ask.rein", "/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"a\" | \"b\" | \"c\" = await request(`Pick one.`);\n  switch (state) {\n    case \"a\":\n      return `A.`;\n    case \"b\":\n      return `B.`;\n    case \"c\":\n      return `C.`;\n  }\n}\n"),
+    ])
+}
+
+#[test]
+fn an_answer_union_member_no_branch_names_is_a_warning() {
+    let if_only = "  if (pick === \"a\") {\n    return `Got a.`;\n  }\n  return `Other.`;";
+    let diags = answer_union_project(if_only).check().remove("main").unwrap();
+    assert!(has(&diags, Severity::Warning, "`pick` can be `c`, which `@./ask` answers; no `switch` or `if` on `pick` names it"), "{diags:?}");
+    // `b` falls through to `Other.` without a name of its own, so it warns too.
+    assert!(has(&diags, Severity::Warning, "`pick` can be `b`, which `@./ask` answers"), "{diags:?}");
+    assert!(!has(&diags, Severity::Warning, "can be `a`"), "{diags:?}");
+    assert!(!has(&diags, Severity::Error, "can be"), "{diags:?}");
+
+    let switch = "  switch (pick) {\n    case \"a\":\n      return `A.`;\n    case \"b\":\n      return `B.`;\n    case \"c\":\n      return `C.`;\n  }";
+    let diags = answer_union_project(switch).check().remove("main").unwrap();
+    assert!(!has(&diags, Severity::Warning, "can be"), "{diags:?}");
+}
+
+/// `main` calls `pick` with `phase`, which picks `one` or `two`. Each has its own answer union, and `main` handles
+/// `p` and `q` of its own union. `one` also answers `t`, and `two` also answers `s`.
+fn phase_project(phase: &str) -> crate::project::Project {
+    crate::project_fixture::project(&[
+        ("main.rein", &format!("import {{ pick }} from \"./pick\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const got: \"p\" | \"q\" = await pick(phase=\"{phase}\");\n  switch (got) {{\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n  }}\n}}\n")),
+        ("pick.rein", "import { one } from \"./one\";\nimport { two } from \"./two\";\n\ninterface Input {\n  /** Which phase? */\n  phase: \"one\" | \"two\";\n}\n\n/** Pick a phase. */\nexport default function pick({ phase }: Input) {\n  switch (phase) {\n    case \"one\":\n      return one;\n    case \"two\":\n      return two;\n  }\n}\n"),
+        ("one.rein", "/** One. */\nexport default async function one() {\n  /** Which? */\n  const state: \"p\" | \"q\" | \"t\" = await request(`Pick one.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n    case \"t\":\n      return `T.`;\n  }\n}\n"),
+        ("two.rein", "/** Two. */\nexport default async function two() {\n  /** Which? */\n  const state: \"p\" | \"s\" = await request(`Pick two.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"s\":\n      return `S.`;\n  }\n}\n"),
+    ])
+}
+
+#[test]
+fn a_dispatched_call_warns_only_for_its_own_phase() {
+    let one = phase_project("one").check().remove("main").unwrap();
+    assert!(has(&one, Severity::Warning, "`got` can be `t`, which `@./pick` answers"), "{one:?}");
+    assert!(!has(&one, Severity::Warning, "can be `s`"), "{one:?}");
+
+    let two = phase_project("two").check().remove("main").unwrap();
+    assert!(has(&two, Severity::Warning, "`got` can be `s`, which `@./pick` answers"), "{two:?}");
+    assert!(!has(&two, Severity::Warning, "can be `t`"), "{two:?}");
+}
