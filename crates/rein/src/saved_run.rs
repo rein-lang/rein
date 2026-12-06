@@ -177,7 +177,7 @@ pub fn status_cli(run: &str, verbose: bool) -> u8 {
 /// `rein answer RUN key=value ...`: prints the next step as JSON.
 pub fn answer_cli(run: &str, answers: &[String], verbose: bool) -> u8 {
     match pairs(answers, "answer", "key=value") {
-        Err(message) => print(Some(run), &invalid_request(message), verbose),
+        Err(message) => print(Some(run), &invalid_request(crate::cli::split_json_message(message, answers)), verbose),
         Ok(given) => print(Some(run), &answer(run, given), verbose),
     }
 }
