@@ -38,6 +38,48 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
+    let programs = installed_programs(given);
+    if programs.is_empty() {
+        return check_one(given, deny_deprecated);
+    }
+    // A folder of installed programs: check each one, so a caller is checked against its installed callees.
+    let mut code = OK;
+    for dir in &programs {
+        println!("== {}", dir.display());
+        if check_one(dir, deny_deprecated) != OK {
+            code = FAILED;
+        }
+    }
+    code
+}
+
+/// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
+/// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
+fn installed_programs(dir: &Path) -> Vec<PathBuf> {
+    let has_main = |d: &Path| d.join("main.rein").is_file();
+    if !dir.is_dir() || has_main(dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
+        if !scoped {
+            if has_main(&path) {
+                out.push(path);
+            }
+            continue;
+        }
+        if let Ok(inner) = fs::read_dir(&path) {
+            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Checks the project that holds `given`: its rows, then the counts.
+fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     let scope = absolute(given);
     let root = Project::find_root(&scope);
     let project = match scopes::load_linked(&root) {
