@@ -43,7 +43,7 @@ pub struct GraphArgs {
     /// Walk the process with this answer, as key=value, such as `main.task=merge`. Repeat for each answer.
     #[arg(long = "answer", value_name = "KEY=VALUE", conflicts_with = "refs")]
     answer: Vec<String>,
-    /// Walk the process with this value of a `string` parameter of the entry, as name=value. Repeat for each input.
+    /// Walk the process with this value of a `string`, format or schema parameter of the entry, as name=value. Repeat for each input.
     #[arg(long = "input", value_name = "NAME=VALUE", conflicts_with = "refs")]
     input: Vec<String>,
     /// Output format. Default: `html` for a `.html` FILE or with --open, else `mermaid`.
@@ -162,8 +162,11 @@ fn html(g: &Graph, request: Option<&StepRequest>) -> String {
 /// Opens `path` in the default browser. The call does not wait for the browser, but it waits a short time for the launcher:
 /// on macOS until `/usr/bin/open` exits, elsewhere at most 250 ms per launcher. The servers start to answer after that.
 pub(crate) fn open(path: impl AsRef<std::ffi::OsStr>) {
-    // ponytail: a browser that does not start is not an error; the path is on stderr.
-    let _ = ::open::that_detached(path);
+    // A browser that does not start is not an error: the caller printed the path or URL, so the user can open it.
+    // The `open` crate sends the launcher's own output to null, so say once that the launch failed.
+    if let Err(e) = ::open::that_detached(path) {
+        eprintln!("warning: cannot open a browser: {e}");
+    }
 }
 
 /// Renders DOT source to an image with Graphviz `dot`.
