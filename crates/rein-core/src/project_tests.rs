@@ -1283,3 +1283,18 @@ fn schema_path_without_dot_slash_names_the_written_path_in_the_error() {
         .expect("a path without `./` does not load");
     assert_eq!(err, "a file path is relative: write `import { name } from \"./ticket.schema\"`");
 }
+
+#[test]
+fn callee_with_a_parse_error_reports_that_error_not_its_arity() {
+    let root = PathBuf::from("/proj");
+    let project = Project::from_sources(
+        root.clone(),
+        vec![
+            (root.join("main.rein"), "import { other } from \"./other\";\n\n/** m */\nexport default function main() { return other(\"a\") }\n".to_string()),
+            (root.join("other.rein"), "/** d */\nexport default function other() { return `x`\n".to_string()),
+        ],
+    );
+    let diags = project.check();
+    assert!(!has(&diags["main"], Severity::Error, "takes no arguments"), "{:?}", diags["main"]);
+    assert!(diags["main"].iter().any(|d| d.severity == Severity::Error), "{:?}", diags["main"]);
+}
