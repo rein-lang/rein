@@ -152,6 +152,14 @@ fn exit_code_is_zero_for_a_request() {
 }
 
 #[test]
+fn rejected_answer_names_the_key_to_drop_or_replace() {
+    let out = step_flags(&["--json", "--answer", "main.vip=maybe"]);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("drop `main.vip` from the answers, or send a new value for `main.vip`"), "{v}");
+}
+
+#[test]
 fn exit_code_is_one_for_an_error() {
     let out = step_flags(&["--json", "--answer", "main.vip=maybe"]);
     assert_eq!(code(&out), 1);

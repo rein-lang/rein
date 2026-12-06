@@ -211,6 +211,8 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         return failure(message, None, errors, answers, Vec::new());
     }
     if let Err((key, message)) = check_answers(project, &req.entry, &req.answers) {
+        // The caller resends its answers, so the rejected one must be named to drop or replace.
+        let message = format!("{message}; drop `{key}` from the answers, or send a new value for `{key}`");
         return failure(message, Some(key), Vec::new(), answers, Vec::new());
     }
     let Some(entry) = project.get(&req.entry) else {

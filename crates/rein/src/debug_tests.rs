@@ -52,7 +52,7 @@ fn full_walk_ends_with_the_instruction() {
 fn invalid_answer_is_the_step_error() {
     let out = walk_with(&[("main.task", "ship")]);
     assert_eq!(out["step"]["kind"], "error");
-    let message = "invalid value `ship` for `task`; expected one of: `review`, `address comments`, `fix ci`, `merge`";
+    let message = "invalid value `ship` for `task`; expected one of: `review`, `address comments`, `fix ci`, `merge`; drop `main.task` from the answers, or send a new value for `main.task`";
     assert_eq!(out["step"]["message"], message);
     assert!(out["current"].is_null());
     assert!(out["graph"]["path"].is_null(), "{out}");
