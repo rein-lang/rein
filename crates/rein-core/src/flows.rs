@@ -116,7 +116,7 @@ pub fn agent_context(flows: &[Flow]) -> String {
     }
     lines.push("How to use a process:".to_string());
     lines.push(
-        "When a task matches a process, start it with the rein MCP tools (rein_start, then rein_answer until kind=done). Without them, run `rein step --flow <name> --json` and follow it until kind=done: answer each question with --answer <key>=<value> (or send the returned `answers` back via --stdin, with \"flow\" set and your new answer added); for kind=request, do the instruction first, then answer.".to_string(),
+        "When a task matches a process, start it with the rein MCP tools (rein_start, then rein_answer until kind=done). Without them, run `rein step --flow <name> --json` and follow it until kind=done: answer each question with --answer <key>=<value>, quoting a JSON value whole, such as --answer 'key={\"a\":1}' (or send the returned `answers` back via --stdin, with \"flow\" set and your new answer added); for kind=request, do the instruction first, then answer.".to_string(),
     );
     lines.join("\n")
 }
