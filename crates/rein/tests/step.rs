@@ -174,7 +174,7 @@ fn text_output_shows_the_question_and_how_to_answer_it() {
     assert_eq!(code(&out), 2);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("question: main.vip: boolean"), "{text}");
-    assert!(text.contains("--answer main.vip=<value>"), "{text}");
+    assert!(text.contains("--answer 'main.vip=<value>'"), "{text}");
     assert!(text.contains("trace: main"), "{text}");
 }
 
