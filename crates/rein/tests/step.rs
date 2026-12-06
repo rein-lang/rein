@@ -101,7 +101,7 @@ fn stdin_walk_reaches_done_and_feeds_back_answers() {
             other => panic!("unexpected kind `{other}`: {v}"),
         }
     };
-    assert_eq!(codes, [2, 2, 2, 3, 0]);
+    assert_eq!(codes, [2, 2, 2, 0, 0]);
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
 }
@@ -135,7 +135,7 @@ fn exit_code_is_zero_for_done() {
 }
 
 #[test]
-fn exit_code_is_three_for_a_request() {
+fn exit_code_is_zero_for_a_request() {
     let out = step_flags(&[
         "--json",
         "--answer",
@@ -145,7 +145,7 @@ fn exit_code_is_three_for_a_request() {
         "--answer",
         "faq.article_found=yes",
     ]);
-    assert_eq!(code(&out), 3);
+    assert_eq!(code(&out), 0);
     let v = json(&out);
     assert_eq!(v["kind"], "request");
     assert_eq!(v["key"], "faq.solved");
