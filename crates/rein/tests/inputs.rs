@@ -152,7 +152,7 @@ fn pr_handling_review_walk_passes_the_link_to_the_review_template() {
         "review.verdict" => "clean",
         other => panic!("the walk asked an unexpected key `{other}`"),
     });
-    assert_eq!(codes, [2, 2, 2, 2, 3, 0]);
+    assert_eq!(codes, [2, 2, 2, 2, 0, 0]);
     let text = last["instruction"].as_str().unwrap();
     assert!(text.contains(LINK), "{text}");
     assert!(text.contains("Type: approve"), "{text}");
@@ -481,7 +481,7 @@ fn step_text_mode_struct_answer_lists_fields_without_schema() {
     let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", pick), ("ticket.schema.json", TICKET_JSON)]);
     let out = step_in(flow.path(), &[]);
-    assert_eq!(code(&out), 3, "{}", stderr(&out));
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("  ticket: string - The ticket.\n  link: iri - The link.\n"), "{text}");
     assert!(!text.contains("schema"), "{text}");
