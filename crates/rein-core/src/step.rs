@@ -210,7 +210,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         );
         return failure(message, None, errors, answers, Vec::new());
     }
-    if let Err((key, message)) = check_answers(project, &req.entry, &req.answers) {
+    if let Err((key, message)) = check_answers(project, req) {
         // The caller resends its answers, so the rejected one must be named to drop.
         let message = format!("{message}; drop `{key}` from the answers you send");
         return failure(message, Some(key), Vec::new(), answers, Vec::new());
@@ -534,12 +534,13 @@ fn valid_keys(project: &Project, entry: &str) -> Vec<String> {
 }
 
 /// The `(key, message)` of the first answer that names no parameter or answer, or has a bad value.
-fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<(), (String, String)> {
-    for (key, raw) in answers {
-        let Some((function, input)) = declared(project, entry, key) else {
-            let valid = valid_keys(project, entry);
+fn check_answers(project: &Project, req: &StepRequest) -> Result<(), (String, String)> {
+    for (key, raw) in &req.answers {
+        let Some((function, input)) = declared(project, &req.entry, key) else {
+            let valid = valid_keys(project, &req.entry);
             let list = if valid.is_empty() { "this flow asks for no answer".to_string() } else { valid.join(", ") };
-            return Err((key.clone(), format!("unknown key `{key}`; valid keys: {list}")));
+            let next = next_key(project, req).map_or(String::new(), |k| format!("the step expects `{k}`; "));
+            return Err((key.clone(), format!("unknown key `{key}`; {next}valid keys: {list}")));
         };
         if input.ty.is_text() {
             let message = match input.ty {
@@ -553,6 +554,18 @@ fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<()
         eval::check_value(function, input, raw).map_err(|message| (key.clone(), message))?;
     }
     Ok(())
+}
+
+/// The key the step asks next once every unknown answer is dropped: the key the agent must send. `None` when the
+/// step asks nothing or fails.
+fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
+    let mut answers = req.answers.clone();
+    answers.retain(|key, _| declared(project, &req.entry, key).is_some());
+    let rest = StepRequest { answers, ..req.clone() };
+    match run(project, &rest, &mut Vec::new()) {
+        StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),
+        _ => None,
+    }
 }
 
 /// The parameter or `const` answer that `key` names. Names have no dots, so the last dot splits the key. A key
