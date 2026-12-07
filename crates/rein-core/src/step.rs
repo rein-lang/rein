@@ -560,7 +560,9 @@ fn check_answers(project: &Project, req: &StepRequest) -> Result<(), (String, St
 /// step asks nothing or fails.
 fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
     let mut answers = req.answers.clone();
-    answers.retain(|key, _| declared(project, &req.entry, key).is_some());
+    answers.retain(|key, raw| {
+        declared(project, &req.entry, key).is_some_and(|(f, i)| !i.ty.is_text() && eval::check_value(f, i, raw).is_ok())
+    });
     let rest = StepRequest { answers, ..req.clone() };
     match run(project, &rest, &mut Vec::new()) {
         StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),

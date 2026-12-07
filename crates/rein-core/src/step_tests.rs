@@ -231,6 +231,15 @@ fn unknown_key_hint_skips_the_other_unknown_keys() {
 }
 
 #[test]
+fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
+    let res = step(&vip_project(), &req("main", &[("main.nope", "x"), ("main.vip", "maybe")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.vip`; "), "{message}");
+}
+
+#[test]
 fn key_without_a_function_is_an_error() {
     let res = step(&vip_project(), &req("main", &[("vip", "yes")]));
     let StepResponse::Error { message, .. } = res else {
