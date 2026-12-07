@@ -39,7 +39,8 @@ pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
 /// Three renames through a sibling of `b`. A reader between them finds no folder at `b`. A failure restores `b`.
 fn swap_by_renames(a: &Path, b: &Path) -> io::Result<()> {
     use std::fs;
-    let old = b.with_extension("old-swap");
+    // The process id keeps two concurrent fallback swaps from deleting each other's old folder.
+    let old = b.with_file_name(format!("{}.old-{}", b.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     let _ = fs::remove_dir_all(&old);
     fs::rename(b, &old)?;
     if let Err(e) = fs::rename(a, b) {
@@ -77,7 +78,8 @@ mod tests {
         fs::remove_dir_all(&a).unwrap();
         assert!(swap_by_renames(&a, &b).is_err());
         assert_eq!(fs::read_to_string(b.join("new.txt")).unwrap(), "new");
-        assert!(!dir.join("b.old-swap").exists());
+        let leftover = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".old-")).count();
+        assert_eq!(leftover, 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
