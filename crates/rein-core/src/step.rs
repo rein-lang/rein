@@ -688,21 +688,25 @@ pub fn key_parts(key: &str) -> Option<(&str, &str)> {
     Some((owner.rsplit_once(CALL).map_or(owner, |(_, f)| f), name))
 }
 
+/// The input's description in parentheses, which tells the agent what value to give. Empty when there is none.
+fn described(input: &Input) -> String {
+    match input.description.value.as_str() {
+        "" => String::new(),
+        text => format!(" ({text})"),
+    }
+}
+
 /// The error for a `string` input that was not given. Its description follows, so the agent knows what to give.
 fn missing_input(input: &Input) -> String {
     let name = &input.name.value;
-    let described = match input.description.value.as_str() {
-        "" => String::new(),
-        text => format!(" ({text})"),
-    };
-    format!("missing input `{name}`{described}; give it with --input {name}=<value> (CLI), or as \"inputs\": {{\"{name}\": \"<value>\"}} (MCP, --stdin)")
+    format!("missing input `{name}`{}; give it with --input {name}=<value> (CLI), or as \"inputs\": {{\"{name}\": \"<value>\"}} (MCP, --stdin)", described(input))
 }
 
-/// The error for two or more `string` inputs `names` that are not given, all in one list.
-fn missing_inputs(names: &[&str]) -> String {
-    let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-    let flags = names.iter().map(|n| format!("--input {n}=<value>")).collect::<Vec<_>>().join(" ");
-    let pairs = names.iter().map(|n| format!("\"{n}\": \"<value>\"")).collect::<Vec<_>>().join(", ");
+/// The error for two or more `string` inputs that are not given, all in one list. Each name has its description.
+fn missing_inputs(inputs: &[&Input]) -> String {
+    let list = inputs.iter().map(|i| format!("`{}`{}", i.name.value, described(i))).collect::<Vec<_>>().join(", ");
+    let flags = inputs.iter().map(|i| format!("--input {}=<value>", i.name.value)).collect::<Vec<_>>().join(" ");
+    let pairs = inputs.iter().map(|i| format!("\"{}\": \"<value>\"", i.name.value)).collect::<Vec<_>>().join(", ");
     format!("missing inputs {list}; give them with {flags} (CLI), or as \"inputs\": {{{pairs}}} (MCP, --stdin)")
 }
 
@@ -722,10 +726,7 @@ fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: 
     match missing.as_slice() {
         [] => {}
         [input] => return Err(missing_input(input)),
-        _ => {
-            let names: Vec<&str> = missing.iter().map(|i| i.name.value.as_str()).collect();
-            return Err(missing_inputs(&names));
-        }
+        _ => return Err(missing_inputs(&missing)),
     }
     if !walk {
         check_formats(entry, |name| given.get(name).map(String::as_str))?;
