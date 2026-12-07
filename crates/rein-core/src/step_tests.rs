@@ -217,8 +217,26 @@ fn unknown_key_is_an_error() {
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip; drop `main.nope` from the answers you send");
+    assert_eq!(message, "unknown key `main.nope`; the step expects `main.vip`; valid keys: main.vip; drop `main.nope` from the answers you send");
     assert_eq!(key, Some("main.nope".into()));
+}
+
+#[test]
+fn unknown_key_hint_skips_the_other_unknown_keys() {
+    let res = step(&vip_project(), &req("main", &[("main.nope", "x"), ("main.other", "y")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.vip`; "), "{message}");
+}
+
+#[test]
+fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
+    let res = step(&vip_project(), &req("main", &[("main.nope", "x"), ("main.vip", "maybe")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.vip`; "), "{message}");
 }
 
 #[test]
@@ -227,7 +245,7 @@ fn key_without_a_function_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `vip`; valid keys: main.vip; drop `vip` from the answers you send");
+    assert_eq!(message, "unknown key `vip`; the step expects `main.vip`; valid keys: main.vip; drop `vip` from the answers you send");
 }
 
 #[test]
@@ -748,7 +766,7 @@ fn struct_file_schema_field_carries_the_schema_its_own_file_imports() {
 fn struct_answer_is_validated_field_by_field() {
     let p = crate::program_fixture::with_main(PICKER.to_string());
     let cases = [
-        ("{\"task\":\"merge\"}", "missing field `pr`"),
+        ("{\"task\":\"merge\"}", "missing field `pr`; fields are pr, task"),
         ("{\"pr\":\"u/1\",\"task\":\"merge\",\"x\":\"1\"}", "`x` is not a field of `Pick`; fields are pr, task"),
         ("{\"pr\":\"u/1\",\"task\":\"nope\"}", "invalid value `nope` for `pick.task`"),
         ("{\"pr\":\"\",\"task\":\"merge\"}", "field `pick.pr` is empty"),
