@@ -327,6 +327,39 @@ fn missing_pnpm_is_a_clear_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("pnpm is not installed"));
 }
 
+/// Real pnpm, from local folders, with no network. The program's path is a real folder, not a link into `.pnpm`, and
+/// it keeps the same path and shows the new version after an upgrade. Skipped when pnpm is not on PATH.
+#[cfg(unix)]
+#[test]
+fn installed_program_path_is_a_real_folder_that_survives_an_upgrade() {
+    if Command::new("pnpm").arg("--version").output().is_err() {
+        eprintln!("skipped: pnpm is not on PATH");
+        return;
+    }
+    let sb = Sandbox::new("upgrade");
+    for version in ["1", "2"] {
+        let src = sb.work().join(format!("v{version}"));
+        write(&src.join("package.json"), &format!(r#"{{"name": "stable-prog", "version": "{version}.0.0"}}"#));
+        write(&src.join("rein.json"), r#"{"name": "stable-prog"}"#);
+        write(&src.join("main.rein"), &format!("/** Version {version}. */\nexport default function main() {{\n  return `v{version}`;\n}}\n"));
+    }
+    let path = sb.programs().join("npm/node_modules/stable-prog");
+    let install = |version: &str| {
+        let arg = format!("file:{}", sb.work().join(format!("v{version}")).display());
+        let out = sb.rein(&sb.work(), &["install", &arg, "-g"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    install("1");
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{} is not a real folder", path.display());
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 1"));
+    install("2");
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 2"));
+    let list = rein_list(&sb, &sb.work());
+    let program = list.iter().find(|f| f["name"] == "stable-prog").expect("stable-prog is listed");
+    assert_eq!(program["path"], path.display().to_string());
+}
+
 #[test]
 fn install_needs_arguments() {
     let sb = Sandbox::new("noargs");
