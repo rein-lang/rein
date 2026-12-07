@@ -536,7 +536,7 @@ fn missing_entry_input_is_an_error() {
     };
     assert_eq!(
         message,
-        "missing input `pr`; give it with --input pr=<value>"
+        "missing input `pr` (The link.); give it with --input pr=<value>"
     );
     assert_eq!(key, None);
 }
@@ -613,7 +613,7 @@ fn union_input_with_a_missing_string_input_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "missing input `pr`; give it with --input pr=<value>");
+    assert_eq!(message, "missing input `pr` (The link.); give it with --input pr=<value>");
 }
 
 #[test]

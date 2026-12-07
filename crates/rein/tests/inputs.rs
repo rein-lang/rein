@@ -200,7 +200,7 @@ fn missing_input_is_an_error_response() {
     assert_eq!(code(&out), 1);
     let v = json(&out);
     assert_eq!(v["kind"], "error");
-    assert_eq!(v["message"], "missing input `pr`; give it with --input pr=<value>");
+    assert_eq!(v["message"], "missing input `pr` (The link of the pull request to handle.); give it with --input pr=<value>");
     assert_eq!(v["key"], Value::Null);
 }
 
@@ -225,7 +225,7 @@ fn missing_input_is_printed_in_text_mode() {
     let root = example();
     let out = step_in(root.to_str().unwrap(), &[]);
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("error: missing input `pr`; give it with --input pr=<value>"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("error: missing input `pr` (The link of the pull request to handle.); give it with --input pr=<value>"), "{}", stderr(&out));
 }
 
 #[test]
