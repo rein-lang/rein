@@ -120,7 +120,7 @@ fn npm_dir(global: bool) -> Result<PathBuf, String> {
 }
 
 /// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays.
-/// shortcut: a `.npmrc` that already exists keeps its own linker, so its folder keeps the hashed layout until the line is added.
+/// shortcut: an existing `.npmrc` without `node-linker` keeps the hashed layout, add the line to fix it.
 fn write_settings(dir: &Path) -> Result<(), String> {
     for (name, text) in [(PACKAGE, PROJECT_MANIFEST), (".npmrc", NPM_RC)] {
         let path = dir.join(name);

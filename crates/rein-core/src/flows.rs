@@ -9,9 +9,11 @@
 //! Discovery takes its inputs as arguments and reads no environment variables, so tests can pass
 //! temp directories.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 use crate::parser::parse;
@@ -155,33 +157,19 @@ struct Engines {
     rein: Option<String>,
 }
 
-/// Packages installed in `npm_dir/node_modules`. pnpm links each direct dependency at its top level, so each
-/// top-level entry is one program, named by its link name. An npm alias such as `pr-v1` is a program of its own.
-/// A scope folder such as `@scope` holds `@scope/name` programs. Dot entries (`.pnpm`) are skipped.
+/// The direct dependencies of an npm folder's `package.json`. Only the names matter.
+#[derive(Default, Deserialize)]
+struct Dependencies {
+    dependencies: Option<BTreeMap<String, IgnoredAny>>,
+}
+
+/// Programs installed in `npm_dir`: one per direct dependency of its `package.json`, named by the dependency name. An
+/// npm alias such as `pr-v1` is a program of its own, and `@scope/name` is one name. pnpm also hoists the packages those
+/// depend on into `node_modules`, so the folder alone does not say which entries are programs.
 fn npm_programs(npm_dir: &Path, scope: Scope) -> Vec<Flow> {
     let modules = npm_dir.join("node_modules");
-    let Ok(entries) = fs::read_dir(&modules) else { return Vec::new() };
-    let mut names = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if file_name.starts_with('.') {
-            continue;
-        }
-        if !file_name.starts_with('@') {
-            names.push(file_name);
-            continue;
-        }
-        let Ok(scoped) = fs::read_dir(entry.path()) else { continue };
-        for pkg in scoped.filter_map(Result::ok) {
-            let pkg_name = pkg.file_name().to_string_lossy().into_owned();
-            if !pkg_name.starts_with('.') {
-                names.push(format!("{file_name}/{pkg_name}"));
-            }
-        }
-    }
-    names.sort();
-    names
-        .into_iter()
+    let deps = read_json::<Dependencies>(&npm_dir.join(PACKAGE)).and_then(|p| p.dependencies).unwrap_or_default();
+    deps.into_keys()
         .filter_map(|name| {
             // A package without a Rein entry is not a program. `program` returns None for it.
             let mut flow = program(modules.join(&name), scope)?;
