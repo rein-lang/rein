@@ -563,7 +563,14 @@ fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
     answers.retain(|key, raw| {
         declared(project, &req.entry, key).is_some_and(|(f, i)| !i.ty.is_text() && eval::check_value(f, i, raw).is_ok())
     });
-    let rest = StepRequest { answers, ..req.clone() };
+    // An unset text input gets a placeholder, as `owners` gives it: the walk asks the same questions for any value.
+    let mut inputs = req.inputs.clone();
+    if let Some(sf) = project.get(&req.entry) {
+        for input in sf.function.text_inputs() {
+            _ = inputs.entry(input.name.value.clone()).or_insert_with(|| walk_value(input));
+        }
+    }
+    let rest = StepRequest { answers, inputs, walk: true, ..req.clone() };
     match run(project, &rest, &mut Vec::new()) {
         StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),
         _ => None,

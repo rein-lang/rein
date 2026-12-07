@@ -240,6 +240,17 @@ fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
 }
 
 #[test]
+fn unknown_key_hint_does_not_need_the_text_inputs() {
+    let main = "/** Entry. */\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
+    let p = project(&[("main.rein", main)]);
+    let res = step(&p, &req("main", &[("main.nope", "x")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.draft`; "), "{message}");
+}
+
+#[test]
 fn key_without_a_function_is_an_error() {
     let res = step(&vip_project(), &req("main", &[("vip", "yes")]));
     let StepResponse::Error { message, .. } = res else {
