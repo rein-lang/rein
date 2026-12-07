@@ -66,7 +66,8 @@ pub struct StepRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
     /// The values of the entry function's `string`, format and schema parameters, by name. The agent is never asked for them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// `input` is accepted too, since agents send it: the stdin request has no other field of that name.
+    #[serde(default, alias = "input", skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
     /// True for a walk with stand-in input values, such as rein graph or the debug walk: format checks are skipped,
     /// because the values are not real.
@@ -210,7 +211,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         );
         return failure(message, None, errors, answers, Vec::new());
     }
-    if let Err((key, message)) = check_answers(project, &req.entry, &req.answers) {
+    if let Err((key, message)) = check_answers(project, req) {
         // The caller resends its answers, so the rejected one must be named to drop.
         let message = format!("{message}; drop `{key}` from the answers you send");
         return failure(message, Some(key), Vec::new(), answers, Vec::new());
@@ -307,7 +308,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
                 // The agent is never asked for a `string` input. The entry's are checked up front, so this
                 // only guards a value that did not reach the function.
                 if input.ty.is_text() {
-                    return failure(missing_input(&name), None, Vec::new(), answers, trace);
+                    return failure(missing_input(input), None, Vec::new(), answers, trace);
                 }
                 let (r#type, options) = type_of(input);
                 let key = format!("{owner}.{name}");
@@ -387,20 +388,9 @@ fn request(
     let Some(f) = project.get(function).map(|sf| &sf.function) else {
         return failure(format!("unknown function `{function}`"), None, Vec::new(), answers, trace);
     };
-    let Some(input) = f.response(response) else {
-        return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
-    };
-    let (r#type, options) = type_of(input);
-    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
     let key = format!("{owner}.{response}");
-    let answer = answer_form(&key, &r#type, &options, fields.as_deref());
-    let spec = ResponseSpec {
-        name: response.to_string(),
-        r#type,
-        options,
-        description: input.description.value.clone(),
-        fields,
-        answer,
+    let Some(spec) = response_spec(f, &key, response) else {
+        return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
     };
     StepResponse::Request {
         version: PROTOCOL_VERSION,
@@ -411,6 +401,24 @@ fn request(
         answers,
         trace,
     }
+}
+
+/// The answer spec of the `const` answer `response` of `f`, under the `key` the caller gives. `None` when `f` has no
+/// such answer. `rein step` gives the key of the walk; `rein eval` gives `function.response`, since it runs one
+/// function. Inside an `await` walk the key carries the call scope, so `rein step` is the source there.
+pub fn response_spec(f: &Function, key: &str, response: &str) -> Option<ResponseSpec> {
+    let input = f.response(response)?;
+    let (r#type, options) = type_of(input);
+    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
+    let answer = answer_form(key, &r#type, &options, fields.as_deref());
+    Some(ResponseSpec {
+        name: response.to_string(),
+        r#type,
+        options,
+        description: input.description.value.clone(),
+        fields,
+        answer,
+    })
 }
 
 fn failure(
@@ -534,12 +542,13 @@ fn valid_keys(project: &Project, entry: &str) -> Vec<String> {
 }
 
 /// The `(key, message)` of the first answer that names no parameter or answer, or has a bad value.
-fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<(), (String, String)> {
-    for (key, raw) in answers {
-        let Some((function, input)) = declared(project, entry, key) else {
-            let valid = valid_keys(project, entry);
+fn check_answers(project: &Project, req: &StepRequest) -> Result<(), (String, String)> {
+    for (key, raw) in &req.answers {
+        let Some((function, input)) = declared(project, &req.entry, key) else {
+            let valid = valid_keys(project, &req.entry);
             let list = if valid.is_empty() { "this flow asks for no answer".to_string() } else { valid.join(", ") };
-            return Err((key.clone(), format!("unknown key `{key}`; valid keys: {list}")));
+            let next = next_key(project, req).map_or(String::new(), |k| format!("the step expects `{k}`; "));
+            return Err((key.clone(), format!("unknown key `{key}`; {next}valid keys: {list}")));
         };
         if input.ty.is_text() {
             let message = match input.ty {
@@ -553,6 +562,30 @@ fn check_answers(project: &Project, entry: &str, answers: &Answers) -> Result<()
         eval::check_value(function, input, raw).map_err(|message| (key.clone(), message))?;
     }
     Ok(())
+}
+
+/// The key the step asks next once every unknown answer is dropped: the key the agent must send. `None` when the
+/// step asks nothing or fails.
+fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
+    // The real run checks the formats of the given inputs before it asks anything. A value it rejects names no key.
+    let sf = project.get(&req.entry)?;
+    if !req.walk && check_formats(&sf.function, |name| req.inputs.get(name).map(String::as_str)).is_err() {
+        return None;
+    }
+    let mut answers = req.answers.clone();
+    answers.retain(|key, raw| {
+        declared(project, &req.entry, key).is_some_and(|(f, i)| !i.ty.is_text() && eval::check_value(f, i, raw).is_ok())
+    });
+    // An unset text input gets a placeholder, as `owners` gives it: the walk asks the same questions for any value.
+    let mut inputs = req.inputs.clone();
+    for input in sf.function.text_inputs() {
+        _ = inputs.entry(input.name.value.clone()).or_insert_with(|| walk_value(input));
+    }
+    let rest = StepRequest { answers, inputs, walk: true, ..req.clone() };
+    match run(project, &rest, &mut Vec::new()) {
+        StepResponse::Question { key, .. } | StepResponse::Request { key, .. } => Some(key),
+        _ => None,
+    }
 }
 
 /// The parameter or `const` answer that `key` names. Names have no dots, so the last dot splits the key. A key
@@ -655,21 +688,22 @@ pub fn key_parts(key: &str) -> Option<(&str, &str)> {
     Some((owner.rsplit_once(CALL).map_or(owner, |(_, f)| f), name))
 }
 
-/// The error for a `string` input that was not given.
-fn missing_input(name: &str) -> String {
-    missing_inputs(&[name])
+/// The error for a `string` input that was not given. Its description follows, so the agent knows what to give.
+fn missing_input(input: &Input) -> String {
+    let name = &input.name.value;
+    let described = match input.description.value.as_str() {
+        "" => String::new(),
+        text => format!(" ({text})"),
+    };
+    format!("missing input `{name}`{described}; give it with --input {name}=<value> (CLI), or as \"inputs\": {{\"{name}\": \"<value>\"}} (MCP, --stdin)")
 }
 
-/// The error for the `string` inputs `names` that are not given: one name, or all of them in one list.
+/// The error for two or more `string` inputs `names` that are not given, all in one list.
 fn missing_inputs(names: &[&str]) -> String {
-    match names {
-        [name] => format!("missing input `{name}`; give it with --input {name}=<value>"),
-        _ => {
-            let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-            let flags = names.iter().map(|n| format!("--input {n}=<value>")).collect::<Vec<_>>().join(" ");
-            format!("missing inputs {list}; give them with {flags}")
-        }
-    }
+    let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    let flags = names.iter().map(|n| format!("--input {n}=<value>")).collect::<Vec<_>>().join(" ");
+    let pairs = names.iter().map(|n| format!("\"{n}\": \"<value>\"")).collect::<Vec<_>>().join(", ");
+    format!("missing inputs {list}; give them with {flags} (CLI), or as \"inputs\": {{{pairs}}} (MCP, --stdin)")
 }
 
 /// The entry's `string` inputs must all be given. A string-literal union input may be given too, as one of its
@@ -683,13 +717,15 @@ fn check_entry_inputs(entry: &Function, given: &BTreeMap<String, String>, walk: 
             _ => return Err(format!("unknown input `{name}`")),
         }
     }
-    let missing: Vec<&str> = entry
-        .text_inputs()
-        .filter(|i| !given.contains_key(&i.name.value) && i.default.is_none())
-        .map(|i| i.name.value.as_str())
-        .collect();
-    if !missing.is_empty() {
-        return Err(missing_inputs(&missing));
+    let missing: Vec<&Input> =
+        entry.text_inputs().filter(|i| !given.contains_key(&i.name.value) && i.default.is_none()).collect();
+    match missing.as_slice() {
+        [] => {}
+        [input] => return Err(missing_input(input)),
+        _ => {
+            let names: Vec<&str> = missing.iter().map(|i| i.name.value.as_str()).collect();
+            return Err(missing_inputs(&names));
+        }
     }
     if !walk {
         check_formats(entry, |name| given.get(name).map(String::as_str))?;

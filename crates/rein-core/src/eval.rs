@@ -399,7 +399,7 @@ pub fn struct_values(name: &str, s: &Struct, raw: &str) -> Result<Vec<(String, S
     for field in &s.fields {
         let key = format!("{name}.{}", field.name.value);
         let Some(value) = map.get(&field.name.value) else {
-            return Err(format!("the answer `{name}` is missing field `{}`", field.name.value));
+            return Err(format!("the answer `{name}` is missing field `{}`; fields are {}", field.name.value, fields.join(", ")));
         };
         let text = match (&field.ty, value) {
             (InputType::Bool, serde_json::Value::Bool(b)) => b.to_string(),
