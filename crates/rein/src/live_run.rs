@@ -173,6 +173,7 @@ fn prompt_lines(response: &StepResponse) -> Option<Vec<String>> {
             let mut lines = vec![
                 format!("request: {instruction}"),
                 format!("then answer: {key}: {} - {}", shown_type(&response.r#type, &response.options), response.description),
+                response.answer.clone(),
             ];
             lines.extend(field_lines(response.fields.as_deref().unwrap_or_default()));
             lines

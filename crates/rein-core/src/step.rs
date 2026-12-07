@@ -387,20 +387,9 @@ fn request(
     let Some(f) = project.get(function).map(|sf| &sf.function) else {
         return failure(format!("unknown function `{function}`"), None, Vec::new(), answers, trace);
     };
-    let Some(input) = f.response(response) else {
-        return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
-    };
-    let (r#type, options) = type_of(input);
-    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
     let key = format!("{owner}.{response}");
-    let answer = answer_form(&key, &r#type, &options, fields.as_deref());
-    let spec = ResponseSpec {
-        name: response.to_string(),
-        r#type,
-        options,
-        description: input.description.value.clone(),
-        fields,
-        answer,
+    let Some(spec) = response_spec(f, &key, response) else {
+        return failure(format!("unknown answer `{response}`"), None, Vec::new(), answers, trace);
     };
     StepResponse::Request {
         version: PROTOCOL_VERSION,
@@ -411,6 +400,24 @@ fn request(
         answers,
         trace,
     }
+}
+
+/// The answer spec of the `const` answer `response` of `f`, under the `key` the caller gives. `None` when `f` has no
+/// such answer. `rein step` gives the key of the walk; `rein eval` gives `function.response`, since it runs one
+/// function. Inside an `await` walk the key carries the call scope, so `rein step` is the source there.
+pub fn response_spec(f: &Function, key: &str, response: &str) -> Option<ResponseSpec> {
+    let input = f.response(response)?;
+    let (r#type, options) = type_of(input);
+    let fields = f.answer_struct(response).and_then(|s| s.as_ref().ok()).map(field_specs);
+    let answer = answer_form(key, &r#type, &options, fields.as_deref());
+    Some(ResponseSpec {
+        name: response.to_string(),
+        r#type,
+        options,
+        description: input.description.value.clone(),
+        fields,
+        answer,
+    })
 }
 
 fn failure(
