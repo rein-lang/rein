@@ -307,10 +307,18 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
 }
 
-/// An error step when the program source differs from the one the run started with.
+/// An error step when the program source differs from the one the run started with. It starts a new run with the
+/// same inputs, and names it. The old answers belong to the old program, so they are not carried over.
 fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
     (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
-        invalid_request(format!("the program changed since run `{}` started; stop it and start a new run", saved.run))
+        let (restarted, _, _) = start(&saved.program, saved.inputs.clone());
+        invalid_request(match restarted {
+            Some(new) => format!(
+                "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs; start from run `{new}`",
+                saved.run
+            ),
+            None => format!("the program changed since run `{}` started; stop it and start a new run", saved.run),
+        })
     })
 }
 

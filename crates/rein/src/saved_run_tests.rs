@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use super::{dir_from, file, fnv1a, value};
+use super::{dir_from, file, fnv1a, read, start, status, value, write};
 use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
@@ -76,4 +78,32 @@ fn the_digest_algorithm_is_pinned_to_fnv1a() {
     assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
     assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
     assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
+}
+
+#[test]
+fn a_changed_program_restarts_the_run_with_the_same_inputs() {
+    let saved = std::env::temp_dir().join(format!("rein-restart-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&saved);
+    std::env::set_var("REIN_SAVED_RUNS_DIR", &saved);
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rein/pr-handling/main.rein");
+    let inputs = BTreeMap::from([("pr".to_string(), "https://github.com/o/r/pull/1".to_string())]);
+    let (old, _, _) = start(program.to_str().unwrap(), inputs.clone());
+    let old = old.expect("the program starts");
+    let mut file = read(&old).unwrap();
+    file.digest = "0000000000000000".into();
+    write(&file).unwrap();
+
+    let message = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
+    let runs: Vec<String> = fs::read_dir(&saved)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
+        .filter(|run| *run != old)
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let new = &runs[0];
+    assert!(message.contains(&format!("start from run `{new}`")), "{message}");
+    assert_eq!(read(new).unwrap().inputs, inputs);
+    fs::remove_dir_all(&saved).unwrap();
 }
