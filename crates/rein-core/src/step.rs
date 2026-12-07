@@ -567,16 +567,19 @@ fn check_answers(project: &Project, req: &StepRequest) -> Result<(), (String, St
 /// The key the step asks next once every unknown answer is dropped: the key the agent must send. `None` when the
 /// step asks nothing or fails.
 fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
+    // The real run checks the formats of the given inputs before it asks anything. A value it rejects names no key.
+    let sf = project.get(&req.entry)?;
+    if !req.walk && check_formats(&sf.function, |name| req.inputs.get(name).map(String::as_str)).is_err() {
+        return None;
+    }
     let mut answers = req.answers.clone();
     answers.retain(|key, raw| {
         declared(project, &req.entry, key).is_some_and(|(f, i)| !i.ty.is_text() && eval::check_value(f, i, raw).is_ok())
     });
     // An unset text input gets a placeholder, as `owners` gives it: the walk asks the same questions for any value.
     let mut inputs = req.inputs.clone();
-    if let Some(sf) = project.get(&req.entry) {
-        for input in sf.function.text_inputs() {
-            _ = inputs.entry(input.name.value.clone()).or_insert_with(|| walk_value(input));
-        }
+    for input in sf.function.text_inputs() {
+        _ = inputs.entry(input.name.value.clone()).or_insert_with(|| walk_value(input));
     }
     let rest = StepRequest { answers, inputs, walk: true, ..req.clone() };
     match run(project, &rest, &mut Vec::new()) {
@@ -692,14 +695,15 @@ fn missing_input(input: &Input) -> String {
         "" => String::new(),
         text => format!(" ({text})"),
     };
-    format!("missing input `{name}`{described}; give it with --input {name}=<value>")
+    format!("missing input `{name}`{described}; give it with --input {name}=<value> (CLI), or as \"inputs\": {{\"{name}\": \"<value>\"}} (MCP, --stdin)")
 }
 
 /// The error for two or more `string` inputs `names` that are not given, all in one list.
 fn missing_inputs(names: &[&str]) -> String {
     let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
     let flags = names.iter().map(|n| format!("--input {n}=<value>")).collect::<Vec<_>>().join(" ");
-    format!("missing inputs {list}; give them with {flags}")
+    let pairs = names.iter().map(|n| format!("\"{n}\": \"<value>\"")).collect::<Vec<_>>().join(", ");
+    format!("missing inputs {list}; give them with {flags} (CLI), or as \"inputs\": {{{pairs}}} (MCP, --stdin)")
 }
 
 /// The entry's `string` inputs must all be given. A string-literal union input may be given too, as one of its
