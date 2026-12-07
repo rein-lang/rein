@@ -161,9 +161,9 @@ struct Engines {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Dependencies {
-    dependencies: BTreeMap<String, IgnoredAny>,
-    dev_dependencies: BTreeMap<String, IgnoredAny>,
-    optional_dependencies: BTreeMap<String, IgnoredAny>,
+    dependencies: Option<BTreeMap<String, IgnoredAny>>,
+    dev_dependencies: Option<BTreeMap<String, IgnoredAny>>,
+    optional_dependencies: Option<BTreeMap<String, IgnoredAny>>,
 }
 
 /// Programs installed in `npm_dir`: one per direct dependency of its `package.json`, named by the dependency name. An
@@ -175,6 +175,7 @@ fn npm_programs(npm_dir: &Path, scope: Scope) -> Vec<Flow> {
     let deps = read_json::<Dependencies>(&npm_dir.join(PACKAGE)).unwrap_or_default();
     let names: BTreeSet<String> = [deps.dependencies, deps.dev_dependencies, deps.optional_dependencies]
         .into_iter()
+        .flatten()
         .flat_map(BTreeMap::into_keys)
         .collect();
     names
