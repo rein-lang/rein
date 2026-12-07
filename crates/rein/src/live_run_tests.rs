@@ -14,9 +14,10 @@ fn a_struct_request_lists_each_field_with_type_options_and_description() {
     let lines = prompt_lines(run.last()).unwrap();
     assert_eq!(lines[0], "request: Pick the next pull request notification.");
     assert_eq!(lines[1], "then answer: main.pick: struct - The pull request of the next notification.");
-    assert_eq!(lines[2], "  pr: string - The link of the pull request.");
-    assert_eq!(lines[3], "  task: \"review\" | \"merge\" - Which task runs.");
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[2], "answer `main.pick` with one JSON object, not one key per field: {\"pr\": a JSON string, \"task\": \"review\" or \"merge\"}");
+    assert_eq!(lines[3], "  pr: string - The link of the pull request.");
+    assert_eq!(lines[4], "  task: \"review\" | \"merge\" - Which task runs.");
+    assert_eq!(lines.len(), 5);
 }
 
 #[test]

@@ -101,8 +101,13 @@ fn pnpm_package(base: &Path, store: &str, name: &str, link: &str, manifest: &str
     std::os::unix::fs::symlink(&target, &link_path).unwrap();
 }
 
-/// Packages used by the discovery tests, under `base/npm`.
+/// Packages used by the discovery tests, under `base/npm`. Only the direct dependencies are programs. `hoisted-dep` is a
+/// package a dependency needs: pnpm hoists it to the top level, and it has a Rein entry, so it must not be listed.
 fn lay_out_packages(base: &Path) {
+    // Programs can be in any of the three maps: `pnpm add -D` and `-O` write the other two.
+    write(&base.join("npm/package.json"), r#"{"dependencies": {"plain-tool": "1.0.0", "pr-v1": "npm:pr@1.0.0", "lodash-like": "4.0.0"}, "devDependencies": {"pr-v2": "npm:pr@2.0.0"}, "optionalDependencies": {"@scope/tool": "2.0.0"}}"#);
+    write(&base.join("npm/node_modules/hoisted-dep/rein.json"), r#"{"name": "hoisted-dep"}"#);
+    write(&base.join("npm/node_modules/hoisted-dep/main.rein"), ENTRY);
     pnpm_package(base, "plain-tool@1.0.0", "plain-tool", "plain-tool",
         r#"{"name": "plain-tool", "version": "1.0.0", "description": "A plain tool.", "engines": {"rein": "^0.1.0"}}"#,
         Some(ENTRY_WITH_QUESTION));
@@ -133,7 +138,7 @@ fn list_finds_user_packages_by_their_link_names() {
     let sb = Sandbox::new("list-user");
     lay_out_packages(&sb.programs());
     let list = rein_list(&sb, &sb.work());
-    // The non-Rein package and the `.pnpm` store are not programs. The two aliases are two programs.
+    // The non-Rein package, the hoisted dependency and the `.pnpm` store are not programs. The two aliases are two programs.
     assert_eq!(names(&list), ["@scope/tool", "plain-tool", "pr-v1", "pr-v2"]);
 
     let by = |name: &str| list.iter().find(|f| f["name"] == name).unwrap();
@@ -325,6 +330,42 @@ fn missing_pnpm_is_a_clear_error() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("pnpm is not installed"));
+}
+
+/// Real pnpm, from local folders, with no network. The program's path is a real folder, not a link into `.pnpm`, and
+/// it keeps the same path and shows the new version after an upgrade. Skipped when pnpm is not on PATH, so CI skips it
+/// until it installs pnpm.
+#[cfg(unix)]
+#[test]
+fn installed_program_path_is_a_real_folder_that_survives_an_upgrade() {
+    if Command::new("pnpm").arg("--version").output().is_err() {
+        eprintln!("skipped: pnpm is not on PATH");
+        return;
+    }
+    let sb = Sandbox::new("upgrade");
+    for version in ["1", "2"] {
+        let src = sb.work().join(format!("v{version}"));
+        write(&src.join("package.json"), &format!(r#"{{"name": "stable-prog", "version": "{version}.0.0"}}"#));
+        write(&src.join("rein.json"), r#"{"name": "stable-prog"}"#);
+        write(&src.join("main.rein"), &format!("/** Version {version}. */\nexport default function main() {{\n  return `v{version}`;\n}}\n"));
+    }
+    let path = sb.programs().join("npm/node_modules/stable-prog");
+    let install = |version: &str| {
+        let arg = format!("file:{}", sb.work().join(format!("v{version}")).display());
+        let out = sb.rein(&sb.work(), &["install", &arg, "-g"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    install("1");
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{} is not a real folder", path.display());
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 1"));
+    install("2");
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{} is not a real folder after the upgrade", path.display());
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 2"));
+    let list = rein_list(&sb, &sb.work());
+    let program = list.iter().find(|f| f["name"] == "stable-prog").expect("stable-prog is listed");
+    assert_eq!(program["path"], path.display().to_string());
 }
 
 #[test]
