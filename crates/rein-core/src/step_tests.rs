@@ -536,7 +536,7 @@ fn missing_entry_input_is_an_error() {
     };
     assert_eq!(
         message,
-        "missing input `pr` (The link.); give it with --input pr=<value>"
+        "missing input `pr` (The link.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }
@@ -550,7 +550,7 @@ fn two_missing_entry_inputs_are_named_in_one_error() {
     };
     assert_eq!(
         message,
-        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value>"
+        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }
@@ -613,7 +613,7 @@ fn union_input_with_a_missing_string_input_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "missing input `pr` (The link.); give it with --input pr=<value>");
+    assert_eq!(message, "missing input `pr` (The link.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)");
 }
 
 #[test]
