@@ -75,7 +75,7 @@ fn run_without_its_input_reports_the_missing_input() {
     let out = run_in(&flow, &[]);
     let step = first_step(&out);
     assert_eq!(step["kind"], "error", "{step}");
-    assert_eq!(step["message"], "missing input `pr`; give it with --input pr=<value>", "{step}");
+    assert_eq!(step["message"], "missing input `pr` (The link of the pull request.); give it with --input pr=<value>", "{step}");
 }
 
 #[test]
