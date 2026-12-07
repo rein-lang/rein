@@ -11,6 +11,7 @@ use std::process::Command;
 use rein_core::flows::{NPM_DIR, PACKAGE};
 
 use crate::scopes;
+use crate::store_swap;
 
 const FAILED: u8 = 1;
 
@@ -84,24 +85,12 @@ fn stage(live: &Path) -> Result<PathBuf, String> {
     Ok(staging)
 }
 
-/// Puts the staged store in place of `live`. Two renames on one filesystem: the live folder moves aside, then the
-/// staged folder takes its name. If the second rename fails, the live folder moves back.
-/// shortcut: a reader between the two renames finds no store for microseconds; upgrade to an exchange (renameat2
-/// RENAME_EXCHANGE, or renamex_np RENAME_SWAP) if that gap ever shows up.
+/// Puts the staged store in place of `live` in one atomic exchange, so no reader finds the store missing. The old
+/// store then sits at the staging path and is removed. A failed exchange leaves `live` as it was.
 fn swap(staging: &Path, live: &Path) -> Result<(), String> {
-    let old = live.with_file_name(format!("{NPM_DIR}.old-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&old);
-    if let Err(e) = fs::rename(live, &old) {
-        let _ = fs::remove_dir_all(staging);
-        return Err(format!("cannot move {} aside: {e}", live.display()));
-    }
-    if let Err(e) = fs::rename(staging, live) {
-        let _ = fs::rename(&old, live);
-        let _ = fs::remove_dir_all(staging);
-        return Err(format!("cannot put the new store in {}: {e}", live.display()));
-    }
-    let _ = fs::remove_dir_all(&old);
-    Ok(())
+    let result = store_swap::exchange(staging, live);
+    let _ = fs::remove_dir_all(staging);
+    result.map_err(|e| format!("cannot put the new store in {}: {e}", live.display()))
 }
 
 fn is_global(arg: &str) -> bool {
@@ -138,6 +127,8 @@ fn fail(message: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
 
     fn temp(tag: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("rein-packages-{tag}-{}", std::process::id()));
@@ -174,6 +165,34 @@ mod tests {
         assert!(!staging.exists());
         let leftovers: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_reader_always_finds_a_complete_store_while_swaps_run() {
+        let base = temp("concurrent");
+        let live = base.join(NPM_DIR);
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("marker"), "gen-0").unwrap();
+        let done = AtomicBool::new(false);
+        thread::scope(|s| {
+            s.spawn(|| {
+                let swapped = (1..=500).try_for_each(|n| {
+                    let staging = base.join("npm.staging-test");
+                    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+                    fs::write(staging.join("marker"), format!("gen-{n}")).map_err(|e| e.to_string())?;
+                    swap(&staging, &live)
+                });
+                done.store(true, Ordering::SeqCst);
+                swapped.unwrap();
+            });
+            while !done.load(Ordering::SeqCst) {
+                match fs::read_to_string(live.join("marker")) {
+                    Ok(marker) => assert!(marker.starts_with("gen-"), "{marker:?}"),
+                    Err(e) => panic!("no complete store while swapping: {e}"),
+                }
+            }
+        });
         let _ = fs::remove_dir_all(&base);
     }
 }

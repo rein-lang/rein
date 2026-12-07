@@ -1241,13 +1241,14 @@ dependencies = [
 
 [[package]]
 name = "rein"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "clap",
  "clap-markdown",
  "form_urlencoded",
  "glob",
  "insta",
+ "libc",
  "lsp-server",
  "lsp-types",
  "open",
@@ -1262,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "rein-core"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "jsonschema",
  "serde",
