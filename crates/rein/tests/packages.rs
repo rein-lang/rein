@@ -104,7 +104,8 @@ fn pnpm_package(base: &Path, store: &str, name: &str, link: &str, manifest: &str
 /// Packages used by the discovery tests, under `base/npm`. Only the direct dependencies are programs. `hoisted-dep` is a
 /// package a dependency needs: pnpm hoists it to the top level, and it has a Rein entry, so it must not be listed.
 fn lay_out_packages(base: &Path) {
-    write(&base.join("npm/package.json"), r#"{"dependencies": {"@scope/tool": "2.0.0", "lodash-like": "4.0.0", "plain-tool": "1.0.0", "pr-v1": "npm:pr@1.0.0", "pr-v2": "npm:pr@2.0.0"}}"#);
+    // Programs can be in any of the three maps: `pnpm add -D` and `-O` write the other two.
+    write(&base.join("npm/package.json"), r#"{"dependencies": {"plain-tool": "1.0.0", "pr-v1": "npm:pr@1.0.0", "lodash-like": "4.0.0"}, "devDependencies": {"pr-v2": "npm:pr@2.0.0"}, "optionalDependencies": {"@scope/tool": "2.0.0"}}"#);
     write(&base.join("npm/node_modules/hoisted-dep/rein.json"), r#"{"name": "hoisted-dep"}"#);
     write(&base.join("npm/node_modules/hoisted-dep/main.rein"), ENTRY);
     pnpm_package(base, "plain-tool@1.0.0", "plain-tool", "plain-tool",

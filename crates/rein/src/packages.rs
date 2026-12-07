@@ -1,6 +1,6 @@
 //! Program packages: `rein install`, `rein uninstall` and `rein update`. Each passes its arguments to pnpm, in the npm
 //! folder of the scope. `-g` or `--global` picks the user programs folder and is not passed on. Without it, the
-//! folder is the repo's `rein/npm/`. The npm folder and its `package.json` are made on first use.
+//! folder is the repo's `rein/npm/`. The npm folder, its `package.json` and its `.npmrc` are made on first use.
 
 use std::env;
 use std::fs;

@@ -9,7 +9,7 @@
 //! Discovery takes its inputs as arguments and reads no environment variables, so tests can pass
 //! temp directories.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -157,19 +157,28 @@ struct Engines {
     rein: Option<String>,
 }
 
-/// The direct dependencies of an npm folder's `package.json`. Only the names matter.
+/// The direct dependencies of an npm folder's `package.json`, in each of the three maps pnpm writes. Only the names matter.
 #[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct Dependencies {
-    dependencies: Option<BTreeMap<String, IgnoredAny>>,
+    dependencies: BTreeMap<String, IgnoredAny>,
+    dev_dependencies: BTreeMap<String, IgnoredAny>,
+    optional_dependencies: BTreeMap<String, IgnoredAny>,
 }
 
 /// Programs installed in `npm_dir`: one per direct dependency of its `package.json`, named by the dependency name. An
 /// npm alias such as `pr-v1` is a program of its own, and `@scope/name` is one name. pnpm also hoists the packages those
 /// depend on into `node_modules`, so the folder alone does not say which entries are programs.
+/// shortcut: an invalid `package.json` lists no programs; pnpm refuses it too, so fix the file.
 fn npm_programs(npm_dir: &Path, scope: Scope) -> Vec<Flow> {
     let modules = npm_dir.join("node_modules");
-    let deps = read_json::<Dependencies>(&npm_dir.join(PACKAGE)).and_then(|p| p.dependencies).unwrap_or_default();
-    deps.into_keys()
+    let deps = read_json::<Dependencies>(&npm_dir.join(PACKAGE)).unwrap_or_default();
+    let names: BTreeSet<String> = [deps.dependencies, deps.dev_dependencies, deps.optional_dependencies]
+        .into_iter()
+        .flat_map(BTreeMap::into_keys)
+        .collect();
+    names
+        .into_iter()
         .filter_map(|name| {
             // A package without a Rein entry is not a program. `program` returns None for it.
             let mut flow = program(modules.join(&name), scope)?;
