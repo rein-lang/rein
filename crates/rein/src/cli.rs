@@ -13,7 +13,7 @@ use rein_core::project::{Project, ENTRY};
 
 use crate::run_log;
 use crate::scopes;
-use rein_core::step::{check_formats, invalid_request, step as step_flow, StepRequest, StepResponse, PROTOCOL_VERSION};
+use rein_core::step::{check_formats, invalid_request, response_spec, step as step_flow, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
 const OK: u8 = 0;
@@ -139,7 +139,7 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
     let bindings = project.bindings(function);
     match eval::run(&sf.function, &inputs, &bindings, false) {
         Err(msg) => fail(json, &msg),
-        Ok(Outcome::Request { instruction, response }) => request(&sf.function, &instruction, &response, json),
+        Ok(Outcome::Request { instruction, response }) => request(function, &sf.function, &instruction, &response, json),
         Ok(Outcome::Text(value)) => {
             if json {
                 print_json(json!({"kind": "text", "value": value}));
@@ -152,7 +152,7 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
         Ok(Outcome::NeedInput(name)) => need_input(&sf.function, &name, json),
         Ok(Outcome::Call { target, response, .. }) => {
             let instruction = format!("Run `{target}` to its end. Its final instruction is the result.");
-            request(&sf.function, &instruction, &response, json)
+            request(function, &sf.function, &instruction, &response, json)
         }
     }
 }
@@ -540,17 +540,21 @@ fn need_input(f: &Function, name: &str, json: bool) -> u8 {
     NEED_INPUT
 }
 
-/// The agent must do `instruction`, then answer `name`.
-fn request(f: &Function, instruction: &str, name: &str, json: bool) -> u8 {
-    let Some(input) = f.response(name) else {
+/// The agent must do `instruction`, then answer `name` of `function`, under the key `function.name`.
+fn request(function: &str, f: &Function, instruction: &str, name: &str, json: bool) -> u8 {
+    let key = format!("{function}.{name}");
+    let (Some(input), Some(spec)) = (f.response(name), response_spec(f, &key, name)) else {
         return fail(json, &format!("unknown answer `{name}`"));
     };
     if json {
-        print_json(json!({"kind": "request", "instruction": instruction, "response": input_json(input)}));
+        print_json(json!({"kind": "request", "instruction": instruction, "key": key, "answer": spec.answer, "response": input_json(input)}));
     } else {
         println!("request: {instruction}");
-        println!("then answer: {}", input_line(input));
-        println!("hint: rerun with --set {}=<value>", input.name.value);
+        println!("then answer: {key}: {} - {}", shown_type(&spec.r#type, &spec.options), spec.description);
+        println!("{}", spec.answer);
+        for line in field_lines(spec.fields.as_deref().unwrap_or_default()) {
+            println!("{line}");
+        }
     }
     REQUEST
 }
