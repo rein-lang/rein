@@ -187,6 +187,26 @@ fn stdin_request_with_flow_field_steps_that_flow() {
 }
 
 #[test]
+fn stdin_request_accepts_input_as_well_as_inputs() {
+    let sb = Sandbox::new("stdininput");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
+    for field in ["input", "inputs"] {
+        let req = json!({"version": 1, "flow": "support-ticket", field: {}}).to_string();
+        let out = sb.run_with_stdin(&examples, &["step", "--stdin"], &req);
+        assert_eq!(code(&out), 2, "{field}: {}", stdout(&out));
+        assert_eq!(json_out(&out)["key"], "main.vip", "{field}");
+    }
+    let both = json!({"version": 1, "flow": "support-ticket", "input": {}, "inputs": {}}).to_string();
+    let out = sb.run_with_stdin(&examples, &["step", "--stdin"], &both);
+    assert_eq!(code(&out), 1, "{}", stdout(&out));
+    assert!(stdout(&out).contains("duplicate field `inputs`"), "{}", stdout(&out));
+    let bad = json!({"version": 1, "flow": "support-ticket", "inputz": {}}).to_string();
+    let out = sb.run_with_stdin(&examples, &["step", "--stdin"], &bad);
+    assert_eq!(code(&out), 1, "{}", stdout(&out));
+    assert!(stdout(&out).contains("unknown field `inputz`"), "{}", stdout(&out));
+}
+
+#[test]
 fn agent_context_text_names_flows_and_explains_use() {
     let sb = Sandbox::new("ctxtext");
     let repo = repo_with_flow(&sb, "ctx-repo");

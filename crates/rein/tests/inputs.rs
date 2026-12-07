@@ -200,7 +200,7 @@ fn missing_input_is_an_error_response() {
     assert_eq!(code(&out), 1);
     let v = json(&out);
     assert_eq!(v["kind"], "error");
-    assert_eq!(v["message"], "missing input `pr`; give it with --input pr=<value>");
+    assert_eq!(v["message"], "missing input `pr` (The link of the pull request to handle.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)");
     assert_eq!(v["key"], Value::Null);
 }
 
@@ -216,7 +216,7 @@ fn missing_inputs_are_all_named_in_one_error() {
     assert_eq!(v["kind"], "error");
     assert_eq!(
         v["message"],
-        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value>"
+        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
     );
 }
 
@@ -225,7 +225,7 @@ fn missing_input_is_printed_in_text_mode() {
     let root = example();
     let out = step_in(root.to_str().unwrap(), &[]);
     assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("error: missing input `pr`; give it with --input pr=<value>"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("error: missing input `pr` (The link of the pull request to handle.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)"), "{}", stderr(&out));
 }
 
 #[test]
@@ -323,6 +323,22 @@ fn rein_eval_set_checks_an_iri_value_against_its_format() {
     let good = rein(&["eval", "main", "--root", flow.path(), "--set", &format!("link={LINK}"), "--set", "ok=yes"], None);
     assert_eq!(code(&good), 0, "{}{}", stdout(&good), stderr(&good));
     assert_eq!(stdout(&good).trim(), format!("Open {LINK}."));
+}
+
+#[test]
+fn unknown_key_hint_names_no_key_when_a_given_input_fails_its_format() {
+    let flow = Flow::new(&[(
+        "main.rein",
+        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
+    )]);
+    // The real run rejects `link` before it asks `ok`, so the hint must not send the agent to `ok`.
+    let bad = step_in(flow.path(), &["--input", "link=not-a-link", "--answer", "main.bogus=yes", "--json"]);
+    let message = json(&bad)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("unknown key `main.bogus`") && !message.contains("the step expects"), "{message}");
+
+    let good = step_in(flow.path(), &["--input", &format!("link={LINK}"), "--answer", "main.bogus=yes", "--json"]);
+    let message = json(&good)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("the step expects `main.ok`"), "{message}");
 }
 
 #[test]
