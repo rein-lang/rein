@@ -41,6 +41,12 @@ struct Saved {
 /// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
 // ponytail: an error step saves nothing, so a failed start has no run id to retry with.
 pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>, String, StepResponse) {
+    start_with_id(program, inputs, new_id())
+}
+
+/// `start` under a given run id. A run file that already exists under that id is kept, not written again, so
+/// the same id names the same run on every call.
+fn start_with_id(program: &str, inputs: BTreeMap<String, String>, run: String) -> (Option<String>, String, StepResponse) {
     let (root, entry) = match scopes::locate(program) {
         Ok(found) => found,
         Err(message) => return (None, String::new(), invalid_request(message)),
@@ -49,10 +55,13 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
         Ok((project, _)) => project,
         Err(message) => return (None, entry, invalid_request(message)),
     };
-    let saved = Saved { run: new_id(), program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new(), digest: digest(&project) };
+    let saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new(), digest: digest(&project) };
     let first = evaluate(&project, &saved);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
+    }
+    if file(&saved.run).is_ok_and(|path| path.exists()) {
+        return (Some(saved.run), entry, first);
     }
     match write(&saved) {
         Ok(()) => (Some(saved.run), entry, first),
@@ -307,10 +316,19 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
 }
 
-/// An error step when the program source differs from the one the run started with.
+/// An error step when the program source differs from the one the run started with. It starts a new run with the
+/// same inputs, and names it. The old answers belong to the old program, so they are not carried over. The id is
+/// derived from the old one, so every status call names the same restarted run.
 fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
     (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
-        invalid_request(format!("the program changed since run `{}` started; stop it and start a new run", saved.run))
+        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), format!("{}-restart", saved.run));
+        invalid_request(match restarted {
+            Some(new) => format!(
+                "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs; start from run `{new}`",
+                saved.run
+            ),
+            None => format!("the program changed since run `{}` started; stop it and start a new run", saved.run),
+        })
     })
 }
 
