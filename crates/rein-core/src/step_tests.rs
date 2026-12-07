@@ -1397,8 +1397,8 @@ fn format_without_a_local_declaration_still_checks_its_value() {
 
 #[test]
 fn request_rejects_unknown_key_and_names_the_expected_keys() {
-    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","input":{}}"#).unwrap_err().to_string();
-    assert!(err.contains("input"), "{err}");
+    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","inputz":{}}"#).unwrap_err().to_string();
+    assert!(err.contains("inputz"), "{err}");
     assert!(err.contains("inputs") && err.contains("answers"), "{err}");
 }
 
