@@ -66,7 +66,8 @@ pub struct StepRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
     /// The values of the entry function's `string`, format and schema parameters, by name. The agent is never asked for them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// `input` is accepted too, since agents send it: the stdin request has no other field of that name.
+    #[serde(default, alias = "input", skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
     /// True for a walk with stand-in input values, such as rein graph or the debug walk: format checks are skipped,
     /// because the values are not real.
