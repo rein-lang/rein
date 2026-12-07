@@ -599,9 +599,9 @@ fn declared<'a>(project: &'a Project, entry: &str, key: &str) -> Option<(&'a Fun
 /// The function that `owner` names, such as `fn` for `main.a>fn`, when each call in it is one a walk from `entry`
 /// can make: the first part is a function that `entry` reaches through hand-offs, outside any call, and each part
 /// before a `>` is `<function>.<const>`, an `await` whose target reaches the next part's function through
-/// hand-offs. `None` for any other owner, so its keys are unknown. An owner with no `>` is any function, as before.
+/// hand-offs. `None` for any other owner, so its keys are unknown. An owner with no `>` must also be reached by hand-offs.
 fn owner_function<'a>(project: &Project, entry: &str, owner: &'a str) -> Option<&'a str> {
-    let mut reach: Option<BTreeSet<String>> = owner.contains(CALL).then(|| handoff_reach(project, entry.to_string()));
+    let mut reach: Option<BTreeSet<String>> = Some(handoff_reach(project, entry.to_string()));
     let mut parts = owner.split(CALL).peekable();
     while let Some(part) = parts.next() {
         let last = parts.peek().is_none();
