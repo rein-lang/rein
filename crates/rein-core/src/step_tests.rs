@@ -550,7 +550,7 @@ fn two_missing_entry_inputs_are_named_in_one_error() {
     };
     assert_eq!(
         message,
-        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
+        "missing inputs `place` (The place.), `source` (The source.); give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }

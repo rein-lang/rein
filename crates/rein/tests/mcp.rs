@@ -132,3 +132,35 @@ fn rein_answer_on_an_unknown_run_is_an_mcp_error() {
     drop(client);
     server.wait().unwrap();
 }
+
+/// A folder with one program file, `main.rein`, whose entry takes two `string` inputs, each with a description.
+fn two_text_inputs_program() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rein-mcp-program-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.rein"),
+        "interface Input {\n  /** The task to do. */\n  task: string;\n  /** Notes for the agent. */\n  notes: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\nexport default function main({ task, notes, draft }: Input) {\n  if (draft) {\n    return `Stop ${task}.`;\n  }\n  return `Go ${notes}.`;\n}\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn rein_start_names_every_missing_input_in_one_error() {
+    let saved = saved_dir("missing-inputs");
+    let program = two_text_inputs_program().join("main.rein");
+    let (mut server, mut client) = serve(&saved);
+    let reply = client.request("tools/call", json!({"name": "rein_start", "arguments": {"name": program.to_str().unwrap()}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let error: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(error["kind"], "error", "{error}");
+    assert_eq!(
+        error["message"],
+        "missing inputs `task` (The task to do.), `notes` (Notes for the agent.); give them with --input task=<value> --input notes=<value> (CLI), or as \"inputs\": {\"task\": \"<value>\", \"notes\": \"<value>\"} (MCP, --stdin)",
+        "{error}"
+    );
+    drop(client);
+    server.wait().unwrap();
+}
