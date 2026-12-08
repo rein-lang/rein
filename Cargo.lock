@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "rein"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "clap",
  "clap-markdown",
@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "rein-core"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "jsonschema",
  "serde",
