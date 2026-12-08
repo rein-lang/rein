@@ -164,3 +164,20 @@ fn rein_start_names_every_missing_input_in_one_error() {
     drop(client);
     server.wait().unwrap();
 }
+
+#[test]
+fn rein_start_names_the_missing_input_with_its_description() {
+    let saved = saved_dir("missing-input");
+    let (mut server, mut client) = serve(&saved);
+    let reply = client.request("tools/call", json!({"name": "rein_start", "arguments": {"name": "pr-handling"}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let error: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        error["message"],
+        "missing input `pr` (The link of the pull request to handle.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)",
+        "{error}"
+    );
+    drop(client);
+    server.wait().unwrap();
+}

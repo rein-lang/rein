@@ -240,14 +240,15 @@ fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
 }
 
 #[test]
-fn unknown_key_hint_does_not_need_the_text_inputs() {
+fn unknown_key_hint_names_no_key_while_a_text_input_is_unset() {
     let main = "/** Entry. */\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
     let p = project(&[("main.rein", main)]);
     let res = step(&p, &req("main", &[("main.nope", "x")]));
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.draft`; "), "{message}");
+    // `pr` is unset with no default, so the run stops before it asks `main.draft`.
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.draft; drop `main.nope` from the answers you send");
 }
 
 #[test]
@@ -1481,4 +1482,14 @@ fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_k
     };
     assert!(message.starts_with("unknown key `checks.local`; the step expects `main.done>checks.local`; "), "{message}");
     assert_eq!(key, Some("checks.local".into()));
+}
+
+#[test]
+fn unknown_key_hint_still_names_the_key_when_the_text_input_has_a_default() {
+    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
+    let res = step(&p, &req("main", &[("main.okk", "true")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.okk`; the step expects `main.ok`; "), "{message}");
 }
