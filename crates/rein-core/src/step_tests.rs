@@ -1467,3 +1467,18 @@ fn an_omitted_template_parameter_takes_its_default() {
         other => panic!("wanted done, got {other:?}"),
     }
 }
+
+#[test]
+fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_key() {
+    // `checks` runs only inside the await of `main.done`, so its answer key is `main.done>checks.local`, not `checks.local`.
+    let p = project(&[
+        ("main.rein", "import { checks } from \"./checks\";\n\n/** Entry. */\nexport default async function main() {\n  /** Done? */\n  const done: boolean = await checks;\n  if (done) {\n    return `Yes.`;\n  }\n  return `No.`;\n}\n"),
+        ("checks.rein", "/** Checks. */\nexport default async function checks() {\n  /** Local? */\n  const local: boolean = await request(`Is it local?`);\n  if (local) {\n    return `Local.`;\n  }\n  return `None.`;\n}\n"),
+    ]);
+    let res = step(&p, &req("main", &[("checks.local", "true")]));
+    let StepResponse::Error { message, key, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `checks.local`; the step expects `main.done>checks.local`; "), "{message}");
+    assert_eq!(key, Some("checks.local".into()));
+}
