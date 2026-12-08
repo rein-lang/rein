@@ -576,11 +576,11 @@ fn next_key(project: &Project, req: &StepRequest) -> Option<String> {
     answers.retain(|key, raw| {
         declared(project, &req.entry, key).is_some_and(|(f, i)| !i.ty.is_text() && eval::check_value(f, i, raw).is_ok())
     });
-    // An unset text input gets a placeholder, as `owners` gives it: the walk asks the same questions for any value.
     // The real run stops at an unset `string` input with no default, so it asks no key until that input is given.
     if !req.walk && sf.function.text_inputs().any(|i| i.default.is_none() && !req.inputs.contains_key(&i.name.value)) {
         return None;
     }
+    // An unset text input gets a placeholder, as `owners` gives it: the walk asks the same questions for any value.
     let mut inputs = req.inputs.clone();
     for input in sf.function.text_inputs() {
         _ = inputs.entry(input.name.value.clone()).or_insert_with(|| walk_value(input));

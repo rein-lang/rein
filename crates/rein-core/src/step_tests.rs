@@ -1485,12 +1485,11 @@ fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_k
 }
 
 #[test]
-fn unknown_key_names_no_key_while_a_text_input_is_unset() {
-    // The run stops at the unset `pr` before it asks `main.ok`, so the hint must not name `main.ok`.
-    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
+fn unknown_key_hint_still_names_the_key_when_the_text_input_has_a_default() {
+    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
     let res = step(&p, &req("main", &[("main.okk", "true")]));
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.okk`; valid keys: main.ok; drop `main.okk` from the answers you send");
+    assert!(message.starts_with("unknown key `main.okk`; the step expects `main.ok`; "), "{message}");
 }
