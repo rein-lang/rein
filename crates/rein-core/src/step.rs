@@ -601,18 +601,18 @@ fn declared<'a>(project: &'a Project, entry: &str, key: &str) -> Option<(&'a Fun
 /// before a `>` is `<function>.<const>`, an `await` whose target reaches the next part's function through
 /// hand-offs. `None` for any other owner, so its keys are unknown. An owner with no `>` must also be reached by hand-offs.
 fn owner_function<'a>(project: &Project, entry: &str, owner: &'a str) -> Option<&'a str> {
-    let mut reach: Option<BTreeSet<String>> = Some(handoff_reach(project, entry.to_string()));
+    let mut reach = handoff_reach(project, entry.to_string());
     let mut parts = owner.split(CALL).peekable();
     while let Some(part) = parts.next() {
         let last = parts.peek().is_none();
         let function = if last { part } else { part.rsplit_once('.')?.0 };
-        if reach.as_ref().is_some_and(|r| !r.contains(function)) {
+        if !reach.contains(function) {
             return None;
         }
         if last {
             return Some(function);
         }
-        reach = Some(call_reach(project, function, part.rsplit_once('.')?.1)?);
+        reach = call_reach(project, function, part.rsplit_once('.')?.1)?;
     }
     None
 }
