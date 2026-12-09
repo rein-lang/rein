@@ -555,6 +555,7 @@ fn request(function: &str, f: &Function, instruction: &str, name: &str, json: bo
         for line in field_lines(spec.fields.as_deref().unwrap_or_default()) {
             println!("{line}");
         }
+        println!("scope: standalone; an await of `{function}` gives its key the caller's call scope");
     }
     REQUEST
 }
