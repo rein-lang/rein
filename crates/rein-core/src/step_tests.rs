@@ -240,14 +240,15 @@ fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
 }
 
 #[test]
-fn unknown_key_hint_does_not_need_the_text_inputs() {
+fn unknown_key_hint_names_no_key_while_a_text_input_is_unset() {
     let main = "/** Entry. */\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
     let p = project(&[("main.rein", main)]);
     let res = step(&p, &req("main", &[("main.nope", "x")]));
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.draft`; "), "{message}");
+    // `pr` is unset with no default, so the run stops before it asks `main.draft`.
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.draft; drop `main.nope` from the answers you send");
 }
 
 #[test]
@@ -550,7 +551,7 @@ fn two_missing_entry_inputs_are_named_in_one_error() {
     };
     assert_eq!(
         message,
-        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
+        "missing inputs `place` (The place.), `source` (The source.); give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }
@@ -1466,4 +1467,29 @@ fn an_omitted_template_parameter_takes_its_default() {
         StepResponse::Done { instruction, .. } => assert_eq!(instruction, "Hello Ana!"),
         other => panic!("wanted done, got {other:?}"),
     }
+}
+
+#[test]
+fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_key() {
+    // `checks` runs only inside the await of `main.done`, so its answer key is `main.done>checks.local`, not `checks.local`.
+    let p = project(&[
+        ("main.rein", "import { checks } from \"./checks\";\n\n/** Entry. */\nexport default async function main() {\n  /** Done? */\n  const done: boolean = await checks;\n  if (done) {\n    return `Yes.`;\n  }\n  return `No.`;\n}\n"),
+        ("checks.rein", "/** Checks. */\nexport default async function checks() {\n  /** Local? */\n  const local: boolean = await request(`Is it local?`);\n  if (local) {\n    return `Local.`;\n  }\n  return `None.`;\n}\n"),
+    ]);
+    let res = step(&p, &req("main", &[("checks.local", "true")]));
+    let StepResponse::Error { message, key, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `checks.local`; the step expects `main.done>checks.local`; "), "{message}");
+    assert_eq!(key, Some("checks.local".into()));
+}
+
+#[test]
+fn unknown_key_hint_still_names_the_key_when_the_text_input_has_a_default() {
+    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
+    let res = step(&p, &req("main", &[("main.okk", "true")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.okk`; the step expects `main.ok`; "), "{message}");
 }
