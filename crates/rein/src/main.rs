@@ -17,6 +17,7 @@ mod run_log;
 mod saved_run;
 mod scopes;
 mod stale_binary;
+mod store_swap;
 mod watch;
 mod watch_program;
 
