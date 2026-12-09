@@ -322,7 +322,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
     (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
         let kept = kept_answers(project, saved);
-        let id = format!("{}-restart-{}", saved.run, digest(project));
+        let id = format!("{:016x}", fnv1a(format!("{}\n{}", saved.run, digest(project)).as_bytes()));
         let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), kept, id);
         invalid_request(match restarted {
             Some(new) => format!(

@@ -132,7 +132,7 @@ fn status_on_a_changed_run_names_the_same_restart_every_time() {
 
     let first = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
     let second = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
-    let restarted = format!("{old}-restart");
+    let restarted = first.split("restarted as run `").nth(1).and_then(|rest| rest.split('`').next()).unwrap().to_string();
     assert_eq!(first, second);
     assert!(first.contains(&format!("start from run `{restarted}`")), "{first}");
     assert_eq!(other_runs(&folder, &old), vec![restarted], "{first}");
