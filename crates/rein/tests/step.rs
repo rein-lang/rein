@@ -160,6 +160,14 @@ fn rejected_answer_names_the_key_to_drop() {
 }
 
 #[test]
+fn unknown_answer_key_names_the_key_the_step_expects() {
+    let out = step_flags(&["--json", "--answer", "vip=yes"]);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("unknown key `vip`; the step expects `main.vip`;"), "{v}");
+}
+
+#[test]
 fn exit_code_is_one_for_an_error() {
     let out = step_flags(&["--json", "--answer", "main.vip=maybe"]);
     assert_eq!(code(&out), 1);

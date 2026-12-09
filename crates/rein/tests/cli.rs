@@ -92,6 +92,19 @@ fn eval_red_ci_returns_ref_to_the_project_path() {
 }
 
 #[test]
+fn eval_request_prints_its_exact_answer_key() {
+    let out = rein(&["eval", "faq", "--root", "examples/rein/support-ticket", "--set", "article_found=yes"]);
+    assert_eq!(code(&out), 3);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("then answer: faq.solved: boolean"), "{stdout}");
+    assert!(stdout.contains("answer `faq.solved` with a bare value: true or false"), "{stdout}");
+
+    let out = rein(&["eval", "faq", "--root", "examples/rein/support-ticket", "--set", "article_found=yes", "--json"]);
+    assert_eq!(json(&out)["key"], "faq.solved");
+    assert_eq!(json(&out)["answer"], "answer `faq.solved` with a bare value: true or false");
+}
+
+#[test]
 fn describe_defaults_to_main() {
     let out = rein(&["describe", "--root", "examples/rein/merge-pr"]);
     assert_eq!(code(&out), 0);
