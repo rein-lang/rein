@@ -217,8 +217,38 @@ fn unknown_key_is_an_error() {
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `main.nope`; valid keys: main.vip; drop `main.nope` from the answers you send");
+    assert_eq!(message, "unknown key `main.nope`; the step expects `main.vip`; valid keys: main.vip; drop `main.nope` from the answers you send");
     assert_eq!(key, Some("main.nope".into()));
+}
+
+#[test]
+fn unknown_key_hint_skips_the_other_unknown_keys() {
+    let res = step(&vip_project(), &req("main", &[("main.nope", "x"), ("main.other", "y")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.vip`; "), "{message}");
+}
+
+#[test]
+fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
+    let res = step(&vip_project(), &req("main", &[("main.nope", "x"), ("main.vip", "maybe")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.nope`; the step expects `main.vip`; "), "{message}");
+}
+
+#[test]
+fn unknown_key_hint_names_no_key_while_a_text_input_is_unset() {
+    let main = "/** Entry. */\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
+    let p = project(&[("main.rein", main)]);
+    let res = step(&p, &req("main", &[("main.nope", "x")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    // `pr` is unset with no default, so the run stops before it asks `main.draft`.
+    assert_eq!(message, "unknown key `main.nope`; valid keys: main.draft; drop `main.nope` from the answers you send");
 }
 
 #[test]
@@ -227,7 +257,7 @@ fn key_without_a_function_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "unknown key `vip`; valid keys: main.vip; drop `vip` from the answers you send");
+    assert_eq!(message, "unknown key `vip`; the step expects `main.vip`; valid keys: main.vip; drop `vip` from the answers you send");
 }
 
 #[test]
@@ -507,7 +537,7 @@ fn missing_entry_input_is_an_error() {
     };
     assert_eq!(
         message,
-        "missing input `pr`; give it with --input pr=<value>"
+        "missing input `pr` (The link.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }
@@ -521,7 +551,7 @@ fn two_missing_entry_inputs_are_named_in_one_error() {
     };
     assert_eq!(
         message,
-        "missing inputs `place`, `source`; give them with --input place=<value> --input source=<value>"
+        "missing inputs `place` (The place.), `source` (The source.); give them with --input place=<value> --input source=<value> (CLI), or as \"inputs\": {\"place\": \"<value>\", \"source\": \"<value>\"} (MCP, --stdin)"
     );
     assert_eq!(key, None);
 }
@@ -584,7 +614,7 @@ fn union_input_with_a_missing_string_input_is_an_error() {
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")
     };
-    assert_eq!(message, "missing input `pr`; give it with --input pr=<value>");
+    assert_eq!(message, "missing input `pr` (The link.); give it with --input pr=<value> (CLI), or as \"inputs\": {\"pr\": \"<value>\"} (MCP, --stdin)");
 }
 
 #[test]
@@ -748,7 +778,7 @@ fn struct_file_schema_field_carries_the_schema_its_own_file_imports() {
 fn struct_answer_is_validated_field_by_field() {
     let p = crate::program_fixture::with_main(PICKER.to_string());
     let cases = [
-        ("{\"task\":\"merge\"}", "missing field `pr`"),
+        ("{\"task\":\"merge\"}", "missing field `pr`; fields are pr, task"),
         ("{\"pr\":\"u/1\",\"task\":\"merge\",\"x\":\"1\"}", "`x` is not a field of `Pick`; fields are pr, task"),
         ("{\"pr\":\"u/1\",\"task\":\"nope\"}", "invalid value `nope` for `pick.task`"),
         ("{\"pr\":\"\",\"task\":\"merge\"}", "field `pick.pr` is empty"),
@@ -1368,8 +1398,8 @@ fn format_without_a_local_declaration_still_checks_its_value() {
 
 #[test]
 fn request_rejects_unknown_key_and_names_the_expected_keys() {
-    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","input":{}}"#).unwrap_err().to_string();
-    assert!(err.contains("input"), "{err}");
+    let err = serde_json::from_str::<StepRequest>(r#"{"entry":"main","inputz":{}}"#).unwrap_err().to_string();
+    assert!(err.contains("inputz"), "{err}");
     assert!(err.contains("inputs") && err.contains("answers"), "{err}");
 }
 
@@ -1437,4 +1467,29 @@ fn an_omitted_template_parameter_takes_its_default() {
         StepResponse::Done { instruction, .. } => assert_eq!(instruction, "Hello Ana!"),
         other => panic!("wanted done, got {other:?}"),
     }
+}
+
+#[test]
+fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_key() {
+    // `checks` runs only inside the await of `main.done`, so its answer key is `main.done>checks.local`, not `checks.local`.
+    let p = project(&[
+        ("main.rein", "import { checks } from \"./checks\";\n\n/** Entry. */\nexport default async function main() {\n  /** Done? */\n  const done: boolean = await checks;\n  if (done) {\n    return `Yes.`;\n  }\n  return `No.`;\n}\n"),
+        ("checks.rein", "/** Checks. */\nexport default async function checks() {\n  /** Local? */\n  const local: boolean = await request(`Is it local?`);\n  if (local) {\n    return `Local.`;\n  }\n  return `None.`;\n}\n"),
+    ]);
+    let res = step(&p, &req("main", &[("checks.local", "true")]));
+    let StepResponse::Error { message, key, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `checks.local`; the step expects `main.done>checks.local`; "), "{message}");
+    assert_eq!(key, Some("checks.local".into()));
+}
+
+#[test]
+fn unknown_key_hint_still_names_the_key_when_the_text_input_has_a_default() {
+    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
+    let res = step(&p, &req("main", &[("main.okk", "true")]));
+    let StepResponse::Error { message, .. } = res else {
+        panic!("{res:?}")
+    };
+    assert!(message.starts_with("unknown key `main.okk`; the step expects `main.ok`; "), "{message}");
 }
