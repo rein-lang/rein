@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+readme.workspace = true
 description = "Parser, checker and step runner of Rein, a language for agent processes."
 
 [dependencies]
