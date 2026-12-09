@@ -138,22 +138,65 @@ fn concurrent_answers_to_one_key_let_exactly_one_win() {
     // The winner may end the run, so a loser is any error step: "given twice" or "the run has ended".
     let losers = outcomes.iter().filter(|o| o["kind"] == "error").count();
     assert_eq!(losers, 7, "{outcomes:?}");
+    // One run file and its copy of the program. No lock file or temp file is left.
     let leftovers: Vec<_> = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
 }
 
-#[test]
-fn a_changed_program_digest_is_an_error_on_status_and_answer() {
-    let saved = scratch("digest");
-    let run = start_pr(&saved);
-    let path = saved.join(format!("{run}.json"));
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(!file["digest"].as_str().unwrap().is_empty(), "{file}");
-    file["digest"] = "0000000000000000".into();
-    std::fs::write(&path, file.to_string()).unwrap();
-    for args in [vec!["status", &run], vec!["answer", &run, "main.draft=no"]] {
-        let (code, step) = rein(&saved, &args);
-        assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
-        assert!(step["message"].as_str().unwrap().contains("program changed"), "{step}");
+/// Copies a program folder, so a test can remove it the way a reinstall replaces it.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
     }
+}
+
+// Issue #357: a run steps from the copy it took at start, so a reinstall of its program does not break it.
+#[test]
+fn a_reinstalled_program_does_not_change_a_run() {
+    let saved = scratch("reinstall");
+    let install = scratch("reinstall-program");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rein/pr-handling"), &install);
+    let main = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", main.to_str().unwrap(), "--input", "pr=https://github.com/o/r/pull/1"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+    let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
+    assert_eq!(code, 2, "{next}");
+
+    // The install is replaced between two steps.
+    std::fs::remove_dir_all(&install).unwrap();
+    let (_, step) = rein(&saved, &["answer", &run, "main.task=review"]);
+    assert_ne!(step["kind"], "error", "{step}");
+    assert!(!step["message"].as_str().unwrap_or_default().contains("changed"), "{step}");
+    let (_, status) = rein(&saved, &["status", &run]);
+    assert_ne!(status["kind"], "error", "{status}");
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_eq!((code, stopped["stopped"].as_bool()), (0, Some(true)), "{stopped}");
+    assert!(std::fs::read_dir(&saved).unwrap().flatten().next().is_none(), "the run copy is removed with the run");
+}
+
+// A schema import binds from its `.schema.json` file on every load, so the copy must hold that file too.
+#[test]
+fn a_reinstalled_schema_program_still_reads_its_schema() {
+    let saved = scratch("reinstall-schema");
+    let install = scratch("reinstall-schema-program");
+    std::fs::create_dir_all(&install).unwrap();
+    let main = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
+    std::fs::write(install.join("main.rein"), main).unwrap();
+    std::fs::write(install.join("ticket.schema.json"), schema).unwrap();
+    let program = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", program.to_str().unwrap(), "--input", "ticket=ABC-123"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    std::fs::remove_dir_all(&install).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
+    assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
 }
