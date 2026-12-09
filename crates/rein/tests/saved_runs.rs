@@ -138,41 +138,45 @@ fn concurrent_answers_to_one_key_let_exactly_one_win() {
     // The winner may end the run, so a loser is any error step: "given twice" or "the run has ended".
     let losers = outcomes.iter().filter(|o| o["kind"] == "error").count();
     assert_eq!(losers, 7, "{outcomes:?}");
+    // One run file and its copy of the program. No lock file or temp file is left.
     let leftovers: Vec<_> = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
 }
 
-#[test]
-fn a_changed_program_digest_is_an_error_on_status_and_answer() {
-    let saved = scratch("digest");
-    let run = start_pr(&saved);
-    let path = saved.join(format!("{run}.json"));
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(!file["digest"].as_str().unwrap().is_empty(), "{file}");
-    file["digest"] = "0000000000000000".into();
-    std::fs::write(&path, file.to_string()).unwrap();
-    for args in [vec!["status", &run], vec!["answer", &run, "main.draft=no"]] {
-        let (code, step) = rein(&saved, &args);
-        assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
-        assert!(step["message"].as_str().unwrap().contains("program changed"), "{step}");
+/// Copies a program folder, so a test can remove it the way a reinstall replaces it.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }
 
-// Issue #652: a program update keeps the answers the new program still takes, so the agent does not redo them.
+// Issue #357: a run steps from the copy it took at start, so a reinstall of its program does not break it.
 #[test]
-fn a_changed_program_keeps_the_answers_it_still_takes() {
-    let saved = scratch("keep-answers");
-    let run = start_pr(&saved);
-    rein(&saved, &["answer", &run, "main.draft=no"]);
-    let path = saved.join(format!("{run}.json"));
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    file["digest"] = "0000000000000000".into();
-    std::fs::write(&path, file.to_string()).unwrap();
-    let (code, step) = rein(&saved, &["status", &run]);
-    assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
-    let message = step["message"].as_str().unwrap();
-    let restarted = message.split("restarted as run `").nth(1).and_then(|rest| rest.split('`').next()).unwrap().to_string();
-    assert_ne!(restarted, run, "{step}");
-    let (_, status) = rein(&saved, &["status", &restarted]);
-    assert_eq!(status["key"], "main.task", "main.draft was answered before the update: {status}");
+fn a_reinstalled_program_does_not_change_a_run() {
+    let saved = scratch("reinstall");
+    let install = scratch("reinstall-program");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rein/pr-handling"), &install);
+    let main = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", main.to_str().unwrap(), "--input", "pr=https://github.com/o/r/pull/1"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+    let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
+    assert_eq!(code, 2, "{next}");
+
+    // The install is replaced between two steps.
+    std::fs::remove_dir_all(&install).unwrap();
+    let (_, step) = rein(&saved, &["answer", &run, "main.task=review"]);
+    assert_ne!(step["kind"], "error", "{step}");
+    assert!(!step["message"].as_str().unwrap_or_default().contains("changed"), "{step}");
+    let (_, status) = rein(&saved, &["status", &run]);
+    assert_ne!(status["kind"], "error", "{status}");
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_eq!((code, stopped["stopped"].as_bool()), (0, Some(true)), "{stopped}");
+    assert!(std::fs::read_dir(&saved).unwrap().flatten().next().is_none(), "the run copy is removed with the run");
 }

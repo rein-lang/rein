@@ -1,6 +1,7 @@
 //! Saved runs: a run kept in a file between calls, so a caller sends only its new answers. The file holds the
 //! program, its root and entry, the inputs, and the answers so far. It never holds a step: each call steps the
-//! flow again with `rein_core::step`, so a step is never stale.
+//! flow again with `rein_core::step`, so a step is never stale. The root is a private copy of the program that
+//! the run took at start, so an install of the program mid-run does not change the run.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -12,6 +13,7 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rein_core::flows::{MANIFEST, PACKAGE};
 use rein_core::project::Project;
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
@@ -27,55 +29,74 @@ const ENDED: &str = "the run has ended; start a new one";
 struct Saved {
     run: String,
     program: String,
+    /// The run's copy of the program folder, made at start. A file saved before copies existed names the install.
     root: PathBuf,
     entry: String,
     #[serde(default)]
     inputs: BTreeMap<String, String>,
     #[serde(default)]
     answers: Answers,
-    /// Digest of the program source at start. Empty in a file saved before digests existed: no check then.
-    #[serde(default)]
-    digest: String,
 }
 
 /// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
 // ponytail: an error step saves nothing, so a failed start has no run id to retry with.
 pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>, String, StepResponse) {
-    start_with_id(program, inputs, Answers::new(), new_id())
-}
-
-/// `start` under a given run id, with the answers it starts with. A run file that already exists under that id is
-/// kept, not written again, so the same id names the same run on every call.
-fn start_with_id(program: &str, inputs: BTreeMap<String, String>, answers: Answers, run: String) -> (Option<String>, String, StepResponse) {
     let (root, entry) = match scopes::locate(program) {
         Ok(found) => found,
         Err(message) => return (None, String::new(), invalid_request(message)),
     };
-    let project = match load_flow(Some(root.clone()), None) {
-        Ok((project, _)) => project,
+    let (project, _) = match load_flow(Some(root.clone()), None) {
+        Ok(loaded) => loaded,
         Err(message) => return (None, entry, invalid_request(message)),
     };
-    let saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers, digest: digest(&project) };
+    let run = new_id();
+    let mut saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new() };
     let first = evaluate(&project, &saved);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
     }
-    if file(&saved.run).is_ok_and(|path| path.exists()) {
-        return (Some(saved.run), entry, first);
-    }
+    saved.root = match snapshot(&project, &saved.run) {
+        Ok(root) => root,
+        Err(message) => return (None, entry, invalid_request(message)),
+    };
     match write(&saved) {
         Ok(()) => (Some(saved.run), entry, first),
-        Err(message) => (None, entry, invalid_request(message)),
+        Err(message) => {
+            if let Ok(folder) = program_dir(&saved.run) {
+                let _ = fs::remove_dir_all(folder);
+            }
+            (None, entry, invalid_request(message))
+        }
     }
+}
+
+/// Copies the files that load the program into a folder of the run, and returns that folder. The copy holds the
+/// `.rein` files the loader reads, `rein.json` and `package.json`. Its folder is private to the user.
+// shortcut: a linked `@program` still loads from the installed program, not from the copy. Upgrade when a linked program reinstalls mid-run.
+fn snapshot(project: &Project, run: &str) -> Result<PathBuf, String> {
+    let folder = program_dir(run)?;
+    make_folder(&folder)?;
+    let mut sources: Vec<(PathBuf, String)> = project.files.values().map(|f| (f.path.clone(), f.text.clone())).collect();
+    for name in [MANIFEST, PACKAGE] {
+        if let Ok(text) = fs::read_to_string(project.root.join(name)) {
+            sources.push((project.root.join(name), text));
+        }
+    }
+    for (path, text) in sources {
+        let rel = path.strip_prefix(&project.root).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+        let target = folder.join(rel);
+        if let Some(parent) = target.parent() {
+            make_folder(parent)?;
+        }
+        open_private(&target)?.write_all(text.as_bytes()).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+    }
+    Ok(folder)
 }
 
 /// The step a run waits on, computed now from the saved inputs and answers.
 pub fn status(run: &str) -> StepResponse {
     match open(run) {
-        Ok((saved, project)) => match changed(&saved, &project) {
-            Some(error) => error,
-            None => evaluate(&project, &saved),
-        },
+        Ok((saved, project)) => evaluate(&project, &saved),
         Err(message) => invalid_request(message),
     }
 }
@@ -91,9 +112,6 @@ pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
         Ok(found) => found,
         Err(message) => return invalid_request(message),
     };
-    if let Some(error) = changed(&saved, &project) {
-        return error;
-    }
     if evaluate(&project, &saved).asked().is_none() {
         return invalid_request(ENDED);
     }
@@ -126,9 +144,11 @@ pub fn answer_asked(run: &str, value: String) -> (String, StepResponse) {
     }
 }
 
-/// Deletes a run and its file.
+/// Deletes a run, its file and its copy of the program.
 pub fn stop(run: &str) -> Result<(), String> {
-    fs::remove_file(file(run)?).map_err(|_| unknown(run))
+    fs::remove_file(file(run)?).map_err(|_| unknown(run))?;
+    let _ = fs::remove_dir_all(program_dir(run)?);
+    Ok(())
 }
 
 /// Every saved run, with the step it waits on and its program. A file that does not open is skipped.
@@ -298,65 +318,6 @@ impl Drop for Lock {
     }
 }
 
-/// A digest of the program source, to see an edit after the run started.
-// shortcut: hashes this project's files only, not linked programs.
-fn digest(project: &Project) -> String {
-    let mut bytes = Vec::new();
-    for (name, file) in &project.files {
-        for part in [name, &file.text] {
-            bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
-            bytes.extend_from_slice(part.as_bytes());
-        }
-    }
-    format!("{:016x}", fnv1a(&bytes))
-}
-
-/// 64-bit FNV-1a. Fixed by specification, so a saved digest stays valid across Rust versions (unlike `DefaultHasher`).
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
-}
-
-/// An error step when the program source differs from the one the run started with. It starts a new run with the
-/// same inputs and the answers the new program still takes, and names it. The id is derived from the old one and the
-/// new digest, so every status call names the same restarted run, and a later change starts a new one.
-fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
-    (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
-        let kept = kept_answers(project, saved);
-        let id = format!("{:016x}", fnv1a(format!("{}\n{}", saved.run, digest(project)).as_bytes()));
-        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), kept, id);
-        invalid_request(match restarted {
-            Some(new) => format!(
-                "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs and the answers it still takes; start from run `{new}`",
-                saved.run
-            ),
-            None => format!("the program changed since run `{}` started; stop it and start a new run", saved.run),
-        })
-    })
-}
-
-/// The answers of a run that the new program still takes. The step names each answer it rejects, and that answer
-/// is dropped until the rest hold. An error without a key drops them all.
-// shortcut: an error without a key drops every answer, even one the new program accepts, when retrying without the
-// unnamed ones would keep it. Upgrade when such an error shows up in a real update.
-fn kept_answers(project: &Project, saved: &Saved) -> Answers {
-    let mut kept = saved.answers.clone();
-    loop {
-        let request = StepRequest {
-            version: PROTOCOL_VERSION,
-            entry: saved.entry.clone(),
-            answers: kept.clone(),
-            flow: None,
-            inputs: saved.inputs.clone(),
-            walk: false,
-        };
-        match step(project, &request) {
-            StepResponse::Error { key: Some(key), .. } if kept.remove(&key).is_some() => {}
-            StepResponse::Error { .. } => return Answers::new(),
-            _ => return kept,
-        }
-    }
-}
-
 /// Opens a file for writing only by the user. The answers may hold private values.
 fn open_private(path: &Path) -> Result<File, String> {
     let mut options = OpenOptions::new();
@@ -376,11 +337,20 @@ fn make_folder(folder: &Path) -> Result<(), String> {
 
 /// The file of a run id. Only letters, digits and `-` are allowed, so an id cannot leave the folder.
 fn file(run: &str) -> Result<PathBuf, String> {
+    Ok(dir()?.join(format!("{}.json", checked_id(run)?)))
+}
+
+/// The folder of a run's copy of the program. It is named without `.json`, so `list` skips it.
+fn program_dir(run: &str) -> Result<PathBuf, String> {
+    Ok(dir()?.join(format!("{}.program", checked_id(run)?)))
+}
+
+fn checked_id(run: &str) -> Result<&str, String> {
     let valid = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !valid {
         return Err(format!("invalid run id `{run}`"));
     }
-    Ok(dir()?.join(format!("{run}.json")))
+    Ok(run)
 }
 
 fn unknown(run: &str) -> String {
