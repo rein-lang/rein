@@ -180,3 +180,23 @@ fn a_reinstalled_program_does_not_change_a_run() {
     assert_eq!((code, stopped["stopped"].as_bool()), (0, Some(true)), "{stopped}");
     assert!(std::fs::read_dir(&saved).unwrap().flatten().next().is_none(), "the run copy is removed with the run");
 }
+
+// A schema import binds from its `.schema.json` file on every load, so the copy must hold that file too.
+#[test]
+fn a_reinstalled_schema_program_still_reads_its_schema() {
+    let saved = scratch("reinstall-schema");
+    let install = scratch("reinstall-schema-program");
+    std::fs::create_dir_all(&install).unwrap();
+    let main = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
+    std::fs::write(install.join("main.rein"), main).unwrap();
+    std::fs::write(install.join("ticket.schema.json"), schema).unwrap();
+    let program = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", program.to_str().unwrap(), "--input", "ticket=ABC-123"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    std::fs::remove_dir_all(&install).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
+    assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
+}

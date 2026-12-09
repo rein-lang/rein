@@ -3,7 +3,7 @@
 //! flow again with `rein_core::step`, so a step is never stale. The root is a private copy of the program that
 //! the run took at start, so an install of the program mid-run does not change the run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rein_core::flows::{MANIFEST, PACKAGE};
-use rein_core::project::Project;
+use rein_core::schema_types::SCHEMA_FILE_EXT;
+use rein_core::project::{skips_folder, Project};
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,40 +58,67 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
     }
     saved.root = match snapshot(&project, &saved.run) {
         Ok(root) => root,
-        Err(message) => return (None, entry, invalid_request(message)),
+        Err(message) => {
+            discard(&saved.run);
+            return (None, entry, invalid_request(message));
+        }
     };
     match write(&saved) {
         Ok(()) => (Some(saved.run), entry, first),
         Err(message) => {
-            if let Ok(folder) = program_dir(&saved.run) {
-                let _ = fs::remove_dir_all(folder);
-            }
+            discard(&saved.run);
             (None, entry, invalid_request(message))
         }
     }
 }
 
-/// Copies the files that load the program into a folder of the run, and returns that folder. The copy holds the
-/// `.rein` files the loader reads, `rein.json` and `package.json`. Its folder is private to the user.
-// shortcut: a linked `@program` still loads from the installed program, not from the copy. Upgrade when a linked program reinstalls mid-run.
+/// Removes the copy of a run that did not start. Its run file was never written.
+fn discard(run: &str) {
+    if let Ok(folder) = program_dir(run) {
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+/// Copies the files that load the program into a folder of the run, and returns that folder. The copy holds every
+/// `.rein` and `.schema.json` file the loader walks, plus `rein.json` and `package.json`. Its folder is private.
+// shortcut: a linked `@program` still loads from its install, not from the copy. Upgrade when a linked program reinstalls mid-run.
 fn snapshot(project: &Project, run: &str) -> Result<PathBuf, String> {
     let folder = program_dir(run)?;
+    let mut files = Vec::new();
+    loader_files(&project.root, &mut BTreeSet::new(), &mut files);
+    files.extend([MANIFEST, PACKAGE].map(|name| project.root.join(name)).into_iter().filter(|p| p.is_file()));
     make_folder(&folder)?;
-    let mut sources: Vec<(PathBuf, String)> = project.files.values().map(|f| (f.path.clone(), f.text.clone())).collect();
-    for name in [MANIFEST, PACKAGE] {
-        if let Ok(text) = fs::read_to_string(project.root.join(name)) {
-            sources.push((project.root.join(name), text));
-        }
-    }
-    for (path, text) in sources {
+    for path in files {
         let rel = path.strip_prefix(&project.root).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
         let target = folder.join(rel);
         if let Some(parent) = target.parent() {
             make_folder(parent)?;
         }
-        open_private(&target)?.write_all(text.as_bytes()).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+        fs::copy(&path, &target).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
     }
     Ok(folder)
+}
+
+/// The files under `dir` that the loader reads: `.rein` and `.schema.json`, in the folders it walks. Like the loader,
+/// it follows symlinks, skips the folders it skips, and visits each folder once.
+fn loader_files(dir: &Path, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(canonical) = fs::canonicalize(dir) else { return };
+    if !seen.insert(canonical) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        if meta.is_dir() {
+            if !skips_folder(&path, &name) {
+                loader_files(&path, seen, out);
+            }
+        } else if meta.is_file() && (name.ends_with(".rein") || name.ends_with(SCHEMA_FILE_EXT)) {
+            out.push(path);
+        }
+    }
 }
 
 /// The step a run waits on, computed now from the saved inputs and answers.
@@ -147,8 +175,10 @@ pub fn answer_asked(run: &str, value: String) -> (String, StepResponse) {
 /// Deletes a run, its file and its copy of the program.
 pub fn stop(run: &str) -> Result<(), String> {
     fs::remove_file(file(run)?).map_err(|_| unknown(run))?;
-    let _ = fs::remove_dir_all(program_dir(run)?);
-    Ok(())
+    match fs::remove_dir_all(program_dir(run)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove the copy of run `{run}`: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// Every saved run, with the step it waits on and its program. A file that does not open is skipped.
