@@ -157,3 +157,21 @@ fn a_changed_program_digest_is_an_error_on_status_and_answer() {
         assert!(step["message"].as_str().unwrap().contains("program changed"), "{step}");
     }
 }
+
+// Issue #652: a program update keeps the answers the new program still takes, so the agent does not redo them.
+#[test]
+fn a_changed_program_keeps_the_answers_it_still_takes() {
+    let saved = scratch("keep-answers");
+    let run = start_pr(&saved);
+    rein(&saved, &["answer", &run, "main.draft=no"]);
+    let path = saved.join(format!("{run}.json"));
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["digest"] = "0000000000000000".into();
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (code, step) = rein(&saved, &["status", &run]);
+    let restarted = format!("{run}-restart");
+    assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
+    assert!(step["message"].as_str().unwrap().contains(&restarted), "{step}");
+    let (_, status) = rein(&saved, &["status", &restarted]);
+    assert_eq!(status["key"], "main.task", "main.draft was answered before the update: {status}");
+}

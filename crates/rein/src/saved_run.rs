@@ -41,12 +41,12 @@ struct Saved {
 /// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
 // ponytail: an error step saves nothing, so a failed start has no run id to retry with.
 pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>, String, StepResponse) {
-    start_with_id(program, inputs, new_id())
+    start_with_id(program, inputs, Answers::new(), new_id())
 }
 
-/// `start` under a given run id. A run file that already exists under that id is kept, not written again, so
-/// the same id names the same run on every call.
-fn start_with_id(program: &str, inputs: BTreeMap<String, String>, run: String) -> (Option<String>, String, StepResponse) {
+/// `start` under a given run id, with the answers it starts with. A run file that already exists under that id is
+/// kept, not written again, so the same id names the same run on every call.
+fn start_with_id(program: &str, inputs: BTreeMap<String, String>, answers: Answers, run: String) -> (Option<String>, String, StepResponse) {
     let (root, entry) = match scopes::locate(program) {
         Ok(found) => found,
         Err(message) => return (None, String::new(), invalid_request(message)),
@@ -55,7 +55,7 @@ fn start_with_id(program: &str, inputs: BTreeMap<String, String>, run: String) -
         Ok((project, _)) => project,
         Err(message) => return (None, entry, invalid_request(message)),
     };
-    let saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new(), digest: digest(&project) };
+    let saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers, digest: digest(&project) };
     let first = evaluate(&project, &saved);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
@@ -317,19 +317,41 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// An error step when the program source differs from the one the run started with. It starts a new run with the
-/// same inputs, and names it. The old answers belong to the old program, so they are not carried over. The id is
-/// derived from the old one, so every status call names the same restarted run.
+/// same inputs and the answers the new program still takes, and names it. The id is derived from the old one, so
+/// every status call names the same restarted run.
 fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
     (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
-        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), format!("{}-restart", saved.run));
+        let kept = kept_answers(project, saved);
+        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), kept, format!("{}-restart", saved.run));
         invalid_request(match restarted {
             Some(new) => format!(
-                "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs; start from run `{new}`",
+                "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs and the answers it still takes; start from run `{new}`",
                 saved.run
             ),
             None => format!("the program changed since run `{}` started; stop it and start a new run", saved.run),
         })
     })
+}
+
+/// The answers of a run that the new program still takes. The step names each answer it rejects, and that answer
+/// is dropped until the rest hold. An error without a key drops them all.
+fn kept_answers(project: &Project, saved: &Saved) -> Answers {
+    let mut kept = saved.answers.clone();
+    loop {
+        let request = StepRequest {
+            version: PROTOCOL_VERSION,
+            entry: saved.entry.clone(),
+            answers: kept.clone(),
+            flow: None,
+            inputs: saved.inputs.clone(),
+            walk: false,
+        };
+        match step(project, &request) {
+            StepResponse::Error { key: Some(key), .. } if kept.remove(&key).is_some() => {}
+            StepResponse::Error { .. } => return Answers::new(),
+            _ => return kept,
+        }
+    }
 }
 
 /// Opens a file for writing only by the user. The answers may hold private values.
