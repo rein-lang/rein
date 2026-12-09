@@ -17,6 +17,7 @@ mod run_log;
 mod saved_run;
 mod scopes;
 mod stale_binary;
+mod store_swap;
 mod watch;
 mod watch_program;
 
@@ -85,7 +86,7 @@ enum Command {
     Answer {
         /// Run id that `rein start` printed.
         run: String,
-        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer.
+        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer. A JSON value has spaces: quote the whole key=value, such as `'main.pick={"pr":"x","task":"merge"}'`.
         #[arg(required = true, value_name = "KEY=VALUE")]
         answer: Vec<String>,
         /// Print the full step, with the saved `answers` and the `trace`.
@@ -136,7 +137,7 @@ enum Command {
         /// Program to step, by name (see `rein list`). Same as the positional program.
         #[arg(long, conflicts_with = "root", value_name = "NAME")]
         flow: Option<String>,
-        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer.
+        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer. A JSON value has spaces: quote the whole key=value, such as `'main.pick={"pr":"x","task":"merge"}'`. For a long answer, use `--stdin`.
         #[arg(long = "answer", value_name = "KEY=VALUE")]
         answer: Vec<String>,
         /// Value of a `string`, format, schema or string-literal union parameter of the entry, as name=value. Repeat for each input.
@@ -244,7 +245,20 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let code = match Cli::parse().command {
+    let parsed = match Cli::try_parse() {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            // A JSON answer split at its spaces leaves stray words that clap rejects; say how to quote it.
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            if e.use_stderr() && cli::has_split_json(&args) {
+                let _ = e.print();
+                eprintln!("hint: {}", cli::SPLIT_JSON_HINT);
+                return ExitCode::from(2);
+            }
+            e.exit()
+        }
+    };
+    let code = match parsed.command {
         Command::Check { path, deny_deprecated } => cli::check(&path, deny_deprecated),
         Command::Run { flow, root, entry, input, json } => live_run::run(flow, root, entry, input, json),
         Command::Start { program, input, verbose } => saved_run::start_cli(&program, &input, verbose),
