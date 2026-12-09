@@ -169,9 +169,10 @@ fn a_changed_program_keeps_the_answers_it_still_takes() {
     file["digest"] = "0000000000000000".into();
     std::fs::write(&path, file.to_string()).unwrap();
     let (code, step) = rein(&saved, &["status", &run]);
-    let restarted = format!("{run}-restart");
     assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
-    assert!(step["message"].as_str().unwrap().contains(&restarted), "{step}");
+    let message = step["message"].as_str().unwrap();
+    let restarted = message.split("restarted as run `").nth(1).and_then(|rest| rest.split('`').next()).unwrap().to_string();
+    assert!(restarted.starts_with(&format!("{run}-restart-")), "{step}");
     let (_, status) = rein(&saved, &["status", &restarted]);
     assert_eq!(status["key"], "main.task", "main.draft was answered before the update: {status}");
 }

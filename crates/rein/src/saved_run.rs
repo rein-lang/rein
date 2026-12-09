@@ -317,12 +317,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 /// An error step when the program source differs from the one the run started with. It starts a new run with the
-/// same inputs and the answers the new program still takes, and names it. The id is derived from the old one, so
-/// every status call names the same restarted run.
+/// same inputs and the answers the new program still takes, and names it. The id is derived from the old one and the
+/// new digest, so every status call names the same restarted run, and a later change starts a new one.
 fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
     (!saved.digest.is_empty() && saved.digest != digest(project)).then(|| {
         let kept = kept_answers(project, saved);
-        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), kept, format!("{}-restart", saved.run));
+        let id = format!("{}-restart-{}", saved.run, digest(project));
+        let (restarted, _, _) = start_with_id(&saved.program, saved.inputs.clone(), kept, id);
         invalid_request(match restarted {
             Some(new) => format!(
                 "the program changed since run `{}` started; it restarted as run `{new}` with the same inputs and the answers it still takes; start from run `{new}`",
@@ -335,6 +336,8 @@ fn changed(saved: &Saved, project: &Project) -> Option<StepResponse> {
 
 /// The answers of a run that the new program still takes. The step names each answer it rejects, and that answer
 /// is dropped until the rest hold. An error without a key drops them all.
+// shortcut: an error without a key drops every answer, even one the new program accepts, when retrying without the
+// unnamed ones would keep it. Upgrade when such an error shows up in a real update.
 fn kept_answers(project: &Project, saved: &Saved) -> Answers {
     let mut kept = saved.answers.clone();
     loop {
