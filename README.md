@@ -118,7 +118,7 @@ Homebrew asks you to trust third-party taps before it installs from them. The fo
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.35 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.36 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin
