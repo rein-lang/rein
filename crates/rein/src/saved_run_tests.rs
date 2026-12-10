@@ -69,3 +69,71 @@ fn the_folder_and_file_are_private_to_the_user() {
     assert_eq!((mode(&folder), mode(&path)), (0o700, 0o600));
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn a_full_disk_is_retried_once_then_the_save_succeeds() {
+    use std::io::{Error, ErrorKind};
+    let mut calls = 0;
+    let out = super::retry_once_if_full(|| {
+        calls += 1;
+        if calls == 1 { Err(Error::from(ErrorKind::StorageFull)) } else { Ok(()) }
+    });
+    assert!(out.is_ok());
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn a_full_disk_on_the_retry_is_the_error_and_other_errors_are_not_retried() {
+    use std::io::{Error, ErrorKind};
+    let mut calls = 0;
+    let out: std::io::Result<()> = super::retry_once_if_full(|| {
+        calls += 1;
+        Err(Error::from(ErrorKind::StorageFull))
+    });
+    assert_eq!(out.unwrap_err().kind(), ErrorKind::StorageFull);
+    assert_eq!(calls, 2);
+
+    let mut other = 0;
+    let out: std::io::Result<()> = super::retry_once_if_full(|| {
+        other += 1;
+        Err(Error::from(ErrorKind::PermissionDenied))
+    });
+    assert!(out.is_err());
+    assert_eq!(other, 1);
+}
+
+#[test]
+fn a_failed_save_leaves_no_temp_file_behind() {
+    let base = std::env::temp_dir().join(format!("rein-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("saved");
+    super::make_folder(&folder).unwrap();
+    // A non-empty directory where the run file goes makes the rename fail.
+    let target = folder.join("r.json");
+    std::fs::create_dir_all(target.join("blocker")).unwrap();
+    let failed = super::save_once(&folder, "r", "{}", &target).is_err();
+    let leftovers = std::fs::read_dir(&folder).unwrap().count();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(failed);
+    assert_eq!(leftovers, 1, "only the blocking directory should remain");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_last_saved_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("rein-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("saved");
+    super::make_folder(&folder).unwrap();
+    let target = folder.join("r.json");
+    std::fs::write(&target, "last state").unwrap();
+    // A read-only folder makes the temp file fail to open, so the save fails before the rename.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = super::save_once(&folder, "r", "new state", &target).is_err();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let kept = std::fs::read_to_string(&target).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(failed, "a read-only folder must fail the save (not run as root)");
+    assert_eq!(kept, "last state");
+}
