@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rein_core::flows::{MANIFEST, PACKAGE};
+use rein_core::flows::{Flow, Scope, MANIFEST, PACKAGE};
 use rein_core::schema_types::SCHEMA_FILE_EXT;
-use rein_core::project::{skips_folder, Project};
+use rein_core::project::Project;
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +37,16 @@ struct Saved {
     inputs: BTreeMap<String, String>,
     #[serde(default)]
     answers: Answers,
+    /// The linked programs the run takes from its copies, by name. A name missing here loads from the install.
+    #[serde(default)]
+    linked: BTreeMap<String, Pinned>,
+}
+
+/// A linked program's copy in the run's folder, and the entry a hand-off to it starts at.
+#[derive(Clone, Serialize, Deserialize)]
+struct Pinned {
+    root: PathBuf,
+    entry: String,
 }
 
 /// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
@@ -51,18 +61,29 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
         Err(message) => return (None, entry, invalid_request(message)),
     };
     let run = new_id();
-    let mut saved = Saved { run, program: program.to_string(), root, entry: entry.clone(), inputs, answers: Answers::new() };
+    let mut saved = Saved {
+        run,
+        program: program.to_string(),
+        root,
+        entry: entry.clone(),
+        inputs,
+        answers: Answers::new(),
+        linked: BTreeMap::new(),
+    };
     let first = evaluate(&project, &saved);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
     }
-    saved.root = match snapshot(&project, &saved.run) {
-        Ok(root) => root,
+    match snapshot(&project, &saved.run) {
+        Ok((root, linked)) => {
+            saved.root = root;
+            saved.linked = linked;
+        }
         Err(message) => {
             discard(&saved.run);
             return (None, entry, invalid_request(message));
         }
-    };
+    }
     match write(&saved) {
         Ok(()) => (Some(saved.run), entry, first),
         Err(message) => {
@@ -79,29 +100,51 @@ fn discard(run: &str) {
     }
 }
 
-/// Copies the files that load the program into a folder of the run, and returns that folder. The copy holds every
-/// `.rein` and `.schema.json` file the loader walks, plus `rein.json` and `package.json`. Its folder is private.
-// shortcut: a linked `@program` still loads from its install, not from the copy. Upgrade when a linked program reinstalls mid-run.
-fn snapshot(project: &Project, run: &str) -> Result<PathBuf, String> {
+/// Copies the program and each linked program into the run's folder. Returns the copy of the program and the copies of
+/// the linked programs. Each copy holds its `.rein` and `.schema.json` files, plus `rein.json` and `package.json`.
+/// A linked program is copied under `programs/<name>`, so a reinstall of it mid-run does not change the run.
+fn snapshot(project: &Project, run: &str) -> Result<(PathBuf, BTreeMap<String, Pinned>), String> {
     let folder = program_dir(run)?;
+    copy_program(&project.root, &folder)?;
+    let mut linked = BTreeMap::new();
+    for (name, loaded) in &project.programs {
+        let Ok(program) = loaded else { continue };
+        let root = folder.join("programs").join(copy_name(name)?);
+        copy_program(&program.flow.root, &root)?;
+        linked.insert(name.clone(), Pinned { root, entry: program.entry.clone() });
+    }
+    Ok((folder, linked))
+}
+
+/// The folder name of a linked program's copy. A name with a path part is refused, so a copy stays in its folder.
+fn copy_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Err(format!("cannot copy program `{name}`: its name is not a folder name"));
+    }
+    Ok(name)
+}
+
+/// Copies the files of the program at `root` into `folder`. The copy keeps the paths the files have under `root`.
+fn copy_program(root: &Path, folder: &Path) -> Result<(), String> {
     let mut files = Vec::new();
-    loader_files(&project.root, &mut BTreeSet::new(), &mut files);
-    files.extend([MANIFEST, PACKAGE].map(|name| project.root.join(name)).into_iter().filter(|p| p.is_file()));
-    make_folder(&folder)?;
+    program_files(root, &mut BTreeSet::new(), &mut files);
+    files.extend([MANIFEST, PACKAGE].map(|name| root.join(name)).into_iter().filter(|p| p.is_file()));
+    make_folder(folder)?;
     for path in files {
-        let rel = path.strip_prefix(&project.root).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+        let rel = path.strip_prefix(root).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
         let target = folder.join(rel);
         if let Some(parent) = target.parent() {
             make_folder(parent)?;
         }
         fs::copy(&path, &target).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
     }
-    Ok(folder)
+    Ok(())
 }
 
-/// The files under `dir` that the loader reads: `.rein` and `.schema.json`, in the folders it walks. Like the loader,
-/// it follows symlinks, skips the folders it skips, and visits each folder once.
-fn loader_files(dir: &Path, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+/// The files under `dir` that the loader can read: every `.rein` and `.schema.json` file, in any folder. A schema is
+/// read by its import path, so a folder that the loader skips for `.rein` files (a nested flow, `target`,
+/// `node_modules`) still gets its schemas copied. Only `.git` is left out. Follows symlinks, visits each folder once.
+fn program_files(dir: &Path, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
     let Ok(canonical) = fs::canonicalize(dir) else { return };
     if !seen.insert(canonical) {
         return;
@@ -112,8 +155,8 @@ fn loader_files(dir: &Path, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(meta) = fs::metadata(&path) else { continue };
         if meta.is_dir() {
-            if !skips_folder(&path, &name) {
-                loader_files(&path, seen, out);
+            if name != ".git" {
+                program_files(&path, seen, out);
             }
         } else if meta.is_file() && (name.ends_with(".rein") || name.ends_with(SCHEMA_FILE_EXT)) {
             out.push(path);
@@ -289,11 +332,31 @@ fn evaluate(project: &Project, saved: &Saved) -> StepResponse {
     step(project, &request)
 }
 
-/// The saved run and its project, loaded from the root it was started in.
+/// The saved run and its project, loaded from the copies the run made at start.
 fn open(run: &str) -> Result<(Saved, Project), String> {
     let saved = read(run)?;
-    let (project, _) = load_flow(Some(saved.root.clone()), None)?;
+    let project = load_run(&saved)?;
     Ok((saved, project))
+}
+
+/// The project of a run: its copy, with each linked program from its copy. Only the root and entry of a copy are read.
+fn load_run(saved: &Saved) -> Result<Project, String> {
+    let mut project = Project::load(&saved.root).map_err(|e| format!("cannot read {}: {e}", saved.root.display()))?;
+    let linked = saved.linked.clone();
+    project.link_programs(&move |name: &str| match linked.get(name) {
+        Some(pinned) => Ok(Flow {
+            name: name.to_string(),
+            scope: Scope::User,
+            root: pinned.root.clone(),
+            description: String::new(),
+            entry: pinned.entry.clone(),
+            shadowed_by: None,
+            version: None,
+            engines_rein: None,
+        }),
+        None => scopes::find(name),
+    });
+    Ok(project)
 }
 
 fn read(run: &str) -> Result<Saved, String> {
@@ -304,16 +367,37 @@ fn read(run: &str) -> Result<Saved, String> {
 fn write(saved: &Saved) -> Result<(), String> {
     let folder = dir()?;
     make_folder(&folder)?;
-    // A name of its own per write, so concurrent writers never share a temp file.
-    let tmp = folder.join(format!("{}.{}-{}.tmp", saved.run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let text = serde_json::to_string(saved).map_err(|e| e.to_string())?;
+    let target = file(&saved.run)?;
+    retry_once_if_full(|| save_once(&folder, &saved.run, &text, &target)).map_err(|e| {
+        if e.kind() == ErrorKind::StorageFull {
+            format!("cannot save run `{}`: the disk is full. The last saved state is kept; send the answer again.", saved.run)
+        } else {
+            format!("cannot save run `{}`: {e}", saved.run)
+        }
+    })
+}
+
+/// Writes the run to a temp file, then renames it over the run file. A failed write leaves the last saved state.
+fn save_once(folder: &Path, run: &str, text: &str, target: &Path) -> io::Result<()> {
+    // A name of its own per write, so concurrent writers never share a temp file.
+    let tmp = folder.join(format!("{}.{}-{}.tmp", run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    // sync_all makes a late ENOSPC fail here, before the rename can replace the last state.
     let result = open_private(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", tmp.display())))
-        .and_then(|()| fs::rename(&tmp, file(&saved.run)?).map_err(|e| format!("cannot save run `{}`: {e}", saved.run)));
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// A full disk can free up in a moment, so a full-disk failure gets one retry.
+fn retry_once_if_full<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match attempt() {
+        Err(e) if e.kind() == ErrorKind::StorageFull => attempt(),
+        other => other,
+    }
 }
 
 /// An exclusive lock on one run, a file made with `create_new` and removed on drop.
@@ -349,12 +433,12 @@ impl Drop for Lock {
 }
 
 /// Opens a file for writing only by the user. The answers may hold private values.
-fn open_private(path: &Path) -> Result<File, String> {
+fn open_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    options.open(path)
 }
 
 fn make_folder(folder: &Path) -> Result<(), String> {
