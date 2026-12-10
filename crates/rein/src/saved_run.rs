@@ -319,7 +319,10 @@ fn write(saved: &Saved) -> Result<(), String> {
 fn save_once(folder: &Path, run: &str, text: &str, target: &Path) -> io::Result<()> {
     // A name of its own per write, so concurrent writers never share a temp file.
     let tmp = folder.join(format!("{}.{}-{}.tmp", run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
-    let result = open_private(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|()| fs::rename(&tmp, target));
+    // sync_all makes a late ENOSPC fail here, before the rename can replace the last state.
+    let result = open_private(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
