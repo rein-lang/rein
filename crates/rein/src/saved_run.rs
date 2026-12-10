@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -304,16 +304,37 @@ fn read(run: &str) -> Result<Saved, String> {
 fn write(saved: &Saved) -> Result<(), String> {
     let folder = dir()?;
     make_folder(&folder)?;
-    // A name of its own per write, so concurrent writers never share a temp file.
-    let tmp = folder.join(format!("{}.{}-{}.tmp", saved.run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let text = serde_json::to_string(saved).map_err(|e| e.to_string())?;
+    let target = file(&saved.run)?;
+    retry_once_if_full(|| save_once(&folder, &saved.run, &text, &target)).map_err(|e| {
+        if e.kind() == ErrorKind::StorageFull {
+            format!("cannot save run `{}`: the disk is full. The last saved state is kept; send the answer again.", saved.run)
+        } else {
+            format!("cannot save run `{}`: {e}", saved.run)
+        }
+    })
+}
+
+/// Writes the run to a temp file, then renames it over the run file. A failed write leaves the last saved state.
+fn save_once(folder: &Path, run: &str, text: &str, target: &Path) -> io::Result<()> {
+    // A name of its own per write, so concurrent writers never share a temp file.
+    let tmp = folder.join(format!("{}.{}-{}.tmp", run, process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    // sync_all makes a late ENOSPC fail here, before the rename can replace the last state.
     let result = open_private(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", tmp.display())))
-        .and_then(|()| fs::rename(&tmp, file(&saved.run)?).map_err(|e| format!("cannot save run `{}`: {e}", saved.run)));
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// A full disk can free up in a moment, so a full-disk failure gets one retry.
+fn retry_once_if_full<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match attempt() {
+        Err(e) if e.kind() == ErrorKind::StorageFull => attempt(),
+        other => other,
+    }
 }
 
 /// An exclusive lock on one run, a file made with `create_new` and removed on drop.
@@ -349,12 +370,12 @@ impl Drop for Lock {
 }
 
 /// Opens a file for writing only by the user. The answers may hold private values.
-fn open_private(path: &Path) -> Result<File, String> {
+fn open_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    options.open(path)
 }
 
 fn make_folder(folder: &Path) -> Result<(), String> {
