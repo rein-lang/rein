@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{dir_from, file, value};
+use super::{dir_from, file, lock_at, value};
 use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
@@ -136,4 +136,17 @@ fn a_failed_save_keeps_the_last_saved_state() {
     std::fs::remove_dir_all(&base).unwrap();
     assert!(failed, "a read-only folder must fail the save (not run as root)");
     assert_eq!(kept, "last state");
+}
+
+/// A lock file left by a crashed call does not block. A held lock does, and frees when its holder drops.
+#[test]
+fn a_left_lock_file_does_not_block_but_a_held_lock_does() {
+    let path = std::env::temp_dir().join(format!("rein-lock-test-{}.lock", std::process::id()));
+    std::fs::write(&path, "").unwrap();
+    let held = lock_at(&path, "r").expect("a lock file nobody holds is free");
+    let err = lock_at(&path, "r").unwrap_err();
+    assert!(err.contains("locked by another call"), "{err}");
+    drop(held);
+    assert!(lock_at(&path, "r").is_ok());
+    let _ = std::fs::remove_file(&path);
 }

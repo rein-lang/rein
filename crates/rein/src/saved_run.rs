@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -175,7 +175,7 @@ pub fn status(run: &str) -> StepResponse {
 /// Adds answers to a run and steps it. An answer that fails leaves the file as it was, and returns the error.
 pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
     // The lock covers read, add and write, so two answers cannot lose one.
-    let _lock = match Lock::take(run) {
+    let _lock = match lock(run) {
         Ok(lock) => lock,
         Err(message) => return invalid_request(message),
     };
@@ -218,6 +218,7 @@ pub fn answer_asked(run: &str, value: String) -> (String, StepResponse) {
 /// Deletes a run, its file and its copy of the program.
 pub fn stop(run: &str) -> Result<(), String> {
     fs::remove_file(file(run)?).map_err(|_| unknown(run))?;
+    let _ = fs::remove_file(file(run)?.with_extension("lock"));
     match fs::remove_dir_all(program_dir(run)?) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove the copy of run `{run}`: {e}")),
         _ => Ok(()),
@@ -400,36 +401,31 @@ fn retry_once_if_full<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Resu
     }
 }
 
-/// An exclusive lock on one run, a file made with `create_new` and removed on drop.
-struct Lock(PathBuf);
-
-impl Lock {
-    fn take(run: &str) -> Result<Lock, String> {
-        let folder = dir()?;
-        make_folder(&folder)?;
-        let path = file(run)?.with_extension("lock");
-        for _ in 0..500 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(Lock(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // shortcut: a lock older than 30 s is taken as left by a crash; a slow holder could lose it.
-                    let age = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                    if age.is_some_and(|age| age > Duration::from_secs(30)) {
-                        let _ = fs::remove_file(&path);
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(format!("cannot lock run `{run}`: {e}")),
-            }
-        }
-        Err(format!("run `{run}` is locked by another call; try again"))
-    }
+/// Locks one run until the returned file drops. The lock is the OS's own (`File::try_lock`), so the OS frees it
+/// when the holder exits or crashes: no stale-lock guess, and a slow holder keeps its lock. The lock file stays on
+/// disk: removing it while another call waits on it would let two calls lock two different files.
+fn lock(run: &str) -> Result<File, String> {
+    let folder = dir()?;
+    make_folder(&folder)?;
+    lock_at(&file(run)?.with_extension("lock"), run)
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// The lock of [`lock`], on the lock file at `path`.
+fn lock_at(path: &Path, run: &str) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot lock run `{run}`: {e}"))?;
+    for _ in 0..500 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::Error(e)) => return Err(format!("cannot lock run `{run}`: {e}")),
+        }
     }
+    Err(format!("run `{run}` is locked by another call; try again"))
 }
 
 /// Opens a file for writing only by the user. The answers may hold private values.
