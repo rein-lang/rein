@@ -115,7 +115,7 @@ fn a_run_with_no_limit_keeps_waiting() {
     let file = program("nolimit", NO_LIMIT);
     let saved = saved_dir("nolimit");
     let (run, first) = start(&saved, &file);
-    assert!(first.get("clock").is_none(), "{first}");
+    assert_eq!(first["clock"], json!({}), "{first}");
     sleep(Duration::from_millis(1_200));
     let (code, still) = rein(&saved, &["status", &run]);
     assert_eq!(code, 3, "{still}");
@@ -176,7 +176,7 @@ fn the_flag_sets_the_run_budget_and_zero_removes_it() {
     // `--timeout 0` means no limit for that run.
     let (code, none) = rein(&saved, &["start", file.to_str().unwrap(), "--timeout", "0"]);
     assert_eq!(code, 3, "{none}");
-    assert!(none.get("clock").is_none(), "{none}");
+    assert_eq!(none["clock"], json!({}), "{none}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
@@ -190,6 +190,22 @@ fn the_environment_sets_the_budget_and_the_flag_wins_over_it() {
     assert_eq!(from_env["clock"]["limit_s"], 2, "{from_env}");
     let (_, from_flag) = rein_with(&saved, &env, &["start", file.to_str().unwrap(), "--timeout", "7s"], "");
     assert_eq!(from_flag["clock"]["limit_s"], 7, "{from_flag}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_environment_overrides_the_annotation_and_a_zero_flag_overrides_the_environment() {
+    let file = program("precedence", ONE_SECOND);
+    let saved = saved_dir("precedence");
+    let env = [("REIN_TIMEOUT", "2s")];
+    // `REIN_TIMEOUT` beats the 1s annotation of `main`.
+    let (_, from_env) = rein_with(&saved, &env, &["start", file.to_str().unwrap()], "");
+    assert_eq!(from_env["clock"]["limit_s"], 2, "{from_env}");
+    // `--timeout 0` beats `REIN_TIMEOUT`: that run has no limit.
+    let (code, none) = rein_with(&saved, &env, &["start", file.to_str().unwrap(), "--timeout", "0"], "");
+    assert_eq!(code, 3, "{none}");
+    assert_eq!(none["clock"], json!({}), "{none}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
@@ -224,6 +240,18 @@ fn a_stateless_step_sends_its_clock_back_and_times_out() {
     assert_eq!(late["kind"], "timeout", "{late}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_failed_stateless_step_still_returns_the_clock() {
+    let saved = saved_dir("failed");
+    // The flow does not exist, so the step fails. The caller's clock must come back, or the budget is lost.
+    let clock = json!({"started_at": 5, "limit_ms": 1000});
+    let request = json!({"flow": "/no/such/program.rein", "clock": clock}).to_string();
+    let (code, failed) = rein_with(&saved, &[], &["step", "--stdin"], &request);
+    assert_ne!(code, 0, "{failed}");
+    assert_eq!(failed["clock"], clock, "{failed}");
+    let _ = fs::remove_dir_all(saved);
 }
 
 #[test]

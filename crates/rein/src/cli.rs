@@ -183,30 +183,33 @@ pub fn step(args: StepArgs) -> u8 {
     let flow = flow.or_else(|| built.as_ref().ok().and_then(|(r, _)| r.flow.clone()));
     let program = flow.clone().or_else(|| root.as_ref().map(|r| r.display().to_string()));
     let (request, response, clock) = match built {
-        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers)), None),
-        Ok((mut request, given)) => match load_flow(root, flow) {
-            Ok((project, entry)) => {
-                if request.entry == ENTRY {
-                    request.entry = entry;
+        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers)), Clock::default()),
+        Ok((mut request, given)) => {
+            // A step that fails before it runs keeps the caller's clock, so the caller still sends it back.
+            let kept = given.clone().unwrap_or_default();
+            match load_flow(root, flow) {
+                Ok((project, entry)) => {
+                    if request.entry == ENTRY {
+                        request.entry = entry;
+                    }
+                    match timed_step(&project, &request, given, timeout.as_deref()) {
+                        Ok((response, clock)) => (request, response, clock),
+                        Err(message) => (request, invalid_request(message), kept),
+                    }
                 }
-                match timed_step(&project, &request, given, timeout.as_deref()) {
-                    Ok((response, clock)) => (request, response, Some(clock)),
-                    Err(message) => (request, invalid_request(message), None),
-                }
+                Err(message) => (request, invalid_request(split_json_message(message, answers)), kept),
             }
-            Err(message) => (request, invalid_request(split_json_message(message, answers)), None),
-        },
+        }
     };
     run_log::step(&request, program.as_deref(), &response);
     let as_json = json || from_stdin;
-    match (as_json, &clock) {
-        // The clock goes out with the step, so the caller sends it back with its next answers.
-        (true, Some(clock)) if clock.started_at.is_some() => {
-            let mut value = serde_json::to_value(&response).unwrap_or_default();
-            value["clock"] = serde_json::to_value(clock).unwrap_or_default();
-            println!("{value}");
-        }
-        _ => print_step(&response, as_json),
+    if as_json {
+        // Every JSON step carries its clock, so the caller sends it back with its next answers.
+        let mut value = serde_json::to_value(&response).unwrap_or_default();
+        value["clock"] = serde_json::to_value(&clock).unwrap_or_default();
+        println!("{value}");
+    } else {
+        print_step(&response, as_json);
     }
     step_exit_code(&response)
 }

@@ -293,9 +293,7 @@ pub fn list() -> Vec<Value> {
             let next = evaluate(&project, &mut saved, now_ms());
             let mut v = value(Some(run), &next, false);
             v["program"] = saved.program.clone().into();
-            if let Some(deadline) = deadline_json(&saved, now_ms()) {
-                v["clock"] = deadline;
-            }
+            v["clock"] = deadline_json(&saved, now_ms());
             Some(v)
         })
         .collect()
@@ -360,28 +358,26 @@ pub fn stop_cli(run: &str) -> u8 {
     }
 }
 
-/// Prints a step of a run, with the run's clock when the run is saved, and returns its exit code.
+/// Prints a step of a run, with the run's clock, and returns its exit code. A step with no saved run has an empty clock.
 fn print(run: Option<&str>, step: &StepResponse, verbose: bool) -> u8 {
     let mut v = value(run, step, verbose);
-    if let Some(saved) = run.and_then(|r| read(r).ok()) {
-        if let Some(deadline) = deadline_json(&saved, now_ms()) {
-            v["clock"] = deadline;
-        }
-    }
+    v["clock"] = run.and_then(|r| read(r).ok()).map_or_else(|| json!({}), |saved| deadline_json(&saved, now_ms()));
     println!("{v}");
     exit_code(step)
 }
 
-/// The run's deadline as JSON: its limit, the time spent and the time left, in whole seconds. `None` when the run has
-/// no limit, such as a run saved before clocks existed.
-fn deadline_json(saved: &Saved, now: u64) -> Option<Value> {
-    let (started, limit) = (saved.clock.started_at?, saved.clock.limit_ms?);
+/// The run's deadline as JSON: its limit, the time spent and the time left, in whole seconds. `{}` when the run has
+/// no limit or no start, such as a run saved before clocks existed.
+fn deadline_json(saved: &Saved, now: u64) -> Value {
+    let (Some(started), Some(limit)) = (saved.clock.started_at, saved.clock.limit_ms) else {
+        return json!({});
+    };
     let elapsed = now.saturating_sub(started);
-    Some(json!({
+    json!({
         "limit_s": limit / 1000,
         "elapsed_s": elapsed / 1000,
         "remaining_s": limit.saturating_sub(elapsed) / 1000,
-    }))
+    })
 }
 
 /// The wall-clock time in milliseconds since the Unix epoch.

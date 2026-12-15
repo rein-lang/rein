@@ -71,6 +71,19 @@ fn function_budget_starts_at_the_first_step_that_enters_it() {
 }
 
 #[test]
+fn an_earlier_run_deadline_still_fires_inside_a_longer_request_budget() {
+    // The request allows 3s, but the run allows 1s from its start at 0: the run's deadline fires first.
+    let project = waiting("0");
+    let answers = Answers::new();
+    let first = step_of(&project, &answers);
+    let mut clock = Clock::start(0, Some(1_000));
+    assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 500).is_none());
+    let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
+    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
+    assert_eq!(budget, "run");
+}
+
+#[test]
 fn the_earliest_deadline_is_the_one_that_fires() {
     // The function budget is 1s but the run allows 10s: the function fires first, and the run's limit is not named.
     let project = waiting("\"1s\"");
