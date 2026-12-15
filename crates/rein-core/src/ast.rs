@@ -52,6 +52,9 @@ pub struct Function {
     pub header: Span,
     /// The `import` lines, in file order. A use of a local name builds the same node as its `@` reference.
     pub imports: Vec<Import>,
+    /// The `@timeout(...)` above the function: the value as written (`"10m"`, or `0` for no limit), at its span.
+    /// `None` when the function has none. Read with [`crate::duration::parse`].
+    pub timeout: Option<Spanned<String>>,
 }
 
 /// One `import` line. Its local name stands for what the target declares: a function, a struct, or a program's
@@ -235,6 +238,19 @@ impl Function {
             }
         }
         self.input_struct = Some(found);
+    }
+
+    /// The budget of the `await request` that answers `name`, as written. `None` when there is no such request.
+    pub fn request_timeout(&self, name: &str) -> Option<&Spanned<String>> {
+        let mut found = None;
+        walk_stmts(&self.body, &mut |s| {
+            if let Stmt::Request { response, awaited: Awaited::Request { timeout: Some(t), .. }, .. } = s {
+                if found.is_none() && response.name.value == name {
+                    found = Some(t);
+                }
+            }
+        });
+        found
     }
 
     /// The `string` and format parameters, in declaration order. Their values come from the caller.
@@ -447,8 +463,9 @@ impl Stmt {
 /// What an answer awaits.
 #[derive(Debug, Clone)]
 pub enum Awaited {
-    /// `await request(arg)`. `callee` is the `request` name.
-    Request { callee: Spanned<String>, arg: Value },
+    /// `await request(arg)`, or `await request(arg, { timeout: "3m" })`. `callee` is the `request` name. `timeout` is
+    /// the budget of the wait, as written, at its span; `None` when the request has none.
+    Request { callee: Spanned<String>, arg: Value, timeout: Option<Spanned<String>> },
     /// `await @./fn`, `await @program(args)`: a call with return. The callee runs as a hand-off does. Its final
     /// text becomes a request whose answer is this `const`. Only `ReturnValue::Ref` or `ReturnValue::Call`.
     Call(ReturnValue),

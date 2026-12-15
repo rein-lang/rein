@@ -410,7 +410,7 @@ export default async function f() {
 }"#);
     let Stmt::Request {
         response,
-        awaited: Awaited::Request { arg, callee },
+        awaited: Awaited::Request { arg, callee, .. },
         ..
     } = &f.body[0]
     else {
@@ -641,4 +641,43 @@ fn doc_before_boolean_const_is_its_description() {
         panic!("not a const")
     };
     assert_eq!(value.description.value, "Both ready?");
+}
+
+const TIMED_MAIN: &str = "/** Ask. */\n@timeout(\"10m\")\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait for CI`, { timeout: \"3m\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+
+#[test]
+fn timeout_above_the_function_is_read_before_or_after_the_doc() {
+    let f = ok(TIMED_MAIN);
+    assert_eq!(f.timeout.as_ref().map(|t| t.value.as_str()), Some("10m"));
+    let g = ok("@timeout(0)\n/** Ask. */\nexport default function main() {\n  return `x`;\n}\n");
+    assert_eq!(g.timeout.map(|t| t.value), Some("0".to_string()));
+    let h = ok("/** Ask. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n");
+    assert_eq!(h.timeout.map(|t| t.value), Some("0".to_string()));
+}
+
+#[test]
+fn a_function_without_timeout_has_none() {
+    assert!(ok("export default function main() {\n  return `x`;\n}\n").timeout.is_none());
+}
+
+#[test]
+fn timeout_errors_at_parse() {
+    let twice = "@timeout(\"10m\")\n/** Ask. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n";
+    assert!(one_error(twice).contains("one `@timeout`"));
+    let on_interface = "@timeout(\"10m\")\ninterface Input {\n  /** Ok? */\n  ok: boolean;\n}\nexport default function main() {\n  return `x`;\n}\n";
+    assert!(one_error(on_interface).contains("goes right above `export default function`"));
+    let no_value = "@timeout()\nexport default function main() {\n  return `x`;\n}\n";
+    assert!(one_error(no_value).contains("expected a budget"));
+}
+
+#[test]
+fn request_takes_a_timeout_option() {
+    let f = ok(TIMED_MAIN);
+    let Stmt::Request { awaited: crate::ast::Awaited::Request { timeout, .. }, .. } = &f.body[0] else {
+        panic!("not a request")
+    };
+    assert_eq!(timeout.as_ref().map(|t| t.value.as_str()), Some("3m"));
+    assert_eq!(f.request_timeout("ready").map(|t| t.value.as_str()), Some("3m"));
+    let other = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
+    assert!(one_error(other).contains("takes one option, `timeout`"));
 }

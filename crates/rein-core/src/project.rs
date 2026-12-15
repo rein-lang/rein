@@ -557,6 +557,12 @@ impl Project {
                 if !is_struct(name) {
                     diags.extend(check_length(&sf.function, name, &sf.text, self.max_function_lines));
                 }
+                if name == ENTRY && sf.function.timeout.is_none() && sf.function.name.is_some() {
+                    let message = format!(
+                        "`{name}` has no `@timeout`; add `@timeout(\"10m\")` above it, or `@timeout(0)` for no limit"
+                    );
+                    diags.push(Diagnostic::warning(sf.function.header, message));
+                }
                 diags.extend(check_line_length(&sf.text, self.max_line_length));
                 diags.extend(check_if_blank_lines(&sf.function, &sf.text));
                 let bindings = self.bindings(name);
@@ -1109,7 +1115,7 @@ fn keys(f: &Function) -> BTreeSet<String> {
         | Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => {
             out.extend(call.calls().into_iter().map(|c| c.callee.key().to_string()));
         }
-        Stmt::Request { awaited: Awaited::Request { callee, arg }, .. } => {
+        Stmt::Request { awaited: Awaited::Request { callee, arg, .. }, .. } => {
             out.insert(callee.value.clone());
             if let Value::Call(call) = arg {
                 out.extend(call.calls().into_iter().map(|c| c.callee.key().to_string()));

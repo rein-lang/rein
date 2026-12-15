@@ -234,3 +234,8 @@ fn unclosed_template_literal_is_an_error() {
         err.message
     );
 }
+
+#[test]
+fn numbers_with_an_optional_minus() {
+    assert_eq!(kinds("0 -5 30"), vec![Tok::Num("0".into()), Tok::Num("-5".into()), Tok::Num("30".into()), Tok::Eof]);
+}

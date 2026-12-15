@@ -2487,6 +2487,9 @@ fn install_pr_handling(home: &Path) -> PathBuf {
 #[test]
 fn a_project_without_program_refs_checks_and_completes_without_programs() {
     let root = temp_project("norefs");
+    // A `@timeout` keeps the `main` warning away, so only the reference warning is left.
+    let norefs = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./target;\n}\n";
+    fs::write(root.join("main.rein"), norefs).unwrap();
     let home = root.with_extension("home");
     install_pr_handling(&home);
     let mut server = Server::start_with(&[("REIN_HOME", &home), ("REIN_SYSTEM_DIRS", &home.join("none"))]);
@@ -2499,13 +2502,13 @@ fn a_project_without_program_refs_checks_and_completes_without_programs() {
     let diags = server.wait_diagnostics(&main, |d| d.iter().all(|x| x["message"].as_str().is_some_and(|m| m.contains("is deprecated"))));
     assert!(diags.iter().all(|x| x["message"].as_str().is_some_and(|m| m.contains("is deprecated"))), "{diags:?}");
 
-    // After `@./` the local functions only. The installed program is not offered.
-    let items = server.request(2, "textDocument/completion", at(&main, 2, 12));
+    // After `@./` the local functions only. The installed program is not offered. Line 3 is `  return @./target;`.
+    let items = server.request(2, "textDocument/completion", at(&main, 3, 12));
     let names = labels(&items);
     assert_eq!(names, ["@./target"], "{items}");
 
     // After a bare `@` the installed programs are still offered next to the local ones.
-    let items = server.request(3, "textDocument/completion", at(&main, 2, 10));
+    let items = server.request(3, "textDocument/completion", at(&main, 3, 10));
     assert!(labels(&items).contains(&"@pr-handling".to_string()), "{items}");
 
     server.shutdown();

@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue, Spanned, Stmt, Struct,
-    StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
+    walk_stmts, Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue,
+    Spanned, Stmt, Struct, StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
 };
 use crate::diagnostic::{line_col, Diagnostic, Severity, Span};
+use crate::duration;
 use crate::lexer::{KEYWORDS, RESERVED};
 use crate::stdlib;
 
@@ -59,6 +60,7 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
         literals: Vec::new(),
     };
     c.out.extend(crate::naming::camel_case_names(f));
+    c.out.extend(budget_errors(f));
     if let Some(stem) = name.strip_suffix(STRUCT_SUFFIX) {
         c.struct_file(stem);
         return c.out;
@@ -101,6 +103,20 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
     let literals = std::mem::take(&mut c.literals);
     c.out.extend(quoted_text(&f.body).into_iter().filter(|d| !literals.contains(&d.span)));
     c.out
+}
+
+/// The error of each budget that is not one: the `@timeout` of the function, and each `request` timeout.
+fn budget_errors(f: &Function) -> Vec<Diagnostic> {
+    let mut budgets: Vec<&Spanned<String>> = f.timeout.iter().collect();
+    walk_stmts(&f.body, &mut |s| {
+        if let Stmt::Request { awaited: Awaited::Request { timeout: Some(t), .. }, .. } = s {
+            budgets.push(t);
+        }
+    });
+    budgets
+        .into_iter()
+        .filter_map(|t| duration::parse(&t.value).err().map(|message| Diagnostic::error(t.span, message)))
+        .collect()
 }
 
 /// The error on a quoted string where Rein wants text. Text uses backticks, so it can span lines and hold
