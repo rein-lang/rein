@@ -148,8 +148,12 @@ fn trace(root: &Path, inputs: &[&str], preset: &[(&str, &str)]) -> (Vec<String>,
             .output()
             .unwrap();
         let line = text(&out.stdout);
-        lines.push(line.trim_end().to_string());
-        let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("step output is not JSON ({e}): {line}"));
+        let mut v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("step output is not JSON ({e}): {line}"));
+        // The clock holds the start time of this call, so it differs on every run. The steps must not.
+        if let Some(object) = v.as_object_mut() {
+            object.remove("clock");
+        }
+        lines.push(v.to_string());
         let (key, value) = match v["kind"].as_str() {
             Some("question") => (v["key"].as_str().unwrap(), scripted(&v["options"], v["type"].as_str())),
             Some("request") => (

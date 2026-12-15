@@ -2605,3 +2605,29 @@ fn an_unsaved_buffer_the_loader_skips_is_not_a_function_of_the_program() {
     fs::remove_dir_all(&root).unwrap();
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn a_main_without_timeout_gets_a_quick_fix_that_adds_timeout_zero() {
+    let root = temp_project("budget");
+    let home = root.with_extension("home");
+    let main_text = "/** Entry. */\nexport default function main() {\n  return `done`;\n}\n";
+    fs::write(root.join("main.rein"), main_text).unwrap();
+    let mut server = Server::start_with(&[("REIN_HOME", &home), ("REIN_SYSTEM_DIRS", &home.join("none"))]);
+    initialize(&mut server);
+    let main = uri_of(&root, "main.rein");
+    server.open(&main, main_text);
+
+    let part = "`main` has no `@timeout`";
+    let diags = server.wait_diagnostics(&main, |d| has_message(d, part));
+    let diag = diags.iter().find(|d| d["message"].as_str().unwrap().contains(part)).unwrap().clone();
+    let params = json!({"textDocument": {"uri": main}, "range": diag["range"], "context": {"diagnostics": [diag]}});
+    let actions = server.request(2, "textDocument/codeAction", params);
+    let action = &actions["result"][0];
+    assert_eq!(action["title"], "Add `@timeout(0)` above main", "{actions}");
+    let edit = &action["edit"]["changes"][&main][0];
+    assert_eq!(edit["newText"], "@timeout(0)\n", "{actions}");
+    assert_eq!((&edit["range"]["start"]["line"], &edit["range"]["start"]["character"]), (&json!(1), &json!(0)), "{actions}");
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
+}

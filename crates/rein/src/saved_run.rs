@@ -69,7 +69,8 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>, timeout: Option<&s
         Ok(loaded) => loaded,
         Err(message) => return (None, entry, invalid_request(message)),
     };
-    let limit = match clock::run_limit(&project, &entry, timeout, None) {
+    let env = env::var("REIN_TIMEOUT").ok();
+    let limit = match clock::run_limit(&project, &entry, timeout, env.as_deref()) {
         Ok(limit) => limit,
         Err(message) => return (None, entry, invalid_request(message)),
     };
@@ -317,11 +318,11 @@ pub fn value(run: Option<&str>, step: &StepResponse, verbose: bool) -> Value {
 
 /// `rein start PROGRAM --input name=value ...`: prints the run id and the first step as JSON. An input is a string,
 /// format or schema value, or a member of a string-literal union.
-pub fn start_cli(program: &str, inputs: &[String], verbose: bool) -> u8 {
+pub fn start_cli(program: &str, inputs: &[String], timeout: Option<&str>, verbose: bool) -> u8 {
     match pairs(inputs, "--input", "name=value") {
         Err(message) => print(None, &invalid_request(message), verbose),
         Ok(inputs) => {
-            let (run, _, first) = start(program, inputs, None);
+            let (run, _, first) = start(program, inputs, timeout);
             print(run.as_deref(), &first, verbose)
         }
     }

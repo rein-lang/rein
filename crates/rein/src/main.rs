@@ -67,6 +67,9 @@ enum Command {
         /// Value of a `string`, format, schema or string-literal union parameter of the entry, as name=value. Repeat for each input.
         #[arg(long = "input", value_name = "NAME=VALUE")]
         input: Vec<String>,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
         /// Speak JSON Lines: one step object out, one `{"key","value"}` answer in, per line.
         #[arg(long)]
         json: bool,
@@ -78,6 +81,9 @@ enum Command {
         /// Value of a `string`, format or schema input of the entry function, as name=value. Repeat for each input.
         #[arg(long = "input", value_name = "NAME=VALUE")]
         input: Vec<String>,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
         /// Print the full step, with the saved `answers` and the `trace`.
         #[arg(long)]
         verbose: bool,
@@ -146,6 +152,9 @@ enum Command {
         /// Read the whole request as JSON from stdin. Output is always JSON.
         #[arg(long)]
         stdin: bool,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
         /// Print the response as JSON.
         #[arg(long)]
         json: bool,
@@ -260,8 +269,8 @@ fn main() -> ExitCode {
     };
     let code = match parsed.command {
         Command::Check { path, deny_deprecated } => cli::check(&path, deny_deprecated),
-        Command::Run { flow, root, entry, input, json } => live_run::run(flow, root, entry, input, json),
-        Command::Start { program, input, verbose } => saved_run::start_cli(&program, &input, verbose),
+        Command::Run { flow, root, entry, input, timeout, json } => live_run::run(flow, root, entry, input, timeout, json),
+        Command::Start { program, input, timeout, verbose } => saved_run::start_cli(&program, &input, timeout.as_deref(), verbose),
         Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
@@ -270,8 +279,8 @@ fn main() -> ExitCode {
             0
         }
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),
-        Command::Step { program, entry, root, flow, answer, input, stdin, json } => {
-            cli::step(entry, root, flow.or(program), &answer, &input, stdin, json)
+        Command::Step { program, entry, root, flow, answer, input, stdin, timeout, json } => {
+            cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, json })
         }
         Command::Describe { function, root } => cli::describe(&function, root),
         Command::Graph { args } => graph::run(&args),
