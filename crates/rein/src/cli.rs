@@ -217,6 +217,7 @@ pub fn step(args: StepArgs) -> u8 {
 /// One stateless step with its budgets. The clock is the caller's, sent back with its answers. A first call (no clock,
 /// no answers) starts one now, with the run budget of `--timeout`, else `REIN_TIMEOUT`, else `main`'s `@timeout`. A
 /// call with answers and no clock has no limit, as a run from before clocks has none. The budgets bind the step.
+/// Only saved runs (`rein start` and `rein answer`) enforce budgets that the caller cannot drop, so programs should use saved runs.
 fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, flag: Option<&str>) -> Result<(StepResponse, Clock), String> {
     let now = now_ms();
     let env = std::env::var("REIN_TIMEOUT").ok();
@@ -274,8 +275,8 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
         StepResponse::Done { .. } => OK,
         StepResponse::Question { .. } => NEED_INPUT,
         StepResponse::Request { .. } => REQUEST,
+        StepResponse::Error { .. } if response.is_timeout() => TIMEOUT,
         StepResponse::Error { .. } => FAILED,
-        StepResponse::Timeout { .. } => TIMEOUT,
     }
 }
 
@@ -424,9 +425,12 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
             for d in diagnostics {
                 println!("{}:{}:{}: error: {}", d.file, d.line, d.column, d.message);
             }
-            eprintln!("error: {message}");
+            if response.is_timeout() {
+                eprintln!("timeout: {message}");
+            } else {
+                eprintln!("error: {message}");
+            }
         }
-        StepResponse::Timeout { message, .. } => eprintln!("timeout: {message}"),
     }
 }
 
@@ -677,3 +681,7 @@ fn input_json(input: &Input) -> Value {
 fn input_line(input: &Input) -> String {
     format!("{}: {} - {}", input.name.value, input.ty.ts_type(), input.description.value)
 }
+
+#[cfg(test)]
+#[path = "cli/tests.rs"]
+mod tests;
