@@ -21,7 +21,7 @@ pub fn parse(src: &str) -> (Function, Vec<Diagnostic>) {
         Err(d) => return (f, vec![d]),
     };
     let local_types = interface_names(&toks);
-    let mut p = Parser { toks, pos: 0, imports: Vec::new(), items: false, local_types };
+    let mut p = Parser { toks, pos: 0, sugar_answers: Vec::new(), imports: Vec::new(), items: false, local_types };
     let diags = match p.file(&mut f) {
         Ok(()) => vec![],
         Err(d) => vec![d],
@@ -33,6 +33,8 @@ pub fn parse(src: &str) -> (Function, Vec<Diagnostic>) {
 struct Parser {
     toks: Vec<(Tok, Span)>,
     pos: usize,
+    /// Names of the answers that use the `agentSetup` sugar.
+    sugar_answers: Vec<String>,
     /// The `import` lines so far. A use of a local name reads its path, see [`imports::reference`].
     imports: Vec<Import>,
     /// True once the file has a doc block, an interface or an export. An `import` after that is an error.
@@ -56,7 +58,7 @@ const IMPORTS_FIRST: &str = "imports come first; move this `import` above the do
 const DOC_PLACES: &str =
     "the doc comment must go right before `export default function`, an `interface`, a parameter, a field, or a const answer";
 const NO_VARIABLES: &str = "Rein has no variables, except `/** question */ const x: type = await request(...)`";
-const ONLY_AWAIT: &str = "only `request` or an imported program can be awaited";
+const ONLY_AWAIT: &str = "only `request`, `agentSetup` or an imported program can be awaited";
 const AWAIT_NEEDS_CONST: &str =
     "`await` gives an answer; import the program, then write `/** question */ const name: Type = await program(...);`, then read `name`";
 const ONE_TIMEOUT: &str = "a function has one `@timeout`";
@@ -250,7 +252,13 @@ impl Parser {
         }
         for (answer, r) in f.answer_struct_refs() {
             if let StructRef::Local(name) = r {
-                let found = f.structs.iter().find(|s| s.name.value == name.value).cloned().ok_or_else(|| {
+                // The `agentSetup` sugar always binds the std `Setup`. Else a struct of the file wins; else a std struct.
+                let local = if self.sugar_answers.contains(&answer) {
+                    None
+                } else {
+                    f.structs.iter().find(|s| s.name.value == name.value).cloned()
+                };
+                let found = local.or_else(|| crate::stdlib::std_struct(&name.value)).ok_or_else(|| {
                     format!("cannot find struct `{0}`; declare `interface {0} {{ ... }}` in this file", name.value)
                 });
                 f.bind_answer_struct(&answer, found);
@@ -717,7 +725,9 @@ impl Parser {
         };
         let name = self.ident("answer name")?;
         self.expect(Tok::Colon, "`:`")?;
+        let ty_start = self.span();
         let ty = self.answer_type()?;
+        let ty_span = ty_start.to(self.last_span());
         if *self.peek() != Tok::Assign {
             return Err(Diagnostic::error(start, NO_VARIABLES));
         }
@@ -726,7 +736,16 @@ impl Parser {
             return Err(Diagnostic::error(start, NO_VARIABLES));
         }
         self.bump();
-        let (awaited, close) = self.awaited()?;
+        let (awaited, close, sugar) = self.awaited()?;
+        if sugar && !matches!(&ty, InputType::Struct(StructRef::Local(s)) if s.value == "Setup") {
+            return Err(Diagnostic::error(
+                ty_span,
+                format!("`agentSetup` gives a `Setup`; write `const {}: Setup`", name.value),
+            ));
+        }
+        if sugar {
+            self.sugar_answers.push(name.value.clone());
+        }
         if *self.peek() == Tok::Semi {
             self.bump();
         }
@@ -736,31 +755,38 @@ impl Parser {
         Ok(Stmt::Request { response: Box::new(response), awaited, span })
     }
 
-    /// What follows `await`: `request(arg)`, or a reference with optional arguments (a call with return).
-    /// Returns it with the span of its last token.
-    fn awaited(&mut self) -> Result<(Awaited, Span), Diagnostic> {
+    /// What follows `await`: `request(arg)`, `agentSetup(...)`, or a reference with optional arguments (a call with return).
+    /// Returns it with the span of its last token, and whether it is the `agentSetup` sugar.
+    fn awaited(&mut self) -> Result<(Awaited, Span, bool), Diagnostic> {
         if let Tok::Ref(path) = self.peek().clone() {
             if *self.next_tok() == Tok::LParen {
                 let call = self.call()?;
                 let span = call.span;
-                return Ok((Awaited::Call(ReturnValue::Call(call)), span));
+                return Ok((Awaited::Call(ReturnValue::Call(call)), span, false));
             }
             let span = self.bump();
-            return Ok((Awaited::Call(ReturnValue::Ref(Spanned { value: path, span })), span));
+            return Ok((Awaited::Call(ReturnValue::Ref(Spanned { value: path, span })), span, false));
         }
         if let Tok::Ident(name) = self.peek().clone() {
             if imports::is_import(&self.imports, &name) {
                 if *self.next_tok() == Tok::LParen {
                     let call = self.call()?;
                     let span = call.span;
-                    return Ok((Awaited::Call(ReturnValue::Call(call)), span));
+                    return Ok((Awaited::Call(ReturnValue::Call(call)), span, false));
                 }
                 let span = self.bump();
                 let target = imports::reference(&mut self.imports, &name, span)?;
-                return Ok((Awaited::Call(ReturnValue::Ref(target)), span));
+                return Ok((Awaited::Call(ReturnValue::Ref(target)), span, false));
             }
         }
-        let callee = self.ident("`request` or an imported program")?;
+        let callee = self.ident("`request`, `agentSetup` or an imported program")?;
+        if callee.value == crate::stdlib::AGENT_SETUP {
+            // `await agentSetup(...)` is `await request(agentSetup(...))`.
+            let call = self.call_rest(Callee::Std(callee.clone()))?;
+            let close = call.span;
+            let request = Spanned { value: "request".to_string(), span: callee.span };
+            return Ok((Awaited::Request { callee: request, arg: Value::Call(call), timeout: None }, close, true));
+        }
         if callee.value != "request" {
             return Err(Diagnostic::error(callee.span, ONLY_AWAIT));
         }
@@ -771,7 +797,7 @@ impl Parser {
         }
         let timeout = self.request_options()?;
         let close = self.expect(Tok::RParen, "`)`")?;
-        Ok((Awaited::Request { callee, arg, timeout }, close))
+        Ok((Awaited::Request { callee, arg, timeout }, close, false))
     }
 
     /// A string, a template literal, or a template call. A call is only allowed here, as the argument of `request`.
@@ -814,6 +840,11 @@ impl Parser {
             }
             _ => return Err(self.unexpected("an imported function, or a std name")),
         };
+        self.call_rest(callee)
+    }
+
+    /// The `(args)` of a call whose callee is already read.
+    fn call_rest(&mut self, callee: Callee) -> Result<Call, Diagnostic> {
         self.expect(Tok::LParen, "`(`")?;
         let mut args = Vec::new();
         while *self.peek() != Tok::RParen {
