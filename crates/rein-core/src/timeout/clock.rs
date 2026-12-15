@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::duration;
 use crate::project::Project;
-use crate::step::{owners, Answers, StepResponse, CALL, PROTOCOL_VERSION};
+use crate::step::{owners, Answers, StepResponse, CALL, PROTOCOL_VERSION, TIMEOUT_REASON};
 
 /// The clock of one run. The stateless `rein step` sends it back the way it sends `answers`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -79,15 +79,17 @@ pub fn enforce(
         humantime::format_duration(Duration::from_millis(limit)),
         humantime::format_duration(Duration::from_millis(elapsed)),
     );
-    Some(StepResponse::Timeout {
+    Some(StepResponse::Error {
         version: PROTOCOL_VERSION,
         message,
-        budget,
         key: Some(key),
-        limit_s: limit / 1000,
-        elapsed_s: elapsed / 1000,
+        diagnostics: Vec::new(),
         answers: answers.clone(),
         trace: Vec::new(),
+        reason: Some(TIMEOUT_REASON.to_string()),
+        budget: Some(budget),
+        limit_s: Some(limit / 1000),
+        elapsed_s: Some(elapsed / 1000),
     })
 }
 

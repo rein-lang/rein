@@ -67,7 +67,7 @@ fn a_run_past_its_budget_ends_with_exit_124_and_every_later_call_repeats_it() {
     sleep(Duration::from_millis(1_200));
     let (code, timed) = rein(&saved, &["status", &run]);
     assert_eq!(code, 124, "{timed}");
-    assert_eq!(timed["kind"], "timeout", "{timed}");
+    assert_eq!(timed["reason"], "timeout", "{timed}");
     assert_eq!(timed["budget"], "run", "{timed}");
     assert_eq!(timed["key"], "main.ready", "{timed}");
     assert_eq!((timed["limit_s"].as_u64(), timed["elapsed_s"].as_u64()), (Some(1), Some(1)), "{timed}");
@@ -76,10 +76,10 @@ fn a_run_past_its_budget_ends_with_exit_124_and_every_later_call_repeats_it() {
     // The reason is kept: a later status and a later answer give the same timeout, not "the run has ended".
     let (code, again) = rein(&saved, &["status", &run]);
     assert_eq!(code, 124, "{again}");
-    assert_eq!(again["kind"], "timeout", "{again}");
+    assert_eq!(again["reason"], "timeout", "{again}");
     let (code, answered) = rein(&saved, &["answer", &run, "main.ready=true"]);
     assert_eq!(code, 124, "{answered}");
-    assert_eq!(answered["kind"], "timeout", "{answered}");
+    assert_eq!(answered["reason"], "timeout", "{answered}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
@@ -92,7 +92,7 @@ fn an_answer_after_the_budget_is_not_taken() {
     sleep(Duration::from_millis(1_200));
     let (code, late) = rein(&saved, &["answer", &run, "main.ready=true"]);
     assert_eq!(code, 124, "{late}");
-    assert_eq!(late["kind"], "timeout", "{late}");
+    assert_eq!(late["reason"], "timeout", "{late}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
@@ -237,7 +237,7 @@ fn a_stateless_step_sends_its_clock_back_and_times_out() {
     let request = json!({"flow": path, "clock": clock}).to_string();
     let (code, late) = rein_with(&saved, &[], &["step", "--stdin"], &request);
     assert_eq!(code, 124, "{late}");
-    assert_eq!(late["kind"], "timeout", "{late}");
+    assert_eq!(late["reason"], "timeout", "{late}");
     let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

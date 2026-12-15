@@ -54,7 +54,7 @@ impl Run {
         if let Some(timeout) = clock::enforce(&self.project, &self.request.entry, &self.request.answers, &self.last, &mut self.clock, &label, now) {
             self.last = timeout;
         }
-        matches!(self.last, StepResponse::Timeout { .. })
+        self.last.is_timeout()
     }
 
     /// When the first budget of the step the run waits on passes, in milliseconds since the epoch. `None` when none binds.
@@ -76,7 +76,7 @@ impl Run {
     /// after a passed budget is not taken: the run ends with its timeout step.
     pub fn answer(&mut self, key: Option<String>, value: String) -> StepResponse {
         self.check();
-        if matches!(self.last, StepResponse::Timeout { .. }) {
+        if self.last.is_timeout() {
             return self.last.clone();
         }
         let Some(asked) = self.asked() else {
@@ -144,7 +144,7 @@ fn drive(run: &mut Run, log: &mut Log, json: bool) -> u8 {
         }
         // End of input leaves the run waiting. The exit code says for what, as with `rein step`.
         let Some(line) = next_line(run, &lines) else {
-            if matches!(run.last(), StepResponse::Timeout { .. }) {
+            if run.last().is_timeout() {
                 log.timeout(RUN_ID, run.last());
                 show(run.last(), json);
             }
@@ -160,11 +160,11 @@ fn drive(run: &mut Run, log: &mut Log, json: bool) -> u8 {
             }
         };
         log.answer(RUN_ID, &key, &value, &next);
-        if matches!(next, StepResponse::Timeout { .. }) {
+        if next.is_timeout() {
             log.timeout(RUN_ID, &next);
         }
         // A bad answer does not end the run: show the error, then ask the same step again.
-        if matches!(next, StepResponse::Error { .. }) {
+        if matches!(next, StepResponse::Error { .. }) && !next.is_timeout() {
             show(&next, json);
         }
     }
@@ -259,7 +259,7 @@ fn prompt_lines(response: &StepResponse) -> Option<Vec<String>> {
             lines
         }
         StepResponse::Done { instruction, trace, .. } => vec![instruction.clone(), format!("trace: {}", trace.join(" -> "))],
-        StepResponse::Error { .. } | StepResponse::Timeout { .. } => return None,
+        StepResponse::Error { .. } => return None,
     })
 }
 

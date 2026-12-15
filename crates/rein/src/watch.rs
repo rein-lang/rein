@@ -206,7 +206,7 @@ impl Run {
         if !step.is_object() {
             return;
         }
-        if step["kind"] == "error" {
+        if step["kind"] == "error" && step["reason"] != "timeout" {
             self.error = step["message"].as_str().map(str::to_string);
         } else {
             self.step = step.clone();
@@ -331,7 +331,7 @@ fn event_runs(lines: &[Value]) -> Vec<Run> {
             }
             "answer" => {
                 // A value the flow rejected (an error step about the same key) is not an answer.
-                let rejected = v["step"]["kind"] == "error" && v["step"]["key"] == v["key"];
+                let rejected = v["step"]["kind"] == "error" && v["step"]["reason"] != "timeout" && v["step"]["key"] == v["key"];
                 if let (Some(key), false) = (v["key"].as_str(), rejected) {
                     run.answers.insert(key.to_string(), v["value"].clone());
                 }

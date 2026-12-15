@@ -325,7 +325,7 @@ impl Session {
             return;
         };
         let arrival = match step(&project, &self.request()) {
-            StepResponse::Error { message, .. } | StepResponse::Timeout { message, .. } => {
+            StepResponse::Error { message, .. } => {
                 let output = self.sender.event(
                     "output",
                     json!({"category": "stderr", "output": format!("{message}\n")}),

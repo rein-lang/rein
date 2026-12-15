@@ -19,6 +19,9 @@ use crate::project::{Project, ENTRY};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The `reason` of an error step that a budget ended.
+pub const TIMEOUT_REASON: &str = "timeout";
+
 /// Most functions one call may visit. A flow that goes past it is treated as a reference cycle.
 const HOP_LIMIT: usize = 64;
 
@@ -121,6 +124,8 @@ pub enum StepResponse {
         answers: Answers,
         trace: Vec<String>,
     },
+    /// The run failed. With `reason` `timeout`, a budget passed while the run waited on `key`; the run has ended, and
+    /// every later call gives this again. A caller tells a budget from a failure by `reason`.
     Error {
         version: u32,
         message: String,
@@ -130,22 +135,17 @@ pub enum StepResponse {
         #[serde(with = "answers_json")]
         answers: Answers,
         trace: Vec<String>,
-    },
-    /// A budget passed while the run waited on `key`. The run has ended, and every later call gives this again.
-    /// `kind` is `timeout`, not `error`: a caller tells a budget from a failure by it.
-    Timeout {
-        version: u32,
-        message: String,
-        /// The budget that passed: `run`, `function <name>`, or `request <key>`.
-        budget: String,
-        /// The answer key the run waited on.
-        key: Option<String>,
-        /// The limit and the time that passed, in whole seconds.
-        limit_s: u64,
-        elapsed_s: u64,
-        #[serde(with = "answers_json")]
-        answers: Answers,
-        trace: Vec<String>,
+        /// `timeout` when a budget passed; absent for any other failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The budget that passed: `run`, `function <name>`, or `request <key>`. Set with `reason` `timeout`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<String>,
+        /// The limit and the time that passed, in whole seconds. Set with `reason` `timeout`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_s: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_s: Option<u64>,
     },
 }
 
@@ -451,6 +451,10 @@ fn failure(
         diagnostics,
         answers,
         trace,
+        reason: None,
+        budget: None,
+        limit_s: None,
+        elapsed_s: None,
     }
 }
 
@@ -784,6 +788,11 @@ impl StepResponse {
             _ => None,
         }
     }
+
+    /// True for an error whose `reason` is `timeout`: a budget passed, not a failure of the program.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, StepResponse::Error { reason: Some(r), .. } if r == TIMEOUT_REASON)
+    }
 }
 
 /// A response for a request that cannot be stepped, such as bad JSON. It carries no answers.
@@ -795,6 +804,10 @@ pub fn invalid_request(message: impl Into<String>) -> StepResponse {
         diagnostics: Vec::new(),
         answers: Answers::new(),
         trace: Vec::new(),
+        reason: None,
+        budget: None,
+        limit_s: None,
+        elapsed_s: None,
     }
 }
 

@@ -32,12 +32,13 @@ fn run_budget_passes_at_its_deadline() {
     // The run deadline is 2000, and the function deadline is the same. Before it, the wait is fine.
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r1", 1_999).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r1", 2_000).expect("timed out");
-    let StepResponse::Timeout { message, budget, key, limit_s, elapsed_s, .. } = timeout else {
-        panic!("not a timeout")
+    let StepResponse::Error { message, reason, budget, key, limit_s, elapsed_s, .. } = timeout else {
+        panic!("not an error")
     };
-    assert_eq!(budget, "run");
+    assert_eq!(reason.as_deref(), Some("timeout"));
+    assert_eq!(budget.as_deref(), Some("run"));
     assert_eq!(key.as_deref(), Some("main.ready"));
-    assert_eq!((limit_s, elapsed_s), (1, 1));
+    assert_eq!((limit_s, elapsed_s), (Some(1), Some(1)));
     assert!(message.starts_with("run r1 passed its 1s limit"), "{message}");
 }
 
@@ -52,8 +53,8 @@ fn request_budget_starts_when_the_request_is_first_returned() {
     assert_eq!(clock.starts.get("req:main.ready"), Some(&5_000));
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 7_999).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 8_000).expect("timed out");
-    let StepResponse::Timeout { budget, limit_s, .. } = timeout else { panic!("not a timeout") };
-    assert_eq!((budget.as_str(), limit_s), ("request main.ready", 3));
+    let StepResponse::Error { budget, limit_s, .. } = timeout else { panic!("not an error") };
+    assert_eq!((budget.as_deref(), limit_s), (Some("request main.ready"), Some(3)));
 }
 
 #[test]
@@ -66,8 +67,8 @@ fn function_budget_starts_at_the_first_step_that_enters_it() {
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 10_000).is_none());
     assert_eq!(clock.starts.get("fn:main"), Some(&10_000));
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 12_000).expect("timed out");
-    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
-    assert_eq!(budget, "function main");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("function main"));
 }
 
 #[test]
@@ -79,8 +80,8 @@ fn an_earlier_run_deadline_still_fires_inside_a_longer_request_budget() {
     let mut clock = Clock::start(0, Some(1_000));
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 500).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
-    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
-    assert_eq!(budget, "run");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("run"));
 }
 
 #[test]
@@ -93,8 +94,8 @@ fn the_earliest_deadline_is_the_one_that_fires() {
     // The function starts at 0 (its first step), so its deadline is 1000. The run's is 10000.
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 0).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
-    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
-    assert_eq!(budget, "function main");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("function main"));
 }
 
 #[test]
@@ -146,6 +147,6 @@ fn a_hand_off_to_a_shorter_budget_binds_the_whole_run() {
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 0).is_none());
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 999).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
-    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
-    assert_eq!(budget, "function child");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("function child"));
 }

@@ -216,7 +216,7 @@ pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
     // A budget that passed before this answer ends the run: the answer is not taken.
     let newly = saved.timed_out.is_none();
     let current = evaluate(&project, &mut saved, now);
-    if matches!(current, StepResponse::Timeout { .. }) {
+    if current.is_timeout() {
         return settle(&before, &saved, current, newly);
     }
     if current.asked().is_none() {
@@ -227,7 +227,7 @@ pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
     }
     saved.answers.extend(given);
     let next = evaluate(&project, &mut saved, now);
-    if matches!(next, StepResponse::Error { .. }) {
+    if matches!(next, StepResponse::Error { .. }) && !next.is_timeout() {
         return next;
     }
     settle(&before, &saved, next, newly)
@@ -241,7 +241,7 @@ fn saved_text(saved: &Saved) -> String {
 /// Ends a call on a run: saves the run when the call changed it, and logs a timeout that this call found first.
 /// Returns `step`, or the error of the save.
 fn settle(before: &str, saved: &Saved, step: StepResponse, newly: bool) -> StepResponse {
-    if newly && matches!(step, StepResponse::Timeout { .. }) {
+    if newly && step.is_timeout() {
         Log::process("run").timeout(&saved.run, &step);
     }
     if saved_text(saved) == before {
@@ -263,7 +263,7 @@ pub fn answer_asked(run: &str, value: String) -> (String, StepResponse) {
             let next = answer(run, BTreeMap::from([(key.clone(), value)]));
             (key, next)
         }
-        None if matches!(current, StepResponse::Error { .. } | StepResponse::Timeout { .. }) => (String::new(), current),
+        None if matches!(current, StepResponse::Error { .. }) => (String::new(), current),
         None => (String::new(), invalid_request(ENDED)),
     }
 }
