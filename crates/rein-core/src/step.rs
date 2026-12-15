@@ -131,6 +131,22 @@ pub enum StepResponse {
         answers: Answers,
         trace: Vec<String>,
     },
+    /// A budget passed while the run waited on `key`. The run has ended, and every later call gives this again.
+    /// `kind` is `timeout`, not `error`: a caller tells a budget from a failure by it.
+    Timeout {
+        version: u32,
+        message: String,
+        /// The budget that passed: `run`, `function <name>`, or `request <key>`.
+        budget: String,
+        /// The answer key the run waited on.
+        key: Option<String>,
+        /// The limit and the time that passed, in whole seconds.
+        limit_s: u64,
+        elapsed_s: u64,
+        #[serde(with = "answers_json")]
+        answers: Answers,
+        trace: Vec<String>,
+    },
 }
 
 /// The answer a request asks for.

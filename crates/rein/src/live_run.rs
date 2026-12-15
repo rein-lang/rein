@@ -5,7 +5,11 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rein_core::clock::{self, Clock};
 use rein_core::project::Project;
 use rein_core::step::{invalid_request, step, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::Value;
@@ -18,6 +22,8 @@ pub struct Run {
     project: Project,
     request: StepRequest,
     last: StepResponse,
+    /// The run's clock. A budget that passes ends the run with a timeout step.
+    clock: Clock,
 }
 
 impl Run {
@@ -27,9 +33,29 @@ impl Run {
 
     /// Starts a run with the `--input` values of the entry function.
     pub fn start_with(project: Project, entry: String, inputs: BTreeMap<String, String>) -> Run {
+        // The `@timeout` of the entry is the run's budget. A broken annotation is an error step, which no budget binds.
+        let limit = clock::run_limit(&project, &entry, None, None).unwrap_or(None);
         let request = StepRequest { version: PROTOCOL_VERSION, entry, answers: Answers::new(), flow: None, inputs, walk: false };
         let last = step(&project, &request);
-        Run { project, request, last }
+        let mut run = Run { project, request, last, clock: Clock::start(now_ms(), limit) };
+        run.check();
+        run
+    }
+
+    /// Checks the budgets of the step the run waits on. A budget that passed ends the run with its timeout step.
+    /// Returns true when the run ended by a timeout.
+    fn check(&mut self) -> bool {
+        let label = format!("run {RUN_ID}");
+        let now = now_ms();
+        if let Some(timeout) = clock::enforce(&self.project, &self.request.entry, &self.request.answers, &self.last, &mut self.clock, &label, now) {
+            self.last = timeout;
+        }
+        matches!(self.last, StepResponse::Timeout { .. })
+    }
+
+    /// When the first budget of the step the run waits on passes, in milliseconds since the epoch. `None` when none binds.
+    fn next_deadline(&mut self) -> Option<u64> {
+        clock::next_deadline(&self.project, &self.request.entry, &self.request.answers, &self.last, &mut self.clock, now_ms())
     }
 
     /// The step the run waits on, or the step it ended with.
@@ -42,8 +68,13 @@ impl Run {
         self.last.asked()
     }
 
-    /// Answers `key` (default: the asked key) and steps. An error step leaves the run as it was.
+    /// Answers `key` (default: the asked key) and steps. An error step leaves the run as it was. An answer that comes
+    /// after a passed budget is not taken: the run ends with its timeout step.
     pub fn answer(&mut self, key: Option<String>, value: String) -> StepResponse {
+        self.check();
+        if matches!(self.last, StepResponse::Timeout { .. }) {
+            return self.last.clone();
+        }
         let Some(asked) = self.asked() else {
             return invalid_request("the run has ended; start a new one");
         };
@@ -54,12 +85,18 @@ impl Run {
         let mut tried = self.request.clone();
         tried.answers.insert(key, value);
         let next = step(&self.project, &tried);
-        if !matches!(next, StepResponse::Error { .. }) {
-            self.request = tried;
-            self.last = next.clone();
+        if matches!(next, StepResponse::Error { .. }) {
+            return next;
         }
-        next
+        self.request = tried;
+        self.last = next;
+        self.check();
+        self.last.clone()
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The run id that `rein run` writes to its log. One process runs one run.
@@ -95,14 +132,18 @@ pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, i
 
 /// Shows steps and reads answers until the run ends or stdin closes.
 fn drive(run: &mut Run, log: &mut Log, json: bool) -> u8 {
-    let mut lines = io::stdin().lock().lines();
+    let lines = stdin_lines();
     loop {
         show(run.last(), json);
         if run.asked().is_none() {
             return exit_code(run.last());
         }
         // End of input leaves the run waiting. The exit code says for what, as with `rein step`.
-        let Some(Ok(line)) = lines.next() else {
+        let Some(line) = next_line(run, &lines) else {
+            if matches!(run.last(), StepResponse::Timeout { .. }) {
+                log.timeout(RUN_ID, run.last());
+                show(run.last(), json);
+            }
             return exit_code(run.last());
         };
         let asked = run.asked().unwrap_or_default().to_string();
@@ -115,9 +156,44 @@ fn drive(run: &mut Run, log: &mut Log, json: bool) -> u8 {
             }
         };
         log.answer(RUN_ID, &key, &value, &next);
+        if matches!(next, StepResponse::Timeout { .. }) {
+            log.timeout(RUN_ID, &next);
+        }
         // A bad answer does not end the run: show the error, then ask the same step again.
         if matches!(next, StepResponse::Error { .. }) {
             show(&next, json);
+        }
+    }
+}
+
+/// The lines of stdin, read on a thread, so the run can wait for one with a deadline. The thread ends with the process.
+fn stdin_lines() -> Receiver<io::Result<String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// The next line of input, or `None` at the end of input. While the run waits, its budgets run: when the first one
+/// passes, the run ends with its timeout step and `None` is returned.
+fn next_line(run: &mut Run, lines: &Receiver<io::Result<String>>) -> Option<String> {
+    loop {
+        let Some(deadline) = run.next_deadline() else {
+            return lines.recv().ok()?.ok();
+        };
+        match lines.recv_timeout(Duration::from_millis(deadline.saturating_sub(now_ms()))) {
+            Ok(line) => return line.ok(),
+            Err(RecvTimeoutError::Timeout) => {
+                if run.check() {
+                    return None;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
 }
@@ -179,7 +255,7 @@ fn prompt_lines(response: &StepResponse) -> Option<Vec<String>> {
             lines
         }
         StepResponse::Done { instruction, trace, .. } => vec![instruction.clone(), format!("trace: {}", trace.join(" -> "))],
-        StepResponse::Error { .. } => return None,
+        StepResponse::Error { .. } | StepResponse::Timeout { .. } => return None,
     })
 }
 

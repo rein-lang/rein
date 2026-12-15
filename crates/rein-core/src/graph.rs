@@ -133,7 +133,7 @@ pub fn walk<'a>(project: &'a Project, entry: &str, response: &'a StepResponse) -
             (answers, trace, "request", Some(key.clone()), Some(function))
         }
         StepResponse::Done { answers, trace, .. } => (answers, trace, "done", None, None),
-        StepResponse::Error { .. } => return flow(project, entry),
+        StepResponse::Error { .. } | StepResponse::Timeout { .. } => return flow(project, entry),
     };
     let mut b = Builder::new(project, entry, "flow");
     // The graph draws functions, not calls. A function that the walk visits in several calls is drawn with the

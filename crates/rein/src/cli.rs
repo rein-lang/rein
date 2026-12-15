@@ -20,6 +20,8 @@ const OK: u8 = 0;
 const FAILED: u8 = 1;
 const NEED_INPUT: u8 = 2;
 const REQUEST: u8 = 3;
+/// A run budget passed. 124 is the exit code of GNU `timeout(1)`, which shells and CI read as a timeout.
+pub(crate) const TIMEOUT: u8 = 124;
 
 /// One printed diagnostic line, kept with its sort keys.
 struct Row {
@@ -223,6 +225,7 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
         StepResponse::Question { .. } => NEED_INPUT,
         StepResponse::Request { .. } => REQUEST,
         StepResponse::Error { .. } => FAILED,
+        StepResponse::Timeout { .. } => TIMEOUT,
     }
 }
 
@@ -356,6 +359,7 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
             }
             eprintln!("error: {message}");
         }
+        StepResponse::Timeout { message, .. } => eprintln!("timeout: {message}"),
     }
 }
 

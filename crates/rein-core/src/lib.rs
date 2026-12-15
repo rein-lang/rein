@@ -23,4 +23,4 @@ pub mod schema_types;
 pub mod stdlib;
 pub mod step;
 pub mod timeout;
-pub use timeout::{duration, migrate as migrate_timeout};
+pub use timeout::{clock, duration, migrate as migrate_timeout};
