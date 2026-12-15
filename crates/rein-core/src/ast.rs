@@ -257,6 +257,11 @@ impl Function {
     pub fn text_inputs(&self) -> impl Iterator<Item = &Input> {
         self.inputs.iter().filter(|i| i.ty.is_text())
     }
+
+    /// The `string`, format and callback (`@`) parameters, in declaration order. Their values come from the caller.
+    pub fn passed_inputs(&self) -> impl Iterator<Item = &Input> {
+        self.inputs.iter().filter(|i| i.ty.is_passed())
+    }
 }
 
 /// What a call or a return names: a std name, or a reference such as `@./ci/fix`.
@@ -382,12 +387,16 @@ pub enum InputType {
     Format(crate::schema_types::FormatType),
     /// A struct answer: an inline `interface` or a shared `@./name`. Only a `request` answer has it.
     Struct(StructRef),
+    /// `@`: a callback, a function the caller passes, such as `then=@./after`. The function returns it
+    /// (`return then;`) or passes it on. Its value is the qualified path of the function, such as `after` or
+    /// `@pr-handling/main`.
+    Callback,
 }
 
 impl InputType {
     pub fn options(&self) -> Option<Vec<&str>> {
         match self {
-            InputType::Bool | InputType::Text | InputType::Format(_) | InputType::Struct(_) => None,
+            InputType::Bool | InputType::Text | InputType::Format(_) | InputType::Struct(_) | InputType::Callback => None,
             InputType::Choice(o) => Some(o.iter().map(|s| s.value.as_str()).collect()),
         }
     }
@@ -395,6 +404,11 @@ impl InputType {
     /// `string` or a format type: a value the caller passes as text.
     pub fn is_text(&self) -> bool {
         matches!(self, InputType::Text | InputType::Format(_))
+    }
+
+    /// A value the caller passes, never asked: `string`, a format type, or a callback.
+    pub fn is_passed(&self) -> bool {
+        self.is_text() || *self == InputType::Callback
     }
 
     /// The JSON Schema of a format type. `None` for every other type, and for a schema type not loaded.
@@ -411,6 +425,7 @@ impl InputType {
             InputType::Bool => "boolean".to_string(),
             InputType::Text => "string".to_string(),
             InputType::Format(f) => f.name(),
+            InputType::Callback => "@".to_string(),
             InputType::Struct(r) => r.name().value.clone(),
             InputType::Choice(o) => o.iter().map(|s| format!("\"{}\"", s.value)).collect::<Vec<_>>().join(" | "),
         }
@@ -489,6 +504,8 @@ pub enum ReturnValue {
     Template(TemplateLit),
     /// A call of a template, such as `return delegate(model="a", task="b");` or `return @./tpl(a="a", b="b");`.
     Call(Call),
+    /// A callback parameter, such as `return then;`. It hands the agent to the function the caller passed.
+    Callback(Spanned<String>),
 }
 
 /// One part of a template literal.
@@ -511,15 +528,18 @@ pub struct TemplateLit {
 pub enum Value {
     Str(Spanned<String>),
     Template(TemplateLit),
-    /// A bare name of a parameter or an answer of the caller, or `true`/`false`. Only a call argument can be one.
+    /// A bare name of a parameter (a callback one too) or an answer of the caller, or `true`/`false`. Only a call
+    /// argument can be one.
     Name(Spanned<String>),
     Call(Call),
+    /// A reference such as `@./after` or `@program`, passed to a callback parameter. Only a hand-off argument can be one.
+    Ref(Spanned<String>),
 }
 
 impl Value {
     pub fn span(&self) -> Span {
         match self {
-            Value::Str(s) | Value::Name(s) => s.span,
+            Value::Str(s) | Value::Name(s) | Value::Ref(s) => s.span,
             Value::Template(lit) => lit.span,
             Value::Call(call) => call.span,
         }

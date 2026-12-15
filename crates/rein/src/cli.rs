@@ -188,7 +188,11 @@ pub fn step(args: StepArgs) -> u8 {
             // A step that fails before it runs keeps the caller's clock, so the caller still sends it back.
             let kept = given.clone().unwrap_or_default();
             match load_flow(root, flow) {
-                Ok((project, entry)) => {
+                Ok((mut project, entry)) => {
+                    // A callback input such as `then=@program` may name a program the source does not name.
+                    let named = request.inputs.values().filter_map(|v| v.strip_prefix('@')).filter(|v| !v.starts_with('.'));
+                    let names = named.map(|v| v.split('/').next().unwrap_or_default().to_string()).collect();
+                    project.link_program_names(names, &scopes::find, &[]);
                     if request.entry == ENTRY {
                         request.entry = entry;
                     }
@@ -659,6 +663,7 @@ fn input_json(input: &Input) -> Value {
         InputType::Text => "string",
         InputType::Format(f) => f.json_name(),
         InputType::Struct(_) => "struct",
+        InputType::Callback => "callback",
     };
     let mut v = json!({
         "name": input.name.value,
