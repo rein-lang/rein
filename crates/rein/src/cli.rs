@@ -6,19 +6,23 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use rein_core::ast::{Function, Input, InputType};
-use rein_core::diagnostic::{line_col, Severity};
+use rein_core::clock::{self, Clock};
+use rein_core::deprecation::IMPORT_REMOVAL_DATE;
+use rein_core::diagnostic::{line_col, Diagnostic, Severity};
 use rein_core::eval::{self, Outcome};
 use rein_core::project::{Project, ENTRY};
 
 use crate::run_log;
 use crate::scopes;
-use rein_core::step::{invalid_request, step as step_flow, StepRequest, StepResponse, PROTOCOL_VERSION};
+use rein_core::step::{check_formats, invalid_request, response_spec, step as step_flow, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
 const OK: u8 = 0;
 const FAILED: u8 = 1;
 const NEED_INPUT: u8 = 2;
 const REQUEST: u8 = 3;
+/// A run budget passed. 124 is the exit code of GNU `timeout(1)`, which shells and CI read as a timeout.
+pub(crate) const TIMEOUT: u8 = 124;
 
 /// One printed diagnostic line, kept with its sort keys.
 struct Row {
@@ -26,28 +30,76 @@ struct Row {
     start: usize,
     severity: Severity,
     line: String,
+    /// A deprecation warning, see `Diagnostic::is_deprecated`.
+    deprecated: bool,
 }
 
-pub fn check(given: &Path) -> u8 {
+pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if !given.exists() {
         return fail(false, &format!("no such file or directory: {}", given.display()));
     }
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
+    let programs = installed_programs(given);
+    if programs.is_empty() {
+        return check_one(given, deny_deprecated);
+    }
+    // A folder of installed programs: check each one, so a caller is checked against its installed callees.
+    let mut code = OK;
+    for dir in &programs {
+        println!("== {}", dir.display());
+        if check_one(dir, deny_deprecated) != OK {
+            code = FAILED;
+        }
+    }
+    code
+}
+
+/// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
+/// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
+fn installed_programs(dir: &Path) -> Vec<PathBuf> {
+    let has_main = |d: &Path| d.join("main.rein").is_file();
+    if !dir.is_dir() || has_main(dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
+        if !scoped {
+            if has_main(&path) {
+                out.push(path);
+            }
+            continue;
+        }
+        if let Ok(inner) = fs::read_dir(&path) {
+            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Checks the project that holds `given`: its rows, then the counts.
+fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     let scope = absolute(given);
     let root = Project::find_root(&scope);
     let project = match scopes::load_linked(&root) {
         Ok(p) => p,
         Err(e) => return fail(false, &format!("cannot read {}: {e}", root.display())),
     };
-    let rows = rows(&project, &scope);
+    let rows = rows(&project, &scope, deny_deprecated);
     let errors = rows.iter().filter(|r| r.severity == Severity::Error).count();
     let warnings = rows.len() - errors;
+    let deprecated = rows.iter().filter(|r| r.deprecated).count();
     for r in &rows {
         println!("{}", r.line);
     }
     eprintln!("{errors} errors, {warnings} warnings");
+    if deprecated > 0 {
+        eprintln!("{deprecated} deprecated imports and references; they become errors on {IMPORT_REMOVAL_DATE}");
+    }
     if errors > 0 {
         FAILED
     } else {
@@ -63,7 +115,7 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
     let Some(sf) = project.get(function) else {
         return fail(json, &unknown_function(&project, function));
     };
-    let errors: Vec<Row> = rows(&project, &sf.path)
+    let errors: Vec<Row> = rows(&project, &sf.path, false)
         .into_iter()
         .filter(|r| r.severity == Severity::Error)
         .collect();
@@ -84,10 +136,13 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
         Ok(i) => i,
         Err(msg) => return fail(json, &msg),
     };
+    if let Err(msg) = check_formats(&sf.function, |name| inputs.get(name).map(String::as_str)) {
+        return fail(json, &msg);
+    }
     let bindings = project.bindings(function);
-    match eval::run(&sf.function, &inputs, &bindings) {
+    match eval::run(&sf.function, &inputs, &bindings, false) {
         Err(msg) => fail(json, &msg),
-        Ok(Outcome::Request { instruction, response }) => request(&sf.function, &instruction, &response, json),
+        Ok(Outcome::Request { instruction, response }) => request(function, &sf.function, &instruction, &response, json),
         Ok(Outcome::Text(value)) => {
             if json {
                 print_json(json!({"kind": "text", "value": value}));
@@ -100,7 +155,7 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
         Ok(Outcome::NeedInput(name)) => need_input(&sf.function, &name, json),
         Ok(Outcome::Call { target, response, .. }) => {
             let instruction = format!("Run `{target}` to its end. Its final instruction is the result.");
-            request(&sf.function, &instruction, &response, json)
+            request(function, &sf.function, &instruction, &response, json)
         }
     }
 }
@@ -108,14 +163,31 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
 /// Steps the whole flow once. The request comes from flags, or from stdin as JSON. This is only an adapter:
 /// `rein_core::step::step` decides everything. A flow name, from `--flow` or the stdin `flow` field, is
 /// resolved through the scoped `rein/` folders.
-pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool, json: bool) -> u8 {
-    let built = build_request(entry, answers, inputs, from_stdin);
-    let flow = flow.or_else(|| built.as_ref().ok().and_then(|r| r.flow.clone()));
+/// The arguments of `rein step`, as the command line gives them.
+pub struct StepArgs {
+    pub entry: Option<String>,
+    pub root: Option<PathBuf>,
+    pub flow: Option<String>,
+    pub answers: Vec<String>,
+    pub inputs: Vec<String>,
+    pub from_stdin: bool,
+    /// The run budget of `--timeout`. It starts the clock of a first call only.
+    pub timeout: Option<String>,
+    pub json: bool,
+}
+
+pub fn step(args: StepArgs) -> u8 {
+    let StepArgs { entry, root, flow, answers, inputs, from_stdin, timeout, json } = args;
+    let (answers, inputs) = (answers.as_slice(), inputs.as_slice());
+    let built = build_timed_request(entry, answers, inputs, from_stdin);
+    let flow = flow.or_else(|| built.as_ref().ok().and_then(|(r, _)| r.flow.clone()));
     let program = flow.clone().or_else(|| root.as_ref().map(|r| r.display().to_string()));
-    let (request, response) = match built {
-        Err(message) => (empty_request(), invalid_request(message)),
-        Ok(mut request) => {
-            let response = match load_flow(root, flow) {
+    let (request, response, clock) = match built {
+        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers)), Clock::default()),
+        Ok((mut request, given)) => {
+            // A step that fails before it runs keeps the caller's clock, so the caller still sends it back.
+            let kept = given.clone().unwrap_or_default();
+            match load_flow(root, flow) {
                 Ok((mut project, entry)) => {
                     // A callback input such as `then=@program` may name a program the source does not name.
                     let named = request.inputs.values().filter_map(|v| v.strip_prefix('@')).filter(|v| !v.starts_with('.'));
@@ -124,21 +196,63 @@ pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, 
                     if request.entry == ENTRY {
                         request.entry = entry;
                     }
-                    step_flow(&project, &request)
+                    match timed_step(&project, &request, given, timeout.as_deref()) {
+                        Ok((response, clock)) => (request, response, clock),
+                        Err(message) => (request, invalid_request(message), kept),
+                    }
                 }
-                Err(message) => invalid_request(message),
-            };
-            (request, response)
+                Err(message) => (request, invalid_request(split_json_message(message, answers)), kept),
+            }
         }
     };
     run_log::step(&request, program.as_deref(), &response);
-    print_step(&response, json || from_stdin);
-    exit_code(&response)
+    let as_json = json || from_stdin;
+    if as_json {
+        // Every JSON step carries its clock, so the caller sends it back with its next answers.
+        let mut value = serde_json::to_value(&response).unwrap_or_default();
+        value["clock"] = serde_json::to_value(&clock).unwrap_or_default();
+        println!("{value}");
+    } else {
+        print_step(&response, as_json);
+    }
+    step_exit_code(&response)
+}
+
+/// One stateless step with its budgets. The clock is the caller's, sent back with its answers. A first call (no clock,
+/// no answers) starts one now, with the run budget of `--timeout`, else `REIN_TIMEOUT`, else `main`'s `@timeout`. A
+/// call with answers and no clock has no limit, as a run from before clocks has none. The budgets bind the step.
+/// Only saved runs (`rein start` and `rein answer`) enforce budgets that the caller cannot drop, so programs should use saved runs.
+fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, flag: Option<&str>) -> Result<(StepResponse, Clock), String> {
+    let now = now_ms();
+    let env = std::env::var("REIN_TIMEOUT").ok();
+    let mut clock = match given {
+        Some(clock) => clock,
+        None if request.answers.is_empty() => Clock::start(now, clock::run_limit(project, &request.entry, flag, env.as_deref())?),
+        None => Clock::default(),
+    };
+    let response = step_flow(project, request);
+    let label = format!("program {}", request.entry);
+    let response = clock::enforce(project, &request.entry, &request.answers, &response, &mut clock, &label, now).unwrap_or(response);
+    Ok((response, clock))
+}
+
+/// The wall-clock time in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The exit code of `rein step`. A request is a normal next step, so it exits 0; `rein run` and saved runs keep
+/// `exit_code`, which says what they wait for.
+fn step_exit_code(response: &StepResponse) -> u8 {
+    match response {
+        StepResponse::Request { .. } => OK,
+        _ => exit_code(response),
+    }
 }
 
 /// The request that a failed `rein step` logs, when the request itself could not be read.
 fn empty_request() -> StepRequest {
-    StepRequest { version: PROTOCOL_VERSION, entry: ENTRY.to_string(), answers: Default::default(), flow: None, inputs: Default::default() }
+    StepRequest { version: PROTOCOL_VERSION, entry: ENTRY.to_string(), answers: Default::default(), flow: None, inputs: Default::default(), walk: false }
 }
 
 /// The project and its entry function for `--root DIR`, a program name or `.rein` path, or the nearest root from
@@ -165,18 +279,68 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
         StepResponse::Done { .. } => OK,
         StepResponse::Question { .. } => NEED_INPUT,
         StepResponse::Request { .. } => REQUEST,
+        StepResponse::Error { .. } if response.is_timeout() => TIMEOUT,
         StepResponse::Error { .. } => FAILED,
+    }
+}
+
+/// The `--input name=value` flags as a map. A name given twice is an error.
+pub(crate) fn parse_inputs(inputs: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut given = BTreeMap::new();
+    for i in inputs {
+        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
+        if given.insert(name.to_string(), value.to_string()).is_some() {
+            return Err(format!("input `{name}` set twice"));
+        }
+    }
+    Ok(given)
+}
+
+/// The fix for a JSON answer that the shell split at its spaces.
+pub(crate) const SPLIT_JSON_HINT: &str = "quote the whole key=value for a JSON answer, such as --answer 'main.pick={\"pr\":\"x\"}', or send a long answer with --stdin";
+
+/// True when a `key=value` item holds a JSON object that does not parse. A shell leaves that when it splits the object at its spaces.
+pub(crate) fn has_split_json<S: AsRef<str>>(items: &[S]) -> bool {
+    items.iter().any(|item| {
+        item.as_ref()
+            .split_once('=')
+            .is_some_and(|(_, value)| value.starts_with('{') && serde_json::from_str::<serde_json::Value>(value).is_err())
+    })
+}
+
+/// `message`, with the quoting fix added when a split JSON answer is among `answers`.
+pub(crate) fn split_json_message(message: String, answers: &[String]) -> String {
+    if has_split_json(answers) {
+        format!("{message}; {SPLIT_JSON_HINT}")
+    } else {
+        message
     }
 }
 
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
 pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool) -> Result<StepRequest, String> {
+    build_timed_request(entry, answers, inputs, from_stdin).map(|(request, _)| request)
+}
+
+/// [`build_request`], and the `clock` the stdin request carries, which the request itself does not hold.
+pub(crate) fn build_timed_request(
+    entry: Option<String>,
+    answers: &[String],
+    inputs: &[String],
+    from_stdin: bool,
+) -> Result<(StepRequest, Option<Clock>), String> {
     if from_stdin {
         if entry.is_some() || !answers.is_empty() || !inputs.is_empty() {
             return Err("--stdin reads the whole request; do not combine it with --entry, --answer or --input".into());
         }
         let text = io::read_to_string(io::stdin()).map_err(|e| format!("cannot read stdin: {e}"))?;
-        return serde_json::from_str(&text).map_err(|e| format!("invalid request JSON: {e}"));
+        let mut value: Value = serde_json::from_str(&text).map_err(|e| format!("invalid request JSON: {e}"))?;
+        let clock = match value.as_object_mut().and_then(|o| o.remove("clock")) {
+            Some(clock) => Some(serde_json::from_value::<Clock>(clock).map_err(|e| format!("invalid clock: {e}"))?),
+            None => None,
+        };
+        let request = serde_json::from_value(value).map_err(|e| format!("invalid request JSON: {e}"))?;
+        return Ok((request, clock));
     }
     let mut map = BTreeMap::new();
     for a in answers {
@@ -185,20 +349,16 @@ pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &
             return Err(format!("answer `{key}` given twice"));
         }
     }
-    let mut given = BTreeMap::new();
-    for i in inputs {
-        let (name, value) = i.split_once('=').ok_or_else(|| format!("invalid --input `{i}`; expected name=value"))?;
-        if given.insert(name.to_string(), value.to_string()).is_some() {
-            return Err(format!("input `{name}` set twice"));
-        }
-    }
-    Ok(StepRequest {
+    let given = parse_inputs(inputs)?;
+    let request = StepRequest {
         version: PROTOCOL_VERSION,
         entry: entry.unwrap_or_else(|| ENTRY.to_string()),
         answers: map,
         flow: None,
         inputs: given,
-    })
+        walk: false,
+    };
+    Ok((request, None))
 }
 
 pub(crate) fn flow_json(f: &rein_core::flows::Flow) -> Value {
@@ -236,24 +396,26 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
         return;
     }
     match response {
-        StepResponse::Question { key, r#type, options, description, answers, trace, .. } => {
+        StepResponse::Question { key, r#type, options, description, answer, answers, trace, .. } => {
             println!("question: {key}: {} - {description}", shown_type(r#type, options));
-            println!("hint: rerun with --answer {key}=<value>");
+            println!("{answer}");
+            println!("hint: rerun with --answer {}", shell_word(&format!("{key}=<value>")));
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
         }
         StepResponse::Request { key, instruction, response, answers, trace, .. } => {
             println!("request: {instruction}");
             println!("then answer: {key}: {} - {}", shown_type(&response.r#type, &response.options), response.description);
+            println!("{}", response.answer);
             let fields = response.fields.as_deref().unwrap_or_default();
             for line in field_lines(fields) {
                 println!("{line}");
             }
             if fields.is_empty() {
-                println!("hint: rerun with --answer {key}=<value>");
+                println!("hint: rerun with --answer {}", shell_word(&format!("{key}=<value>")));
             } else {
                 let shape: Vec<String> = fields.iter().map(|f| format!("\"{}\":...", f.name)).collect();
-                println!("hint: rerun with --answer {key}='{{{}}}'", shape.join(","));
+                println!("hint: rerun with --answer {}", shell_word(&format!("{key}={{{}}}", shape.join(","))));
             }
             print_answers(answers);
             println!("trace: {}", trace.join(" -> "));
@@ -267,7 +429,11 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
             for d in diagnostics {
                 println!("{}:{}:{}: error: {}", d.file, d.line, d.column, d.message);
             }
-            eprintln!("error: {message}");
+            if response.is_timeout() {
+                eprintln!("timeout: {message}");
+            } else {
+                eprintln!("error: {message}");
+            }
         }
     }
 }
@@ -277,12 +443,19 @@ fn print_answers(answers: &BTreeMap<String, String>) {
     if answers.is_empty() {
         return;
     }
-    // A struct answer is JSON text, so it needs quotes in a shell.
-    let flags: Vec<String> = answers
-        .iter()
-        .map(|(k, v)| if v.starts_with('{') { format!("--answer {k}='{v}'") } else { format!("--answer {k}={v}") })
-        .collect();
+    // A key such as `main.b>fn.ok` or a JSON struct value breaks an unquoted shell array, so each flag is quoted.
+    let flags: Vec<String> = answers.iter().map(|(k, v)| format!("--answer {}", shell_word(&format!("{k}={v}")))).collect();
     println!("answers: {}", flags.join(" "));
+}
+
+/// `text` as one shell word: bare when every character is plain, else single-quoted.
+pub(crate) fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=,:@+%".contains(c));
+    if plain {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// One indented line per field of a struct answer: `  name: type - description`.
@@ -299,7 +472,12 @@ pub(crate) fn shown_type(kind: &str, options: &Option<Vec<String>>) -> String {
 }
 
 pub fn describe(function: &str, root: Option<PathBuf>) -> u8 {
-    let project = match load(root) {
+    let root = root.unwrap_or_else(|| Project::find_root(Path::new(".")));
+    // Without a main.rein, the loader reads every file under the folder, which can take minutes. Stop here.
+    if !root.join("main.rein").is_file() {
+        return fail(false, &format!("no main.rein in {} or above; run from a project folder or pass --root", root.display()));
+    }
+    let project = match load(Some(root)) {
         Ok(p) => p,
         Err(msg) => return fail(false, &msg),
     };
@@ -335,7 +513,8 @@ fn load(root: Option<PathBuf>) -> Result<Project, String> {
 
 /// Diagnostics under `scope`: one file, one directory, or the whole project. Sorted by file then position.
 /// Project-level diagnostics (such as a missing `main.rein`) show only when `scope` is the project root.
-fn rows(project: &Project, scope: &Path) -> Vec<Row> {
+/// With `deny_deprecated`, each deprecation is an error.
+fn rows(project: &Project, scope: &Path, deny_deprecated: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     for (name, diags) in project.check() {
         let Some(sf) = project.get(&name) else { continue };
@@ -345,7 +524,7 @@ fn rows(project: &Project, scope: &Path) -> Vec<Row> {
         let file = display_path(&sf.path);
         for d in diags {
             let (line, col) = line_col(&sf.text, d.span.start);
-            rows.push(row(&file, line, col, &d));
+            rows.push(row(&file, line, col, &deny(d, deny_deprecated)));
         }
     }
     if scope == project.root {
@@ -359,8 +538,17 @@ fn rows(project: &Project, scope: &Path) -> Vec<Row> {
     rows
 }
 
-/// One printed row. `line` and `col` are 0-based.
-fn row(file: &str, line: usize, col: usize, d: &rein_core::diagnostic::Diagnostic) -> Row {
+/// The diagnostic with a deprecation made an error, when `deny` is set. Other diagnostics stay as they are.
+fn deny(d: Diagnostic, deny: bool) -> Diagnostic {
+    if deny && d.is_deprecated() {
+        Diagnostic { severity: Severity::Error, ..d }
+    } else {
+        d
+    }
+}
+
+/// One printed row. `line` and `col` are 0-based. `deprecated` is read before a deny changes the severity.
+fn row(file: &str, line: usize, col: usize, d: &Diagnostic) -> Row {
     let label = match d.severity {
         Severity::Error => "error",
         Severity::Warning => "warning",
@@ -370,6 +558,7 @@ fn row(file: &str, line: usize, col: usize, d: &rein_core::diagnostic::Diagnosti
         start: d.span.start,
         severity: d.severity,
         file: file.to_string(),
+        deprecated: d.is_deprecated(),
     }
 }
 
@@ -430,17 +619,22 @@ fn need_input(f: &Function, name: &str, json: bool) -> u8 {
     NEED_INPUT
 }
 
-/// The agent must do `instruction`, then answer `name`.
-fn request(f: &Function, instruction: &str, name: &str, json: bool) -> u8 {
-    let Some(input) = f.response(name) else {
+/// The agent must do `instruction`, then answer `name` of `function`, under the key `function.name`.
+fn request(function: &str, f: &Function, instruction: &str, name: &str, json: bool) -> u8 {
+    let key = format!("{function}.{name}");
+    let (Some(input), Some(spec)) = (f.response(name), response_spec(f, &key, name)) else {
         return fail(json, &format!("unknown answer `{name}`"));
     };
     if json {
-        print_json(json!({"kind": "request", "instruction": instruction, "response": input_json(input)}));
+        print_json(json!({"kind": "request", "instruction": instruction, "key": key, "answer": spec.answer, "response": input_json(input)}));
     } else {
         println!("request: {instruction}");
-        println!("then answer: {}", input_line(input));
-        println!("hint: rerun with --set {}=<value>", input.name.value);
+        println!("then answer: {key}: {} - {}", shown_type(&spec.r#type, &spec.options), spec.description);
+        println!("{}", spec.answer);
+        for line in field_lines(spec.fields.as_deref().unwrap_or_default()) {
+            println!("{line}");
+        }
+        println!("scope: standalone; an await of `{function}` gives its key the caller's call scope");
     }
     REQUEST
 }
@@ -463,10 +657,11 @@ fn inputs_json(f: &Function) -> Vec<Value> {
 }
 
 fn input_json(input: &Input) -> Value {
-    let kind = match input.ty {
+    let kind = match &input.ty {
         InputType::Bool => "boolean",
         InputType::Choice(_) => "union",
         InputType::Text => "string",
+        InputType::Format(f) => f.json_name(),
         InputType::Struct(_) => "struct",
         InputType::Callback => "callback",
     };
@@ -478,6 +673,12 @@ fn input_json(input: &Input) -> Value {
     if let Some(options) = input.ty.options() {
         v["options"] = json!(options);
     }
+    if let Some(default) = &input.default {
+        v["default"] = json!(default.value);
+    }
+    if let Some(schema) = input.ty.json_schema() {
+        v["schema"] = schema;
+    }
     v
 }
 
@@ -485,3 +686,7 @@ fn input_json(input: &Input) -> Value {
 fn input_line(input: &Input) -> String {
     format!("{}: {} - {}", input.name.value, input.ty.ts_type(), input.description.value)
 }
+
+#[cfg(test)]
+#[path = "cli/tests.rs"]
+mod tests;

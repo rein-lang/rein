@@ -3,9 +3,14 @@ name = "rein-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "Parser, checker and step runner of Rein, a language for agent processes."
 
 [dependencies]
+humantime = "2.4.0"
+jsonschema = { version = "0.63.1", default-features = false, features = ["idna"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -134,7 +134,7 @@ fn bare_at_name_is_a_program_reference() {
 fn bad_program_reference_is_an_error() {
     for src in ["@-x", "@x/", "@x//y", "@x/a-b"] {
         let err = lex(src).unwrap_err();
-        assert!(err.message.contains("@program/function"), "{src}: {}", err.message);
+        assert!(err.message.contains("an import path is"), "{src}: {}", err.message);
     }
 }
 
@@ -240,4 +240,9 @@ fn bare_at_is_the_callback_type() {
     let toks = lex("then: @;").unwrap();
     assert_eq!(toks[2].0, Tok::At);
     assert_eq!(toks[3].0, Tok::Semi);
+}
+
+#[test]
+fn numbers_with_an_optional_minus() {
+    assert_eq!(kinds("0 -5 30"), vec![Tok::Num("0".into()), Tok::Num("-5".into()), Tok::Num("30".into()), Tok::Eof]);
 }

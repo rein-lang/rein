@@ -60,7 +60,7 @@ fn traced(res: &StepResponse) -> Vec<&str> {
 
 fn with(answers: &[(&str, &str)]) -> StepRequest {
     let answers = answers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    StepRequest { version: PROTOCOL_VERSION, entry: "main".into(), answers, flow: None, inputs: BTreeMap::new() }
+    StepRequest { version: PROTOCOL_VERSION, entry: "main".into(), answers, flow: None, inputs: BTreeMap::new(), walk: false }
 }
 
 #[test]

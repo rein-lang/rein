@@ -16,6 +16,8 @@ pub enum Tok {
     Ref(String),
     /// A bare `@`: the type of a callback parameter, such as `then: @`.
     At,
+    /// A whole number, optionally with a `-`, as written: `0` in `@timeout(0)`. Only a budget reads it.
+    Num(String),
     /// A word Rein reserves so it can give a helpful error, such as `for` or `const`.
     Reserved(String),
     Import,
@@ -38,6 +40,8 @@ pub enum Tok {
     Semi,
     Pipe,
     Bang,
+    /// A single `*`. Rein has no multiplication; the lexer reads it so `import *` gets its own message.
+    Star,
     /// A single `=`. Rein has no assignment, but the lexer reads it so `const x = 1` gets its own message.
     Assign,
     AndAnd,
@@ -66,6 +70,7 @@ impl Tok {
             Tok::Doc(_) => "doc comment".to_string(),
             Tok::Template(_) => "template literal".to_string(),
             Tok::Ref(p) => format!("reference `@{p}`"),
+            Tok::Num(n) => format!("number `{n}`"),
             other => format!("`{}`", other.text()),
         }
     }
@@ -93,12 +98,13 @@ impl Tok {
             Tok::Semi => ";",
             Tok::Pipe => "|",
             Tok::Bang => "!",
+            Tok::Star => "*",
             Tok::Assign => "=",
             Tok::AndAnd => "&&",
             Tok::OrOr => "||",
             Tok::EqEqEq => "===",
             Tok::NotEqEq => "!==",
-            Tok::Ident(_) | Tok::Str(_) | Tok::Reserved(_) | Tok::Doc(_) | Tok::Template(_) | Tok::Ref(_) | Tok::Eof => "",
+            Tok::Ident(_) | Tok::Str(_) | Tok::Reserved(_) | Tok::Doc(_) | Tok::Template(_) | Tok::Ref(_) | Tok::Num(_) | Tok::Eof => "",
         }
     }
 }
@@ -123,6 +129,8 @@ pub fn lex(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
                 lex_template(src, pos)?
             } else if c == '@' {
                 lex_ref(src, pos)?
+            } else if c.is_ascii_digit() || (c == '-' && src[pos + 1..].starts_with(|d: char| d.is_ascii_digit())) {
+                lex_number(src, pos)
             } else {
                 lex_punct(src, pos)?
             };
@@ -233,6 +241,14 @@ fn lex_string(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
 }
 
 /// `@./path` or `@../path`: a reference to another function of the project, relative to this file.
+/// A whole number with an optional `-`, such as `0` or `-5`. The parser reads it only as a budget.
+fn lex_number(src: &str, pos: usize) -> (Tok, usize) {
+    let rest = &src[pos..];
+    let sign = usize::from(rest.starts_with('-'));
+    let len = sign + rest[sign..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - sign);
+    (Tok::Num(rest[..len].to_string()), pos + len)
+}
+
 /// Any other `@` starts a reference to another program (`lex_program`).
 /// The path has no extension. Returns the path as written.
 fn lex_ref(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
@@ -246,16 +262,25 @@ fn lex_ref(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     let segments: Vec<&str> = path.split('/').collect();
     let dotted = segments.iter().any(|s| s.contains('.') && *s != "." && *s != "..");
     if dotted {
-        return Err(Diagnostic::error(span, "references have no extension; write `@./name`"));
+        return Err(Diagnostic::error(span, "references have no extension; write `import { name } from \"./name\"`"));
     }
     let names = &segments[1..];
     let ok = !names.is_empty()
         && names.iter().all(|s| *s == ".." || (!s.is_empty() && s.chars().all(is_ident_char)))
         && !matches!(names.last(), Some(&"..") | None);
     if !ok {
-        return Err(Diagnostic::error(span, "a reference is `@./path` or `@../path`, with path names made of letters, digits and `_`"));
+        return Err(Diagnostic::error(span, "an import path is `./path` or `../path`, with path names made of letters, digits and `_`"));
     }
     Ok((Tok::Ref(path.to_string()), pos + 1 + len))
+}
+
+/// True when the token at `i` is the `@timeout` of a budget annotation: `@timeout(`, first in the file or right after a
+/// doc comment or the end of an item. Any other `@timeout(` is a call of a program named `timeout`.
+pub fn is_timeout_annotation(tokens: &[(Tok, Span)], i: usize) -> bool {
+    let is_timeout = matches!(&tokens[i].0, Tok::Ref(path) if path == "timeout");
+    let call = tokens.get(i + 1).is_some_and(|t| t.0 == Tok::LParen);
+    let at_item = i == 0 || matches!(tokens[i - 1].0, Tok::Doc(_) | Tok::RBrace | Tok::RParen | Tok::Semi);
+    is_timeout && call && at_item
 }
 
 /// `@program` or `@program/function`: a reference to another installed program, by the name `rein list` shows.
@@ -275,7 +300,7 @@ fn lex_program(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
         && !program.starts_with('-')
         && segments.all(|s| !s.is_empty() && s.chars().all(is_ident_char));
     if !ok {
-        let message = "a reference is `@./path`, `@../path`, or `@program/function` for another program";
+        let message = "an import path is `./path`, `../path`, or `program` for another program";
         return Err(Diagnostic::error(span, message));
     }
     Ok((Tok::Ref(path.to_string()), pos + 1 + len))
@@ -401,6 +426,7 @@ fn lex_punct(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
         '!' if rest.starts_with("!==") => (Tok::NotEqEq, 3),
         '!' if rest.starts_with("!=") => (Tok::NotEqEq, 2),
         '!' => (Tok::Bang, 1),
+        '*' => (Tok::Star, 1),
         '/' if rest.starts_with("/*") => {
             return Err(Diagnostic::error(
                 Span::new(pos, pos + 2),

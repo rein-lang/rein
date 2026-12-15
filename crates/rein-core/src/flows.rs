@@ -9,9 +9,11 @@
 //! Discovery takes its inputs as arguments and reads no environment variables, so tests can pass
 //! temp directories.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 use crate::parser::parse;
@@ -116,7 +118,7 @@ pub fn agent_context(flows: &[Flow]) -> String {
     }
     lines.push("How to use a process:".to_string());
     lines.push(
-        "When a task matches a process, start it with the rein MCP tools (rein_start, then rein_answer until kind=done). Without them, run `rein step --flow <name> --json` and follow it until kind=done: answer each question with --answer <key>=<value> (or send the returned `answers` back via --stdin, with \"flow\" set and your new answer added); for kind=request, do the instruction first, then answer.".to_string(),
+        "When a task matches a process, start it with the rein MCP tools (rein_start, then rein_answer until kind=done). Without them, run `rein step --flow <name> --json` and follow it until kind=done: answer each question with --answer <key>=<value>, quoting a JSON value whole, such as --answer 'key={\"a\":1}' (or send the returned `answers` back via --stdin, with \"flow\" set and your new answer added); for kind=request, do the instruction first, then answer.".to_string(),
     );
     lines.join("\n")
 }
@@ -155,31 +157,27 @@ struct Engines {
     rein: Option<String>,
 }
 
-/// Packages installed in `npm_dir/node_modules`. pnpm links each direct dependency at its top level, so each
-/// top-level entry is one program, named by its link name. An npm alias such as `pr-v1` is a program of its own.
-/// A scope folder such as `@scope` holds `@scope/name` programs. Dot entries (`.pnpm`) are skipped.
+/// The direct dependencies of an npm folder's `package.json`, in each of the three maps pnpm writes. Only the names matter.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Dependencies {
+    dependencies: Option<BTreeMap<String, IgnoredAny>>,
+    dev_dependencies: Option<BTreeMap<String, IgnoredAny>>,
+    optional_dependencies: Option<BTreeMap<String, IgnoredAny>>,
+}
+
+/// Programs installed in `npm_dir`: one per direct dependency of its `package.json`, named by the dependency name. An
+/// npm alias such as `pr-v1` is a program of its own, and `@scope/name` is one name. pnpm also hoists the packages those
+/// depend on into `node_modules`, so the folder alone does not say which entries are programs.
+/// shortcut: an invalid `package.json` lists no programs; pnpm refuses it too, so fix the file.
 fn npm_programs(npm_dir: &Path, scope: Scope) -> Vec<Flow> {
     let modules = npm_dir.join("node_modules");
-    let Ok(entries) = fs::read_dir(&modules) else { return Vec::new() };
-    let mut names = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if file_name.starts_with('.') {
-            continue;
-        }
-        if !file_name.starts_with('@') {
-            names.push(file_name);
-            continue;
-        }
-        let Ok(scoped) = fs::read_dir(entry.path()) else { continue };
-        for pkg in scoped.filter_map(Result::ok) {
-            let pkg_name = pkg.file_name().to_string_lossy().into_owned();
-            if !pkg_name.starts_with('.') {
-                names.push(format!("{file_name}/{pkg_name}"));
-            }
-        }
-    }
-    names.sort();
+    let deps = read_json::<Dependencies>(&npm_dir.join(PACKAGE)).unwrap_or_default();
+    let names: BTreeSet<String> = [deps.dependencies, deps.dev_dependencies, deps.optional_dependencies]
+        .into_iter()
+        .flatten()
+        .flat_map(BTreeMap::into_keys)
+        .collect();
     names
         .into_iter()
         .filter_map(|name| {
