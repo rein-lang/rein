@@ -1,5 +1,6 @@
 use super::*;
 use crate::project::Project;
+use crate::program_fixture::with_target;
 use crate::step::{step, StepRequest};
 use std::path::PathBuf;
 
@@ -149,4 +150,60 @@ fn a_hand_off_to_a_shorter_budget_binds_the_whole_run() {
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
     let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
     assert_eq!(budget.as_deref(), Some("function child"));
+}
+
+#[test]
+fn a_linked_child_deadline_is_the_earlier_of_its_own_budget_and_the_parent_deadline() {
+    // The parent `main` allows 10s and hands off to the linked `pr-handling`, whose `main` allows 1s: a shorter budget.
+    let parent = "/** Start. */\n@timeout(\"10s\")\nexport default function main() {\n  return @pr-handling/main;\n}\n";
+    let child = "/** Ask. */\n@timeout(\"1s\")\nexport default async function main() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    let project = with_target(parent.to_string(), child.to_string());
+    let answers = Answers::new();
+    let first = step_of(&project, &answers);
+    assert!(matches!(&first, StepResponse::Request { function, .. } if function == "@pr-handling/main"), "{first:?}");
+    let mut clock = Clock::start(0, Some(10_000));
+    // The child's budget starts at 0, so its deadline is 1000, before the parent's 10000.
+    assert_eq!(next_deadline(&project, "main", &answers, &first, &mut clock, 0), Some(1_000));
+    assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 999).is_none());
+    let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("function @pr-handling/main"));
+
+    // A parent that allows less than the child's own budget ends the run first.
+    let mut short = Clock::start(0, Some(500));
+    assert_eq!(next_deadline(&project, "main", &answers, &first, &mut short, 0), Some(500));
+}
+
+#[test]
+fn each_call_of_a_function_gets_its_own_budget() {
+    // `main` calls `wait` twice. Each call has its own 1s budget, which starts when that call is first entered.
+    let main = "/** Start. */\nexport default async function main() {\n  /** First? */\n  const a: boolean = await @./wait;\n  /** Second? */\n  const b: boolean = await @./wait;\n  if (a && b) {\n    return `both`;\n  }\n  return `no`;\n}\n";
+    let wait = "/** Ask. */\n@timeout(\"1s\")\nexport default async function wait() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    let project = Project::from_sources(
+        PathBuf::from("/p"),
+        vec![(PathBuf::from("/p/main.rein"), main.to_string()), (PathBuf::from("/p/wait.rein"), wait.to_string())],
+    );
+    let mut answers = Answers::new();
+    let first = step_of(&project, &answers);
+    let StepResponse::Request { key: first_key, .. } = &first else { panic!("not a request: {first:?}") };
+    let first_key = first_key.clone();
+    let mut clock = Clock::start(0, None);
+    assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 0).is_none());
+
+    // The first call is answered at 900. The caller then asks for its result, `main.a`, which no call budget binds.
+    answers.insert(first_key.clone(), "true".into());
+    let result = step_of(&project, &answers);
+    assert!(matches!(&result, StepResponse::Request { key, .. } if key == "main.a"), "{result:?}");
+    assert!(enforce(&project, "main", &answers, &result, &mut clock, "run r", 900).is_none());
+    answers.insert("main.a".into(), "true".into());
+
+    // The second call is first entered at 1500, so its own budget ends at 2500. The first call's ended at 1000.
+    let second = step_of(&project, &answers);
+    let StepResponse::Request { key: second_key, .. } = &second else { panic!("not a request: {second:?}") };
+    assert_ne!(second_key, &first_key);
+    assert!(enforce(&project, "main", &answers, &second, &mut clock, "run r", 1_500).is_none());
+    assert!(enforce(&project, "main", &answers, &second, &mut clock, "run r", 2_499).is_none());
+    let timeout = enforce(&project, "main", &answers, &second, &mut clock, "run r", 2_500).expect("timed out");
+    let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
+    assert_eq!(budget.as_deref(), Some("function wait"));
 }

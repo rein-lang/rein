@@ -15,8 +15,13 @@ pub fn with_program(body: &str) -> Project {
 
 /// Like `with_program`, with `main.rein` written out in full.
 pub fn with_main(main: String) -> Project {
+    with_target(main, TARGET.to_string())
+}
+
+/// Like `with_main`, with the linked program `pr-handling` written out in full as `target`.
+pub fn with_target(main: String, target: String) -> Project {
     let mut project = Project::from_sources(PathBuf::from("/p"), vec![(PathBuf::from("/p/main.rein"), main)]);
-    let target = Project::from_sources(PathBuf::from("/t"), vec![(PathBuf::from("/t/main.rein"), TARGET.to_string())]);
+    let target = Project::from_sources(PathBuf::from("/t"), vec![(PathBuf::from("/t/main.rein"), target)]);
     let flow = Flow {
         name: "pr-handling".into(),
         scope: Scope::User,
