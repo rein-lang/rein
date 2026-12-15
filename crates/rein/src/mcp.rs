@@ -113,7 +113,7 @@ impl Host {
 
     #[tool(description = "Start a Rein program as a saved run. Pass its inputs once here: the run keeps them, so later calls send only answers. Returns `run` (the run id) and the first step. Answer each question or request with rein_answer until kind is done, then do the done instruction.")]
     fn rein_start(&self, Parameters(Start { name, inputs, verbose }): Parameters<Start>) -> CallToolResult {
-        let (run, entry, first) = saved_run::start(&name, inputs);
+        let (run, entry, first) = saved_run::start(&name, inputs, None);
         self.log().start(run.as_deref(), Some(&name), &entry, &first);
         if matches!(first, StepResponse::Error { .. }) {
             return self.reply(Err(saved_run::value(None, &first, verbose).to_string()));

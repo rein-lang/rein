@@ -158,6 +158,11 @@ impl Log {
         self.event(json!({"event": "stop", "run": run}));
     }
 
+    /// A run passed a budget. The line is what `rein watch` shows for it.
+    pub fn timeout(&mut self, run: &str, step: &StepResponse) {
+        self.event(json!({"event": "timeout", "run": run, "step": step}));
+    }
+
     /// Appends one event. The header goes first, on the first write only.
     fn event(&mut self, event: Value) {
         self.append(Some(event));
