@@ -44,3 +44,17 @@ fn a_scalar_parameter_warns_and_snake_case_is_quiet() {
     let (f, _) = parse(&snake);
     assert!(camel_case_names(&f).is_empty());
 }
+
+#[test]
+fn camel_case_boolean_const_warns_and_snake_case_is_quiet() {
+    let camel = "/** Ask. */\nexport default function ask(\n  /** Ready? */\n  ready: boolean,\n) {\n  \
+                 /** Hold? */\n  const isBlocked = !ready;\n  if (isBlocked) {\n    return `a`;\n  }\n  return `b`;\n}\n";
+    let (f, diags) = parse(camel);
+    assert!(diags.is_empty(), "{diags:?}");
+    let msgs: Vec<String> = camel_case_names(&f).into_iter().map(|d| d.message).collect();
+    assert_eq!(msgs, ["`isBlocked` is camelCase; names are snake_case: write `is_blocked`"]);
+
+    let snake = camel.replace("isBlocked", "is_blocked");
+    let (f, _) = parse(&snake);
+    assert!(camel_case_names(&f).is_empty());
+}

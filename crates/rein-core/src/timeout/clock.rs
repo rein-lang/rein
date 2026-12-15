@@ -1,0 +1,143 @@
+//! The wall clock of a run: when it started, its budget, and when each function and request budget began.
+//!
+//! Nothing here reads the clock or sleeps. The caller passes `now` in milliseconds since the Unix epoch, so a test
+//! can pass any time. A deadline is fixed when its budget starts. No call moves one, so the run cannot extend it.
+//!
+//! The budgets are: the run (`started_at` plus the run limit), each function that a step enters (its `@timeout`,
+//! starting at the first step that enters it), and each `request` that is waiting (its `timeout`, starting when the
+//! request is first returned). The effective deadline is the earliest of them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::duration;
+use crate::project::Project;
+use crate::step::{owners, Answers, StepResponse, CALL, PROTOCOL_VERSION, TIMEOUT_REASON};
+
+/// The clock of one run. The stateless `rein step` sends it back the way it sends `answers`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Clock {
+    /// When the run started, in milliseconds since the Unix epoch. `None` for a run saved before clocks existed:
+    /// such a run has no limit and never times out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    /// The run's budget in milliseconds, from `--timeout`, `REIN_TIMEOUT` or the `main` annotation. `None` is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ms: Option<u64>,
+    /// When each function budget (`fn:<owner>`) and request budget (`req:<key>`) began, in milliseconds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starts: BTreeMap<String, u64>,
+}
+
+impl Clock {
+    /// A clock that starts at `now` with the run budget `limit_ms`.
+    pub fn start(now: u64, limit_ms: Option<u64>) -> Clock {
+        Clock { started_at: Some(now), limit_ms, starts: BTreeMap::new() }
+    }
+
+    /// The run's deadline in milliseconds since the epoch. `None` when the run has no limit or no start.
+    pub fn run_deadline(&self) -> Option<u64> {
+        Some(self.started_at? + self.limit_ms?)
+    }
+}
+
+/// The run budget of a run that starts now: `flag` (from `--timeout`) first, then `env` (from `REIN_TIMEOUT`), then the
+/// `@timeout` of the entry function. `None` is no limit. Each text is a budget as [`duration::parse`] reads it.
+pub fn run_limit(project: &Project, entry: &str, flag: Option<&str>, env: Option<&str>) -> Result<Option<u64>, String> {
+    let annotated = project.get(entry).and_then(|sf| sf.function.timeout.as_ref().map(|t| t.value.as_str()));
+    let text = flag.or(env).or(annotated);
+    match text {
+        Some(text) => Ok(duration::millis(duration::parse(text)?)),
+        None => Ok(None),
+    }
+}
+
+/// Checks the budgets that bind `step`, the step the run returned for `answers`, at time `now`. It starts each budget
+/// that begins now, in `clock`. Returns the timeout step when a deadline has passed, else `None`.
+///
+/// Only a step that waits for an answer can time out. `label` names the run in the message, such as `run pr-ab12`.
+pub fn enforce(
+    project: &Project,
+    entry: &str,
+    answers: &Answers,
+    step: &StepResponse,
+    clock: &mut Clock,
+    label: &str,
+    now: u64,
+) -> Option<StepResponse> {
+    let key = step.asked()?.to_string();
+    let (budget, start, limit) = binding(project, entry, answers, step, clock, now).into_iter().min_by_key(|(_, s, l)| s + l)?;
+    if now < start + limit {
+        return None;
+    }
+    let elapsed = now - start;
+    let what = if budget == "run" { label.to_string() } else { budget.clone() };
+    let message = format!(
+        "{what} passed its {} limit ({})",
+        humantime::format_duration(Duration::from_millis(limit)),
+        humantime::format_duration(Duration::from_millis(elapsed)),
+    );
+    Some(StepResponse::Error {
+        version: PROTOCOL_VERSION,
+        message,
+        key: Some(key),
+        diagnostics: Vec::new(),
+        answers: answers.clone(),
+        trace: Vec::new(),
+        reason: Some(TIMEOUT_REASON.to_string()),
+        budget: Some(budget),
+        limit_s: Some(limit / 1000),
+        elapsed_s: Some(elapsed / 1000),
+    })
+}
+
+/// When the first budget that binds `step` passes, in milliseconds since the epoch. `None` when no budget binds, so
+/// the wait for an answer has no end. Starts the budgets that begin at `now`, as [`enforce`] does.
+pub fn next_deadline(project: &Project, entry: &str, answers: &Answers, step: &StepResponse, clock: &mut Clock, now: u64) -> Option<u64> {
+    step.asked()?;
+    binding(project, entry, answers, step, clock, now).iter().map(|(_, s, l)| s + l).min()
+}
+
+/// The budgets that bind `step`, each as (name, start, limit in milliseconds). A budget that begins now starts at `now`.
+/// Empty when the run has no clock start, so an old run has no budget.
+fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepResponse, clock: &mut Clock, now: u64) -> Vec<(String, u64, u64)> {
+    let Some(started) = clock.started_at else { return Vec::new() };
+    let mut budgets = Vec::new();
+    if let Some(limit) = clock.limit_ms {
+        budgets.push(("run".to_string(), started, limit));
+    }
+    // The owner of the key the run waits on, such as `main.b>wait` for `main.b>wait.ok`.
+    let waiting = step.asked().and_then(|key| key.rsplit_once('.')).map_or("", |(owner, _)| owner);
+    for (owner, _) in owners(project, entry, answers) {
+        // A call that has returned is not waiting: its budget ends with it, so it does not bind a later call.
+        if owner.contains(CALL) && waiting != owner && !waiting.starts_with(&format!("{owner}.")) {
+            continue;
+        }
+        let function = owner.rsplit_once(CALL).map_or(owner.as_str(), |(_, f)| f);
+        let Some(limit) = project.get(function).and_then(|sf| sf.function.timeout.as_ref()).and_then(budget_ms) else {
+            continue;
+        };
+        let start = *clock.starts.entry(format!("fn:{owner}")).or_insert(now);
+        budgets.push((format!("function {function}"), start, limit));
+    }
+    if let StepResponse::Request { key, function, response, .. } = step {
+        let limit = project.get(function).and_then(|sf| sf.function.request_timeout(&response.name)).and_then(budget_ms);
+        if let Some(limit) = limit {
+            let start = *clock.starts.entry(format!("req:{key}")).or_insert(now);
+            budgets.push((format!("request {key}"), start, limit));
+        }
+    }
+    budgets
+}
+
+/// The limit of a budget text, in milliseconds. `None` for no limit, and for a text that does not parse (the checker
+/// reports that, so no budget binds).
+fn budget_ms(t: &crate::ast::Spanned<String>) -> Option<u64> {
+    duration::millis(duration::parse(&t.value).ok().flatten())
+}
+
+#[cfg(test)]
+#[path = "clock_tests.rs"]
+mod tests;

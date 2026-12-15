@@ -4,12 +4,18 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::ast::{is_struct, walk_stmts, Awaited, Binding, Callee, Function, Input, InputType, ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX};
+use crate::ast::{
+    is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Input, InputType,
+    ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
+};
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
+use crate::imports::missing_struct;
 use crate::parser::parse;
+use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// The function every project starts from. It is `main.rein` at the project root.
 pub const ENTRY: &str = "main";
@@ -37,8 +43,8 @@ pub struct Linked {
 
 pub struct Project {
     pub root: PathBuf,
-    /// The programs named by `@program/function`, by name. Filled by [`Project::link_programs`]. A name that did
-    /// not load holds the reason. Their functions are reached as `name:function`, such as `pr-handling:main`.
+    /// The programs named by `@program` references, by name. Filled by [`Project::link_programs`]. A name that did
+    /// not load holds the reason. A reference reaches only a program's entry: `@name` or `@name/<entry>`.
     pub programs: BTreeMap<String, Result<Linked, String>>,
     /// The programs this package declares in its `package.json`, or `None` when it has none. A `@program` hand-off
     /// resolves only when the program that writes it declares that program.
@@ -53,6 +59,8 @@ pub struct Project {
     manifest_diagnostics: Vec<Diagnostic>,
     /// The entry function: `entry` in `rein.json` without `.rein`, else [`ENTRY`].
     entry: String,
+    /// Each schema import, by the function that holds it and its path. Filled when the project loads.
+    schemas: BTreeMap<(String, String), Result<Arc<UserSchema>, String>>,
 }
 
 /// The `rein.json` field that sets the line limit of a function.
@@ -189,9 +197,39 @@ impl Project {
             max_line_length,
             manifest_diagnostics,
             entry,
+            schemas: BTreeMap::new(),
         };
+        project.bind_schemas();
         project.bind_structs();
         project
+    }
+
+    /// Loads each schema import: the `.schema.json` file that its import path names. This is the only place that
+    /// reads a schema file. The read happens once for each importing file, not once per project, so two files that
+    /// import the same schema each read it. Each schema type gets what its import loaded, so a check later in the
+    /// run never reads the disk again.
+    fn bind_schemas(&mut self) {
+        for (name, sf) in &self.files {
+            for import in sf.function.imports.iter().filter(|i| i.is_schema()) {
+                let loaded = load_schema(&self.root, name, &import.path.value);
+                self.schemas
+                    .insert((name.clone(), import.path.value.clone()), loaded);
+            }
+        }
+        let (schemas, files) = (&self.schemas, &mut self.files);
+        for (name, sf) in files.iter_mut() {
+            sf.function.for_each_input_mut(&mut |input| {
+                if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
+                    let key = (name.clone(), r.path.clone());
+                    r.loaded = Some(
+                        schemas
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_else(|| Err(format!("cannot find schema `{}`", r.path))),
+                    );
+                }
+            });
+        }
     }
 
     /// Binds each `{ ... }: @./name` parameter to the `export default interface` of `name.struct.rein`.
@@ -204,7 +242,11 @@ impl Project {
             let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
             for (answer, r) in param.into_iter().chain(answers) {
                 if let StructRef::Ref(r) = &r {
-                    found.push((name.clone(), answer, self.struct_for(name, &r.value).map(|(_, s)| s.clone())));
+                    // A named import of the struct names the import form in its error. A `@` reference keeps its text.
+                    let named = f.imports.iter().find(|i| i.is_struct() && i.reference() == r.value);
+                    let bound = self.struct_for(name, &r.value).map(|(_, s)| s.clone());
+                    let bound = bound.map_err(|reason| named.map_or(reason, missing_struct));
+                    found.push((name.clone(), answer, bound));
                 }
             }
         }
@@ -216,6 +258,24 @@ impl Project {
                 }
             }
         }
+    }
+
+    /// The schema type that the import path `path`, written in `from`, names: the `.schema.json` file of that path.
+    /// It reads the schemas that [`Project::bind_schemas`] loaded when the project loaded, and never the disk. A
+    /// `from` that is not a file of this project, or a path it does not import, has no schema.
+    pub fn schema_for(&self, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
+        self.schemas
+            .get(&(from.to_string(), path.to_string()))
+            .cloned()
+            .unwrap_or_else(|| Err(format!("cannot find schema `{path}`")))
+    }
+
+    /// The project path of the schema file that the import path `path`, written in `from`, names, such as
+    /// `ticket.schema`. Two import paths that name one file give the same key. Unlike [`Project::schema_for`], it
+    /// reads no loaded schema, so it works for a path that has no schema.
+    pub fn schema_key(&self, from: &str, path: &str) -> Result<String, String> {
+        check_relative(path)?;
+        resolve(from, path)
     }
 
     /// The struct that the parameter type `@<source>`, written in `from`, names: the `export default interface`
@@ -266,17 +326,10 @@ impl Project {
         self.programs.get(program)?.as_ref().ok()
     }
 
-    /// Loads each program that a `@program` or `@program/function` names, and the programs those name, and so on.
-    /// All of them sit here, at the top, so a hand-off from one program to the next resolves. `find` gives the root
-    /// and entry of a program by name, as the scopes resolve it. The CLI passes it, because scopes live on the
-    /// machine, not here.
-    pub fn link_programs(&mut self, find: &FindProgram) {
-        self.link_programs_with(find, &[]);
-    }
-
-    /// [`Project::link_programs`], with `open` texts replacing the files of each linked program on disk.
-    pub fn link_programs_with(&mut self, find: &FindProgram, open: &[(PathBuf, String)]) {
-        let mut queue: VecDeque<String> = program_names(&self.files).into_iter().collect();
+    /// Links the programs called `names`, then every program that those name, until none is new.
+    /// `open` texts replace the files of each linked program on disk, as in [`Project::link_programs_with`].
+    pub fn link_program_names(&mut self, names: BTreeSet<String>, find: &FindProgram, open: &[(PathBuf, String)]) {
+        let mut queue: VecDeque<String> = names.into_iter().collect();
         while let Some(name) = queue.pop_front() {
             if self.programs.contains_key(&name) {
                 continue;
@@ -292,8 +345,39 @@ impl Project {
         }
     }
 
+    /// Loads each program that a `@program` or `@program/function` names, and the programs those name, and so on.
+    /// All of them sit here, at the top, so a hand-off from one program to the next resolves. `find` gives the root
+    /// and entry of a program by name, as the scopes resolve it. The CLI passes it, because scopes live on the
+    /// machine, not here.
+    pub fn link_programs(&mut self, find: &FindProgram) {
+        self.link_programs_with(find, &[]);
+    }
+
+    /// [`Project::link_programs`], with `open` texts replacing the files of each linked program on disk.
+    pub fn link_programs_with(&mut self, find: &FindProgram, open: &[(PathBuf, String)]) {
+        self.link_program_names(program_names(&self.files), find, open);
+    }
+
+    /// The qualified path of a callback value as a caller gives it: `@./after` (a function of this project),
+    /// `@program` (its entry), or `@program/function`. The function must exist.
+    pub fn callback_target(&self, value: &str) -> Result<String, String> {
+        let target = match value.strip_prefix("@./") {
+            Some(local) => local.to_string(),
+            None => match value.strip_prefix('@').map(|k| self.program_binding(k)) {
+                Some(Ok(Binding::Function(path) | Binding::Template { path: Some(path), .. })) => path,
+                Some(Err(reason)) => return Err(reason),
+                _ => return Err(format!("`{value}` is not a reference; write `@./name`, `@program` or `@program/function`")),
+            },
+        };
+        match self.get(&target) {
+            Some(_) => Ok(target),
+            None => Err(format!("cannot find function `{value}`")),
+        }
+    }
+
     /// One error per program reference that a hand-off from `name` can reach inside other programs and that does
-    /// not resolve: a program that is not installed, or a function it does not have. A reference written in `name`
+    /// not resolve: a program that is not installed, or a function it does not have. A named import of a program
+    /// that declares another name than the import gives is an error too. A reference written in `name`
     /// itself is the checker's error, so it is not repeated here. The run would fail when it reached the reference,
     /// so the agent learns it before the first step.
     fn missing_programs(&self, name: &str, f: &Function) -> Vec<Diagnostic> {
@@ -322,6 +406,16 @@ impl Project {
                         out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
                     }
                     None => {}
+                }
+            }
+            // A named import of a program reaches it by the same key as `@program`, so the name it gives must match
+            // what the entry declares, as `@program/function` must reach the entry. A missing program was reported above.
+            for import in sf.function.imports.iter().filter(|i| i.used && !i.is_struct() && !i.is_schema() && is_program_key(i.reference())) {
+                if !bindings.contains_key(import.reference()) {
+                    continue;
+                }
+                if let Some((_, reason)) = crate::import_check::name_problem(self, &from, import) {
+                    out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
                 }
             }
         }
@@ -369,25 +463,41 @@ impl Project {
     /// What each callee and reference of `name` refers to, keyed by [`Callee::key`]. Unresolved ones are left out.
     pub fn bindings(&self, name: &str) -> BTreeMap<String, Binding<'_>> {
         if let Some((program, path)) = name.strip_prefix('@').and_then(|n| n.split_once('/')) {
-            let Some(linked) = self.linked(program) else { return BTreeMap::new() };
-            let mut out = linked.project.bindings(path);
-            // The programs a linked program names are linked here, at the top, so they resolve here.
-            let program_keys = linked.project.files.get(path).map(|sf| keys(&sf.function)).unwrap_or_default();
-            for key in program_keys.into_iter().filter(|k| is_program_key(k)) {
-                if self.undeclared(name, &key).is_some() {
-                    continue;
-                }
-                if let Ok(b) = self.program_binding(&key) {
-                    out.insert(key, b);
-                }
-            }
-            return out;
+            return self.linked_bindings(name, program, path);
         }
         let Some(sf) = self.files.get(name) else { return BTreeMap::new() };
         keys(&sf.function)
             .into_iter()
             .filter_map(|key| Some((key.clone(), self.binding_for(name, &key).ok()?)))
             .collect()
+    }
+
+    /// The bindings of `path` in the linked `program`, for the walk from `name` (`@program/path`). Every path is
+    /// qualified: a local one gets the `@program/` prefix, and a program reference resolves in this project's flat
+    /// table. So a callback or a hand-off value from any program names its function the same way.
+    fn linked_bindings(&self, name: &str, program: &str, path: &str) -> BTreeMap<String, Binding<'_>> {
+        let Some(linked) = self.linked(program) else { return BTreeMap::new() };
+        let Some(sf) = linked.project.files.get(path) else { return BTreeMap::new() };
+        let qualify = |p: String| match p.starts_with('@') {
+            true => p,
+            false => format!("@{program}/{p}"),
+        };
+        let mut out = BTreeMap::new();
+        for key in keys(&sf.function) {
+            let found = match is_program_key(&key) {
+                true if self.undeclared(name, &key).is_some() => continue,
+                true => self.program_binding(&key),
+                false => linked.project.binding_for(path, &key),
+            };
+            let binding = match found {
+                Ok(Binding::Function(p)) => Binding::Function(qualify(p)),
+                Ok(Binding::Template { path, function }) => Binding::Template { path: path.map(qualify), function },
+                Ok(Binding::Request) => Binding::Request,
+                Err(_) => continue,
+            };
+            out.insert(key, binding);
+        }
+        out
     }
 
     /// What a callee or reference written in function `from` refers to, or why it does not resolve.
@@ -411,7 +521,8 @@ impl Project {
         })
     }
 
-    /// What `@program` or `@program/function` names: the function in the linked program, entry when bare.
+    /// What `@program` or `@program/<entry>` names: the entry function of the linked program.
+    /// Any other `@program/path` reaches inside the program and does not resolve.
     fn program_binding(&self, key: &str) -> Result<Binding<'_>, String> {
         let (program, path) = key.split_once('/').map_or((key, None), |(p, f)| (p, Some(f)));
         let linked = match self.programs.get(program) {
@@ -419,6 +530,12 @@ impl Project {
             Some(Err(reason)) => return Err(reason.clone()),
             None => return Err(unknown_program(program)),
         };
+        if let Some(path) = path.filter(|p| *p != linked.entry) {
+            return Err(format!(
+                "`@{program}/{path}` reaches inside program `{program}`; import its entry from `{program}` instead. \
+                 If `{path}` must run alone, move it to its own program: https://rein-lang.com/docs/call-programs-by-entry"
+            ));
+        }
         let path = path.unwrap_or(&linked.entry);
         let function = &linked
             .project
@@ -430,14 +547,28 @@ impl Project {
         Ok(if function.is_template() { Binding::Template { path: Some(target), function } } else { Binding::Function(target) })
     }
 
-    /// What a reference written in function `from` names, for the checker. A function reports the names of its
-    /// `string` parameters, and a template the names of all its parameters, so a call can bind them by name.
+    /// What a reference written in function `from` names, for the checker. A function reports the name and type of
+    /// every parameter, and a template the names of all its parameters, so a call can bind them by name.
     fn kind_for(&self, from: &str, key: &str) -> Result<Kind, String> {
         Ok(match self.binding_for(from, key)? {
-            Binding::Function(path) => Kind::Function {
-                strings: self.get(&path).map_or_else(Vec::new, |sf| param_names(sf.function.text_inputs())),
+            Binding::Function(path) => {
+                // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
+                if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
+                    return Err(format!("{} (in `@{path}`)", d.message));
+                }
+                let (params, optional) = self.get(&path).map_or_else(
+                    || (Vec::new(), Vec::new()),
+                    |sf| {
+                        let params = sf.function.inputs.iter().map(|i| (i.name.value.clone(), i.ty.clone())).collect();
+                        (params, optional_names(sf.function.inputs.iter()))
+                    },
+                );
+                Kind::Function { params, optional }
+            }
+            Binding::Template { function, .. } => Kind::Template {
+                params: param_names(function.inputs.iter()),
+                optional: optional_names(function.inputs.iter()),
             },
-            Binding::Template { function, .. } => Kind::Template { params: param_names(function.inputs.iter()) },
             Binding::Request => Kind::Request,
         })
     }
@@ -460,13 +591,22 @@ impl Project {
                 let resolve = |path: &str| self.kind_for(name, path);
                 diags.extend(check_function(&sf.function, name, &resolve));
                 diags.extend(self.missing_programs(name, &sf.function));
+                diags.extend(crate::import_check::check(self, name, &sf.function));
+                diags.extend(crate::deprecation::check(self, name, sf));
                 if !is_struct(name) {
                     diags.extend(check_length(&sf.function, name, &sf.text, self.max_function_lines));
+                }
+                if name == ENTRY && sf.function.timeout.is_none() && sf.function.name.is_some() {
+                    let message = format!(
+                        "`{name}` has no `@timeout`; add `@timeout(\"10m\")` above it, or `@timeout(0)` for no limit"
+                    );
+                    diags.push(Diagnostic::warning(sf.function.header, message));
                 }
                 diags.extend(check_line_length(&sf.text, self.max_line_length));
                 diags.extend(check_if_blank_lines(&sf.function, &sf.text));
                 let bindings = self.bindings(name);
                 diags.extend(self.cycle_warnings(name, &sf.function, &bindings, &hand_off, &unasked));
+                diags.extend(self.answer_union_warnings(name, &sf.function));
                 if !is_struct(name) && reachable.as_ref().is_some_and(|r| !r.contains(name)) {
                     let span = sf.function.doc.as_ref().map_or_else(Span::default, |d| d.span);
                     let entry = &self.entry;
@@ -480,6 +620,94 @@ impl Project {
                 (name.clone(), diags)
             })
             .collect()
+    }
+
+    /// The functions a call of `start` reaches by hand-off, each with the literal arguments it was given. A
+    /// `switch` on a literal argument takes only the case of that literal, so a dispatcher like `pr-split`
+    /// (`phase="check_blocked"`) reaches one phase's functions and not the others.
+    fn dispatch_reach(&self, start: String, known: BTreeMap<String, String>) -> BTreeSet<(String, BTreeMap<String, String>)> {
+        let mut seen = BTreeSet::new();
+        let mut queue = vec![(start, known)];
+        while let Some((g, known)) = queue.pop() {
+            if !seen.insert((g.clone(), known.clone())) {
+                continue;
+            }
+            let Some(sf) = self.get(&g) else { continue };
+            let bindings = self.bindings(&g);
+            let mut returns = Vec::new();
+            select_returns(&sf.function.body, &known, &mut returns);
+            for ret in returns {
+                let (key, args) = match ret {
+                    ReturnValue::Ref(r) => (r.value.as_str(), &[][..]),
+                    ReturnValue::Call(c) => (c.callee.key(), c.args.as_slice()),
+                    ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => continue,
+                };
+                let Some(Binding::Function(path)) = bindings.get(key) else { continue };
+                queue.push((self.qualify(&g, path), literal_args(args, &known)));
+            }
+        }
+        seen
+    }
+
+    /// A `const` answer of a call that is a union, such as `const s: "a" | "b" = await @program(...)`, can take
+    /// any member the callee can answer. The callee's answers are the union answers of the functions it reaches by
+    /// hand-off. A warning for each member that no `switch` or `if` on the answer names: the code after the chain
+    /// handles it. The reach includes every phase of a program, so a member of another phase can warn too.
+    fn answer_union_warnings(&self, name: &str, f: &Function) -> Vec<Diagnostic> {
+        let bindings = self.bindings(name);
+        let mut out = Vec::new();
+        walk_stmts(&f.body, &mut |s| {
+            let Stmt::Request { response, awaited: Awaited::Call(ret), span } = s else { return };
+            if !matches!(response.ty, InputType::Choice(_)) {
+                return;
+            }
+            let key = match ret {
+                ReturnValue::Ref(r) => r.value.as_str(),
+                ReturnValue::Call(c) => c.callee.key(),
+                ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
+            };
+            let Some(Binding::Function(path)) = bindings.get(key) else { return };
+            let callee = self.qualify(name, path);
+            let args = match ret {
+                ReturnValue::Call(c) => c.args.as_slice(),
+                _ => &[],
+            };
+            // shortcut: a callee may map a switched answer to other words, so a member can warn falsely; upgrade: follow the text each answer returns.
+            let mut offered = BTreeSet::new();
+            for g in self.dispatch_reach(callee.clone(), literal_args(args, &BTreeMap::new())) {
+                let Some(sf) = self.get(&g.0) else { continue };
+                // An answer is a union the function switches on: its `switch` gives the text the caller gets.
+                let mut switched = BTreeSet::new();
+                walk_stmts(&sf.function.body, &mut |t| {
+                    if let Stmt::Switch { subject, .. } = t {
+                        switched.insert(subject.value.clone());
+                    }
+                });
+                walk_stmts(&sf.function.body, &mut |t| {
+                    if let Stmt::Request { response: r, .. } = t {
+                        if let (InputType::Choice(members), true) = (&r.ty, switched.contains(&r.name.value)) {
+                            offered.extend(members.iter().map(|m| m.value.clone()));
+                        }
+                    }
+                });
+            }
+            let declared: BTreeSet<String> = match &response.ty {
+                InputType::Choice(members) => members.iter().map(|m| m.value.clone()).collect(),
+                _ => BTreeSet::new(),
+            };
+            // Only a union that shares a member with the caller's is the same answer, not another phase's.
+            if offered.is_disjoint(&declared) {
+                return;
+            }
+            let handled = named_members(&f.body, &response.name.value);
+            let shown = if callee.starts_with('@') { callee } else { format!("@./{callee}") };
+            for member in offered.difference(&handled) {
+                let answer = &response.name.value;
+                let message = format!("`{answer}` can be `{member}`, which `{shown}` answers; no `switch` or `if` on `{answer}` names it");
+                out.push(Diagnostic::warning(*span, message));
+            }
+        });
+        out
     }
 
     /// Where function `name` belongs when one other function calls it: in a folder named after that caller,
@@ -656,7 +884,7 @@ impl Placement {
         if clash.is_empty() {
             return format!(
                 "`{name}` is only called by `{caller}`; move it to `{home}.rein` so the folders show the process. \
-                 The move changes its answer keys and breaks `@<program>/{name}` references from other programs"
+                 The move changes its answer keys"
             );
         }
         let others: Vec<String> = clash.iter().map(|c| format!("`{c}`")).collect();
@@ -682,12 +910,31 @@ fn callers_of(adj: &BTreeMap<String, BTreeSet<String>>) -> BTreeMap<String, BTre
 /// The project path that `@<source>`, written in function `from`, points to. The path starts with `./` or
 /// `../`, has no extension, is relative to the folder of `from`, and stays inside the root.
 pub fn join(from: &str, source: &str) -> Result<String, String> {
-    if !(source.starts_with("./") || source.starts_with("../")) {
-        return Err(format!("references are relative: write `@./{source}`"));
-    }
-    if source.rsplit('/').next().is_some_and(|last| last.contains('.') && last != "..") {
+    check_relative(source)?;
+    if source
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.') && last != "..")
+    {
         return Err("references have no extension".into());
     }
+    resolve(from, source)
+}
+
+/// Errors unless the import path `source` starts with `./` or `../`.
+fn check_relative(source: &str) -> Result<(), String> {
+    if source.starts_with("./") || source.starts_with("../") {
+        Ok(())
+    } else {
+        Err(format!(
+            "a file path is relative: write `import {{ name }} from \"./{source}\"`"
+        ))
+    }
+}
+
+/// The project path that the relative import path `source` names, written in function `from`. Unlike [`join`], it
+/// allows dots in the last segment, so `./x.v2` gives `x.v2`. It errors when the path leaves the root.
+fn resolve(from: &str, source: &str) -> Result<String, String> {
     // The importing file's directory, as name segments. `ci/fix` starts in `ci`.
     let mut parts: Vec<&str> = from.split('/').collect();
     parts.pop();
@@ -696,13 +943,35 @@ pub fn join(from: &str, source: &str) -> Result<String, String> {
             "" | "." => {}
             ".." => {
                 if parts.pop().is_none() {
-                    return Err(format!("`@{source}` leaves the project root"));
+                    return Err(format!(
+                        "the path \"{source}\" leaves the project root"
+                    ));
                 }
             }
             s => parts.push(s),
         }
     }
     Ok(parts.join("/"))
+}
+
+/// The schema type that the import path `path` of function `from` names. The path has no `.schema.json` extension in
+/// the import, so its file is `<same path>.schema.json` in the project. Errors when the file is missing or invalid,
+/// and the error names the file.
+fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
+    check_relative(path)?;
+    let resolved = resolve(from, path)?;
+    let base = resolved.strip_suffix(SCHEMA_SUFFIX).unwrap_or(&resolved);
+    let file = format!("{base}{SCHEMA_FILE_EXT}");
+    let text = match fs::read_to_string(root.join(&file)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(format!("cannot find schema `{path}`; add a `{file}` file"));
+        }
+        Err(e) => return Err(format!("cannot read schema `{file}`: {e}")),
+    };
+    UserSchema::load(&text)
+        .map(Arc::new)
+        .map_err(|e| format!("`{file}`: {e}"))
 }
 
 /// Walks `dir`. `seen` holds canonical directories already visited, so a symlink loop ends.
@@ -786,6 +1055,79 @@ fn param_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
     inputs.map(|i| i.name.value.clone()).collect()
 }
 
+/// The returns a walk of `stmts` takes, given the literal values of the parameters: a `switch` on a literal takes
+/// only its matching case, and any other `switch` takes every case.
+fn select_returns<'a>(stmts: &'a [Stmt], known: &BTreeMap<String, String>, out: &mut Vec<&'a ReturnValue>) {
+    for s in stmts {
+        match s {
+            Stmt::Return(r) => out.push(&r.value),
+            Stmt::If { then, .. } => select_returns(then, known, out),
+            Stmt::Switch { subject, cases, .. } => {
+                for case in cases {
+                    let taken = match known.get(&subject.value) {
+                        Some(v) => case.values.iter().any(|c| c.value == *v),
+                        None => true,
+                    };
+                    if taken {
+                        select_returns(&case.body, known, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The literal arguments of a call, by name. A name argument passes the literal it has in `known`, if any.
+fn literal_args(args: &[Arg], known: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    args.iter()
+        .filter_map(|a| {
+            let name = a.name.as_ref()?.value.clone();
+            let value = match &a.value {
+                Value::Str(s) => s.value.clone(),
+                Value::Name(n) => known.get(&n.value)?.clone(),
+                _ => return None,
+            };
+            Some((name, value))
+        })
+        .collect()
+}
+
+/// The members of union `answer` that a `switch` case or an `if` comparison of `body` names.
+fn named_members(body: &[Stmt], answer: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    walk_stmts(body, &mut |s| match s {
+        Stmt::Switch { subject, cases, .. } if subject.value == answer => {
+            for case in cases {
+                out.extend(case.values.iter().map(|v| v.value.clone()));
+            }
+        }
+        Stmt::If { cond, .. } | Stmt::Const { cond, .. } => compared(cond, answer, &mut out),
+        _ => {}
+    });
+    out
+}
+
+/// Adds each member that `cond` compares `answer` with, `!==` included.
+fn compared(cond: &Expr, answer: &str, out: &mut BTreeSet<String>) {
+    match cond {
+        Expr::Compare { var, value, .. } if var.value == answer => {
+            out.insert(value.value.clone());
+        }
+        Expr::Not(inner, _) => compared(inner, answer, out),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            compared(a, answer, out);
+            compared(b, answer, out);
+        }
+        Expr::Var(_) | Expr::Compare { .. } => {}
+    }
+}
+
+/// The names of the parameters with a default, which a call may leave out.
+fn optional_names<'a>(inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
+    inputs.filter(|i| i.default.is_some()).map(|i| i.name.value.clone()).collect()
+}
+
 /// `ci/fix.rein` under `root` gives `ci/fix`.
 fn name_under(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
@@ -810,9 +1152,16 @@ fn keys(f: &Function) -> BTreeSet<String> {
         }
         Stmt::Return(Spanned { value: ReturnValue::Call(call), .. })
         | Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => {
-            out.extend(call.calls().into_iter().map(|c| c.callee.key().to_string()));
+            for c in call.calls() {
+                out.insert(c.callee.key().to_string());
+                // A reference passed as an argument, such as a callback `then=@./after`, is a key too.
+                out.extend(c.args.iter().filter_map(|a| match &a.value {
+                    Value::Ref(r) => Some(r.value.clone()),
+                    _ => None,
+                }));
+            }
         }
-        Stmt::Request { awaited: Awaited::Request { callee, arg }, .. } => {
+        Stmt::Request { awaited: Awaited::Request { callee, arg, .. }, .. } => {
             out.insert(callee.value.clone());
             if let Value::Call(call) = arg {
                 out.extend(call.calls().into_iter().map(|c| c.callee.key().to_string()));
@@ -840,7 +1189,7 @@ struct Edge {
 /// not edges, and a program is another project, not an edge.
 fn ref_sites(f: &Function, bindings: &BTreeMap<String, Binding<'_>>) -> Vec<Edge> {
     let mut out = Vec::new();
-    let asked = f.inputs.iter().any(|i| i.ty != InputType::Text);
+    let asked = f.inputs.iter().any(|i| !i.ty.is_passed());
     sites_in(&f.body, asked, bindings, &mut out);
     out
 }
@@ -878,7 +1227,7 @@ fn sites_in(stmts: &[Stmt], mut asked: bool, bindings: &BTreeMap<String, Binding
             }
             // The answer comes after the statement's own edge, so later statements see it.
             Stmt::Request { .. } => asked = true,
-            Stmt::Return(_) => {}
+            Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }

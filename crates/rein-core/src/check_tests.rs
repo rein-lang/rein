@@ -40,24 +40,92 @@ fn a_quoted_string_as_text_is_an_error() {
 }
 
 /// Test resolver: `./tpl` is a template with parameters `a` and `b`, paths with `missing` do not resolve,
-/// `./merge` is a function with one `string` parameter `pr`, and every other path is a function with none.
+/// `./merge` is a function with one `string` parameter `pr`, `./iri` takes `link: Iri`, `./review` takes `pr: string`, `big: boolean` and
+/// `ci: "green" | "red"`, `./typed` takes `ok: boolean`, `./handle` takes `pr` and a callback `then`, and every other path is a function
+/// with none.
 fn resolves(path: &str) -> Result<Kind, String> {
     if path == "./tpl" {
         return Ok(Kind::Template {
             params: tpl().inputs.iter().map(|i| i.name.value.clone()).collect(),
+            optional: Vec::new(),
         });
     }
     if path.contains("missing") {
         return Err(format!("cannot find function `@{path}`"));
     }
     if path == "./merge" {
-        return Ok(Kind::Function {
-            strings: vec!["pr".into()],
-        });
+        return Ok(Kind::Function { params: vec![("pr".into(), InputType::Text)], optional: Vec::new() });
     }
-    Ok(Kind::Function {
-        strings: Vec::new(),
-    })
+    if path == "./review" {
+        let ci = ["green", "red"].map(|m| Spanned { value: m.to_string(), span: Span::default() });
+        let params = vec![("pr".into(), InputType::Text), ("big".into(), InputType::Bool), ("ci".into(), InputType::Choice(ci.to_vec()))];
+        return Ok(Kind::Function { params, optional: Vec::new() });
+    }
+    if path == "./typed" {
+        return Ok(Kind::Function { params: vec![("ok".into(), InputType::Bool)], optional: Vec::new() });
+    }
+    if path == "./iri" {
+        return Ok(Kind::Function { params: vec![("link".into(), InputType::Format(crate::schema_types::FormatType::Builtin(crate::formats::Format::from_name("Iri").unwrap())))], optional: Vec::new() });
+    }
+    if path == "./opt" {
+        // `comment` has a default, so a call may leave it out.
+        let params = vec![("pr".into(), InputType::Text), ("comment".into(), InputType::Text)];
+        return Ok(Kind::Function { params, optional: vec!["comment".into()] });
+    }
+    if path == "./handle" {
+        let params = vec![("pr".into(), InputType::Text), ("then".into(), InputType::Callback)];
+        return Ok(Kind::Function { params, optional: Vec::new() });
+    }
+    Ok(Kind::Function { params: Vec::new(), optional: Vec::new() })
+}
+
+/// A caller of `./review`, which takes `pr`, `big` and `ci`. `args` are the call's arguments.
+fn review_caller(args: &str) -> String {
+    format!(
+        "import {{ review }} from \"./review\";\n\n/** F. */\nexport default async function f(/** PR? */ pr: string) {{\n  /** Big? */\n  const big: boolean = await request(`Count the files.`);\n  /** CI? */\n  const ci: \"green\" | \"red\" = await request(`Read CI.`);\n  return review({args});\n}}\n"
+    )
+}
+
+#[test]
+fn a_call_must_pass_every_parameter_of_the_callee() {
+    clean(&review_caller("pr=pr, big=big, ci=ci"));
+    let missing = MISSING_TYPED_ARG;
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `big` in call to `@./review`; write `big=value`");
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `@./review`; write `ci=value`");
+    expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `@./review`");
+    expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `@./review`");
+}
+
+#[test]
+fn an_optional_string_parameter_may_be_left_out() {
+    let call = |args: &str| {
+        format!("import {{ opt }} from \"./opt\";\n\n/** F. */\nexport default function f(/** PR? */ pr: string) {{\n  return opt({args});\n}}\n")
+    };
+    clean(&call("pr=pr"));
+    clean(&call("pr=pr, comment=`x`"));
+    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `@./opt`; write `pr=value`");
+}
+
+#[test]
+fn a_bare_reference_must_pass_every_parameter() {
+    let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
+    expect_diag(src, Severity::Error, "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
+    let typed_only = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
+    expect_diag(typed_only, MISSING_TYPED_ARG, "`@./typed` takes 1 argument, got 0; pass `ok`");
+    let awaited = "import { review } from \"./review\";\n\n/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await review;\n  if (ok) {\n    return `a`;\n  }\n  return `b`;\n}\n";
+    expect_diag(awaited, Severity::Error, "`@./review` takes 3 arguments, got 0");
+}
+
+#[test]
+fn a_typed_argument_is_a_name_of_the_same_type() {
+    let msg = "`big` of `@./review` is `boolean`; pass a parameter or an answer";
+    expect_diag(&review_caller("pr=pr, big=`yes`, ci=ci"), Severity::Error, msg);
+    let msg = "`ci` is `\"green\" | \"red\"`, but `big` of `@./review` is `boolean`";
+    expect_diag(&review_caller("pr=pr, big=ci, ci=ci"), Severity::Error, msg);
+    expect_diag(&review_caller("pr=pr, big=big, ci=nope"), Severity::Error, "unknown parameter `nope`");
+    let wider = review_caller("pr=pr, big=big, ci=ci").replace("\"red\" =", "\"red\" | \"pending\" =");
+    let msg = "`ci` can be `pending`, which `ci` of `@./review` does not have; its members are `green`, `red`";
+    expect_diag(&wider, Severity::Error, msg);
 }
 
 fn check_src(src: &str) -> Vec<Diagnostic> {
@@ -413,7 +481,7 @@ fn code_after_switch_is_an_error() {
 #[test]
 fn reference_that_does_not_resolve_is_an_error_on_the_reference() {
     expect_diag(
-        "/** d */\nexport default function f() { return @./missing; }",
+        "import { missing } from \"./missing\";\n\n/** d */\nexport default function f() { return missing; }",
         Severity::Error,
         "cannot find function `@./missing`",
     );
@@ -474,14 +542,16 @@ fn with(prefix: &str, body: &str) -> String {
 fn template_call_with_literal_and_union_args_is_clean() {
     clean(&with(
         TPL_IMPORT,
-        r#"/** d */
+        r#"import { tpl } from "./tpl";
+
+/** d */
 export default function f(
   /** C */ c: "x" | "y",
 ) {
   if (c === "x") {
-    return @./tpl(a=`one`, b=`x ${c}`);
+    return tpl(a=`one`, b=`x ${c}`);
   }
-  return @./tpl(b=`y ${c}`, a=`two`);
+  return tpl(b=`y ${c}`, a=`two`);
 }"#,
     ));
 }
@@ -503,8 +573,10 @@ fn template_call_missing_argument_is_checked() {
     expect_diag(
         &with(
             TPL_IMPORT,
-            r#"/** d */
-export default function f() { return @./tpl(a=`only one`) }"#,
+            r#"import { tpl } from "./tpl";
+
+/** d */
+export default function f() { return tpl(a=`only one`) }"#,
         ),
         Severity::Error,
         "missing argument `b` in call to `@./tpl`; write `b=value`",
@@ -524,10 +596,12 @@ fn agent_setup_missing_argument_is_checked() {
 fn hand_off_cannot_be_a_request_argument() {
     // A function is handed off by `return`. Inside `request(...)`, a call argument cannot be a hand-off.
     expect_diag(
-        r#"/** d */
+        r#"import { other } from "./other";
+
+/** d */
 export default async function f() {
   /** Ok? */
-  const ok: boolean = await request(@./other("a"));
+  const ok: boolean = await request(other("a"));
   return `y`
 }"#,
         Severity::Error,
@@ -575,8 +649,10 @@ fn call_of_a_function_without_strings_takes_no_arguments() {
     expect_diag(
         &with(
             "",
-            r#"/** d */
-export default function f() { return @./other("a") }"#,
+            r#"import { other } from "./other";
+
+/** d */
+export default function f() { return other("a") }"#,
         ),
         Severity::Error,
         "`@./other` takes no arguments; return it without a call",
@@ -598,11 +674,13 @@ fn template_returned_without_a_call_is_an_error() {
     expect_diag(
         &with(
             TPL_IMPORT,
-            r#"/** d */
-export default function f() { return @./tpl }"#,
+            r#"import { tpl } from "./tpl";
+
+/** d */
+export default function f() { return tpl }"#,
         ),
         Severity::Error,
-        "`@./tpl` is a template; call it with arguments, like `@./tpl(...)`",
+        "`@./tpl` is a template; import it, then call it with arguments, like `tpl(...)`",
     );
 }
 
@@ -635,10 +713,12 @@ fn boolean_cannot_be_a_call_argument() {
     expect_diag(
         &with(
             TPL_IMPORT,
-            r#"/** d */
+            r#"import { tpl } from "./tpl";
+
+/** d */
 export default function f(
   /** A */ a: boolean,
-) { if (a) { return @./tpl(a=`x`, b=`${a}`) } return `y`  }"#,
+) { if (a) { return tpl(a=`x`, b=`${a}`) } return `y`  }"#,
         ),
         Severity::Error,
         "boolean parameter `a` cannot be interpolated",
@@ -753,13 +833,15 @@ export default async function f() { return `x` }"#,
 #[test]
 fn answer_used_as_a_guard_is_clean() {
     clean(
-        r#"/** d */
+        r#"import { tpl } from "./tpl";
+
+/** d */
 export default async function f(
   /** C */ c: "x" | "y",
 ) {
   /** Ok? */
   const ok: boolean = await request(`pick ${c}`);
-  if (!ok) { return @./tpl(a=`a`, b=`b`) }
+  if (!ok) { return tpl(a=`a`, b=`b`) }
   return `y`
 }"#,
     );
@@ -812,10 +894,20 @@ fn struct_answer_is_used_in_a_hand_off_a_template_a_switch_and_a_condition() {
 #[test]
 fn bare_string_answer_is_an_error() {
     expect_diag(
-        "/** d */\nexport default async function f() {\n  /** The link. */\n  const pr: string = await request(`pick a PR`);\n  return @./merge(pr=pr);\n}",
+        "import { merge } from \"./merge\";\n\n/** d */\nexport default async function f() {\n  /** The link. */\n  const pr: string = await request(`pick a PR`);\n  return merge(pr=pr);\n}",
         Severity::Error,
         "a `string` answer is not allowed; answer a struct with a `string` field",
     );
+}
+
+#[test]
+fn format_answer_is_an_error_with_its_type() {
+    let answer = |ty: &str| {
+        format!("/** d */\nexport default async function f() {{\n  /** The link. */\n  const pr: {ty} = await request(`pick a PR`);\n  return `x`;\n}}")
+    };
+    expect_diag(&answer("Iri"), Severity::Error, "a value of type `Iri` is not allowed as an answer; answer a struct with a field of type `Iri`");
+    expect_diag(&answer("Email"), Severity::Error, "a value of type `Email` is not allowed as an answer");
+    expect_diag(&answer("Uri"), Severity::Error, "a value of type `Uri` is not allowed as an answer");
 }
 
 #[test]
@@ -941,6 +1033,27 @@ fn string_input_cannot_be_a_switch_subject() {
 }
 
 #[test]
+fn format_input_cannot_be_a_condition_or_a_switch_subject() {
+    let with_link = |ret: &str| {
+        format!("/** d */\nexport default function f(\n  /** Link */ link: Iri,\n) {{\n  {ret}\n}}")
+    };
+    for cond in ["if (link) { return `a` }", "if (link === \"x\") { return `a` }", "if (!link) { return `a` }"] {
+        expect_diag(&with_link(&format!("{cond}\n  return `b`")), Severity::Error, "`link` is an input of type `Iri`; a condition cannot read it");
+    }
+    expect_diag(
+        &with_link("switch (link) { case \"x\": return `a`; case \"y\": return `b` }"),
+        Severity::Error,
+        "`link` is an input of type `Iri`; a condition cannot read it",
+    );
+}
+
+#[test]
+fn union_cannot_be_passed_to_a_format_parameter() {
+    let src = "import { iri } from \"./iri\";\n\n/** F. */\nexport default function f(\n  /** Which? */\n  pick: \"a\" | \"b\",\n) {\n  return iri(link=pick);\n}\n";
+    expect_diag(src, Severity::Error, "`pick` is not a string input");
+}
+
+#[test]
 fn hand_off_passes_the_string_inputs_by_name() {
     // `./merge` takes one `string`, `pr`, so one named argument is right.
     clean(&with_pr("return @./merge(pr=pr);"));
@@ -957,8 +1070,8 @@ fn hand_off_without_arguments_is_an_error() {
 
 #[test]
 fn named_arguments_bind_in_any_order() {
-    clean(&with("", "interface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** d */\nexport default function f({ a, b }: Input) {\n  return @./tpl(b=a, a=b);\n}"));
-    clean(&with("", "interface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** d */\nexport default function f({ a, b }: Input) {\n  return @./tpl(a=a, b=b);\n}"));
+    clean(&with("", "import { tpl } from \"./tpl\";\n\ninterface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** d */\nexport default function f({ a, b }: Input) {\n  return tpl(b=a, a=b);\n}"));
+    clean(&with("", "import { tpl } from \"./tpl\";\n\ninterface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** d */\nexport default function f({ a, b }: Input) {\n  return tpl(a=a, b=b);\n}"));
 }
 
 #[test]
@@ -1003,8 +1116,10 @@ fn missing_named_argument_is_an_error() {
     expect_diag(
         &with(
             TPL_IMPORT,
-            r#"/** d */
-export default function f() { return @./tpl(b=`only two`) }"#,
+            r#"import { tpl } from "./tpl";
+
+/** d */
+export default function f() { return tpl(b=`only two`) }"#,
         ),
         Severity::Error,
         "missing argument `a` in call to `@./tpl`; write `a=value`",
@@ -1019,7 +1134,7 @@ fn hand_off_arguments_to_a_function_without_strings_are_an_error() {
         "`@./other` takes no arguments; return it without a call",
     );
     // A bare reference needs no arguments, so this one is clean.
-    clean("/** d */\nexport default function f() {\n  return @./other;\n}");
+    clean("import { other } from \"./other\";\n\n/** d */\nexport default function f() {\n  return other;\n}");
 }
 
 #[test]
@@ -1188,10 +1303,69 @@ fn struct_file_rules() {
 fn all_string_body_that_is_a_hand_off_is_a_normal_function() {
     // All parameters are `string` but the body is not one template literal, so `b` is an input, not a template parameter.
     expect_diag(
-        "/** d */\nexport default function f(\n  /** A */ a: string,\n  /** B */ b: string,\n) {\n  return @./merge(pr=a);\n}",
+        "import { merge } from \"./merge\";\n\n/** d */\nexport default function f(\n  /** A */ a: string,\n  /** B */ b: string,\n) {\n  return merge(pr=a);\n}",
         Severity::Warning,
         "unused parameter `b`",
     );
+}
+
+/// A function that takes a callback `then` with a `string` `pr`, and runs `body`.
+fn with_callback(body: &str) -> String {
+    format!(
+        "interface Input {{\n  /** The PR. */\n  pr: string;\n  /** Where to go when done. */\n  then: @;\n}}\n/** F. */\nexport default function f({{ pr, then }}: Input) {{\n{body}\n}}\n"
+    )
+}
+
+fn errors_of(src: &str) -> Vec<String> {
+    check_src(src).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect()
+}
+
+#[test]
+fn a_callback_is_returned_and_passed_on() {
+    let src = with_callback("  return @./handle(pr=pr, then=then);");
+    assert!(check_src(&src).is_empty(), "{:?}", check_src(&src));
+    let src = with_callback("  return then;");
+    assert!(errors_of(&src).is_empty(), "{:?}", check_src(&src));
+}
+
+#[test]
+fn a_reference_is_passed_to_a_callback_parameter() {
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=`p`, then=@./after);\n}\n";
+    assert!(check_src(src).is_empty(), "{:?}", check_src(src));
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=`p`, then=@./missing);\n}\n";
+    assert_eq!(errors_of(src), vec!["cannot find function `@./missing`".to_string()]);
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=`p`, then=@./merge);\n}\n";
+    assert_eq!(errors_of(src), vec!["`@./merge` takes 1 argument, got 0; pass `pr`".to_string()]);
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=`p`, then=`text`);\n}\n";
+    assert_eq!(errors_of(src), vec!["`then` is a callback; pass a reference like `then=@./name`".to_string()]);
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=@./after, then=@./after);\n}\n";
+    assert_eq!(errors_of(src), vec!["`@./after` is a reference; only a callback (`@`) parameter takes one".to_string()]);
+}
+
+#[test]
+fn a_missing_callback_argument_is_an_error() {
+    let src = "/** F. */\nexport default function f() {\n  return @./handle(pr=`p`);\n}\n";
+    assert_eq!(errors_of(src), vec!["missing argument `then` in call to `@./handle`; write `then=value`".to_string()]);
+}
+
+#[test]
+fn an_unused_callback_warns() {
+    let src = with_callback("  return `Merge ${pr}.`;");
+    expect_diag(&src, Severity::Warning, "unused parameter `then`");
+}
+
+#[test]
+fn a_callback_is_not_a_value() {
+    let used = "`then` is a callback; return it (`return then;`) or pass it to a callback parameter";
+    for body in [
+        "  if (then) {\n    return `a`;\n  }\n  return `b ${pr}`;",
+        "  return `Merge ${pr}, then ${then}.`;",
+        "  return @./merge(pr=then);",
+    ] {
+        assert_eq!(errors_of(&with_callback(body)), vec![used.to_string()], "{body}");
+    }
+    let src = with_callback("  return pr;");
+    assert_eq!(errors_of(&src), vec!["`pr` is not a callback; only a callback (`@`) parameter is returned by name".to_string()]);
 }
 
 /// The blank-line warnings of one function source: each message, with the text it points at.
@@ -1283,8 +1457,8 @@ fn an_await_request_line_above_an_if_needs_an_empty_line_before_it() {
 
 #[test]
 fn await_of_a_function_with_its_arguments_is_clean() {
-    clean("/** F. */\nexport default async function f(\n  /** The PR. */\n  pr: string,\n) {\n  /** Merged? */\n  const ok: boolean = await @./merge(pr=pr);\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n");
-    clean("/** F. */\nexport default async function f() {\n  /** Done? */\n  const ok: boolean = await @./other;\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n");
+    clean("import { merge } from \"./merge\";\n\n/** F. */\nexport default async function f(\n  /** The PR. */\n  pr: string,\n) {\n  /** Merged? */\n  const ok: boolean = await merge(pr=pr);\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n");
+    clean("import { other } from \"./other\";\n\n/** F. */\nexport default async function f() {\n  /** Done? */\n  const ok: boolean = await other;\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n");
 }
 
 #[test]
@@ -1302,6 +1476,155 @@ fn await_reports_each_error_of_a_call_with_return() {
     for (line, part) in cases {
         expect_diag(&src(line), Severity::Error, part);
     }
-    let sync = "/** F. */\nexport default function f() {\n  /** Done? */\n  const ok: boolean = await @./other;\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n";
+    let sync = "import { other } from \"./other\";\n\n/** F. */\nexport default function f() {\n  /** Done? */\n  const ok: boolean = await other;\n\n  if (ok) {\n    return `yes`;\n  }\n\n  return `no`;\n}\n";
     expect_diag(sync, Severity::Error, "`await` needs `export default async function`");
+}
+
+#[test]
+fn a_literal_of_the_right_type_is_a_typed_argument() {
+    clean(&review_caller("pr=pr, big=true, ci=\"green\"").replace("  return", "  if (big || ci === \"red\") {\n    return `x`;\n  }\n\n  return"));
+    let blue = check_src(&review_caller("pr=pr, big=big, ci=\"blue\""));
+    let msg = "`blue` is not a member of `ci` of `@./review`; members are `green`, `red`";
+    assert!(blue.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{blue:?}");
+    assert!(!blue.iter().any(|d| d.message.contains("backticks")), "{blue:?}");
+    expect_diag(&review_caller("pr=pr, big=big, ci=true"), Severity::Error, "unknown parameter `true`");
+    expect_diag(&review_caller("pr=pr, big=\"green\", ci=ci"), Severity::Error, "`big` of `@./review` is `boolean`");
+}
+
+#[test]
+fn a_bare_hand_off_back_to_a_function_with_a_boolean_is_a_missing_typed_argument() {
+    let src = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
+    let diags = check_src(src);
+    assert!(
+        diags.iter().any(|d| d.severity == MISSING_TYPED_ARG && d.message.contains("`@./typed` takes 1 argument, got 0; pass `ok`")),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn true_and_false_are_not_names() {
+    let param = "/** F. */\nexport default function f(/** Ok? */ true: boolean) {\n  return `b`;\n}\n";
+    expect_diag(param, Severity::Error, "`true` is a boolean literal; pick another name");
+    let answer = "/** F. */\nexport default async function f() {\n  /** Ok? */\n  const false: boolean = await request(`Ask.`);\n  return `b`;\n}\n";
+    expect_diag(answer, Severity::Error, "`false` is a boolean literal; pick another name");
+}
+
+/// A function with a struct parameter of two boolean fields `a` and `b`, and `body` as its statements.
+fn two(body: &str) -> String {
+    format!(
+        "interface Input {{\n  /** A */\n  a: boolean;\n  /** B */\n  b: boolean;\n}}\n\n/** F. */\nexport default function f({{ a, b }}: Input) {{\n{body}\n}}\n"
+    )
+}
+
+#[test]
+fn boolean_const_is_clean() {
+    clean(&two(
+        "  const both = a && b;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn duplicate_const_name() {
+    let src = two("  const both = a && b;\n  const both = a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "duplicate name `both`");
+}
+
+#[test]
+fn const_shadowing_a_parameter() {
+    let src = two("  const a = b;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(&src, Severity::Error, "`a` shadows a parameter");
+}
+
+#[test]
+fn const_used_before_its_declaration() {
+    let src = two("  if (both) {\n    return `yes`;\n  }\n  const both = a && b;\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Error,
+        "`both` is used before it is declared",
+    );
+}
+
+#[test]
+fn const_of_a_union_needs_a_comparison() {
+    let src = "/** F. */\nexport default function f(\n  /** Which? */\n  kind: \"a\" | \"b\",\n) {\n  const same = kind;\n  if (same) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    expect_diag(
+        src,
+        Severity::Error,
+        "union parameter `kind` needs a comparison",
+    );
+}
+
+#[test]
+fn unused_const_is_a_warning() {
+    expect_diag(
+        &two("  const both = a && b;\n  return `no`;"),
+        Severity::Warning,
+        "unused const `both`",
+    );
+}
+
+#[test]
+fn three_operands_in_an_if_warn() {
+    let src = two("  if ((a && b) || a) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn three_operands_in_a_const_value_warn() {
+    let src =
+        two("  const both = (a && b) || a;\n  if (both) {\n    return `yes`;\n  }\n  return `no`;");
+    expect_diag(
+        &src,
+        Severity::Warning,
+        "this condition has 3 operands; the limit is 2",
+    );
+}
+
+#[test]
+fn negation_does_not_count_as_an_operand() {
+    clean(&two(
+        "  if (!(a || b)) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn two_operands_in_an_if_are_clean() {
+    clean(&two(
+        "  if (a && b) {\n    return `yes`;\n  }\n  return `no`;",
+    ));
+}
+
+#[test]
+fn a_const_declared_twice_is_a_duplicate_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** B? */\n  const b = a;\n  /** B again? */\n  const b = a;\n  if (b) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "duplicate name `b`";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_named_like_a_parameter_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** A again? */\n  const a = a;\n  if (a) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`a` shadows a parameter; pick another name";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_const_used_before_its_declaration_is_an_error() {
+    let src = "/** F. */\nexport default function f(/** A? */ a: boolean) {\n  /** First? */\n  const first = second;\n  /** Second? */\n  const second = a;\n  if (first) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let diags = check_src(src);
+    let msg = "`second` is used before it is declared";
+    assert!(diags.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{diags:?}");
+}
+
+#[test]
+fn a_bad_request_budget_is_an_error() {
+    let src = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    expect_diag(src, Severity::Error, "Units: s, m (or min), h, d, w");
 }
