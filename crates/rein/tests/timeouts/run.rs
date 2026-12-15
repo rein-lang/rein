@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use std::thread::sleep;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// A program folder with `main.rein`, which the test removes at its end. Returns the path of the file.
 fn program(tag: &str, main: &str) -> PathBuf {
@@ -80,7 +80,7 @@ fn a_run_past_its_budget_ends_with_exit_124_and_every_later_call_repeats_it() {
     let (code, answered) = rein(&saved, &["answer", &run, "main.ready=true"]);
     assert_eq!(code, 124, "{answered}");
     assert_eq!(answered["kind"], "timeout", "{answered}");
-    fs::remove_dir_all(saved).unwrap();
+    let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
@@ -93,7 +93,7 @@ fn an_answer_after_the_budget_is_not_taken() {
     let (code, late) = rein(&saved, &["answer", &run, "main.ready=true"]);
     assert_eq!(code, 124, "{late}");
     assert_eq!(late["kind"], "timeout", "{late}");
-    fs::remove_dir_all(saved).unwrap();
+    let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
@@ -106,7 +106,7 @@ fn a_request_budget_passes_from_the_moment_the_request_is_returned() {
     let (code, timed) = rein(&saved, &["status", &run]);
     assert_eq!(code, 124, "{timed}");
     assert_eq!(timed["budget"], "request main.ready", "{timed}");
-    fs::remove_dir_all(saved).unwrap();
+    let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
@@ -119,7 +119,7 @@ fn a_run_with_no_limit_keeps_waiting() {
     sleep(Duration::from_millis(1_200));
     let (code, still) = rein(&saved, &["status", &run]);
     assert_eq!(code, 3, "{still}");
-    fs::remove_dir_all(saved).unwrap();
+    let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
@@ -137,6 +137,125 @@ fn a_run_saved_without_a_start_never_times_out() {
     sleep(Duration::from_millis(1_200));
     let (code, still) = rein(&saved, &["status", &run]);
     assert_eq!(code, 3, "{still}");
-    fs::remove_dir_all(saved).unwrap();
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// `rein` with `args`, `env` set, and `stdin` written to it. Returns the exit code, and the JSON it prints on stdout.
+fn rein_with(saved: &Path, env: &[(&str, &str)], args: &[&str], stdin: &str) -> (i32, Value) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rein"));
+    command
+        .env("REIN_RUNS_DIR", "")
+        .env("REIN_SAVED_RUNS_DIR", saved)
+        .env("REIN_HOME", examples.join("no-user-programs"))
+        .env("REIN_SYSTEM_DIRS", "")
+        .envs(env.iter().copied())
+        .current_dir(&examples)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"));
+    (out.status.code().unwrap_or(-1), value)
+}
+
+#[test]
+fn the_flag_sets_the_run_budget_and_zero_removes_it() {
+    let file = program("flag", ONE_SECOND);
+    let saved = saved_dir("flag");
+    // `--timeout 5s` overrides the 1s annotation of `main`.
+    let (code, first) = rein(&saved, &["start", file.to_str().unwrap(), "--timeout", "5s"]);
+    assert_eq!(code, 3, "{first}");
+    assert_eq!(first["clock"]["limit_s"], 5, "{first}");
+    // `--timeout 0` means no limit for that run.
+    let (code, none) = rein(&saved, &["start", file.to_str().unwrap(), "--timeout", "0"]);
+    assert_eq!(code, 3, "{none}");
+    assert!(none.get("clock").is_none(), "{none}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_environment_sets_the_budget_and_the_flag_wins_over_it() {
+    let file = program("env", NO_LIMIT);
+    let saved = saved_dir("env");
+    let env = [("REIN_TIMEOUT", "2s")];
+    let (_, from_env) = rein_with(&saved, &env, &["start", file.to_str().unwrap()], "");
+    assert_eq!(from_env["clock"]["limit_s"], 2, "{from_env}");
+    let (_, from_flag) = rein_with(&saved, &env, &["start", file.to_str().unwrap(), "--timeout", "7s"], "");
+    assert_eq!(from_flag["clock"]["limit_s"], 7, "{from_flag}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_budget_that_does_not_read_is_refused_with_the_units() {
+    let file = program("bad", ONE_SECOND);
+    let saved = saved_dir("bad");
+    let (code, bad) = rein(&saved, &["start", file.to_str().unwrap(), "--timeout", "soon"]);
+    assert_eq!(code, 1, "{bad}");
+    assert!(bad["message"].as_str().unwrap().contains("Units: s, m (or min), h, d, w"), "{bad}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_stateless_step_sends_its_clock_back_and_times_out() {
+    let file = program("stateless", ONE_SECOND);
+    let saved = saved_dir("stateless");
+    let path = file.to_str().unwrap();
+    // The first call starts the clock; the reply carries it.
+    let (code, first) = rein_with(&saved, &[], &["step", path, "--timeout", "1s", "--json"], "");
+    assert_eq!(code, 0, "{first}");
+    let clock = first["clock"].clone();
+    assert_eq!(clock["limit_ms"], 1000, "{first}");
+
+    sleep(Duration::from_millis(1_200));
+    // The caller sends the clock back with its request. The budget has passed, so the step is a timeout.
+    let request = json!({"flow": path, "clock": clock}).to_string();
+    let (code, late) = rein_with(&saved, &[], &["step", "--stdin"], &request);
+    assert_eq!(code, 124, "{late}");
+    assert_eq!(late["kind"], "timeout", "{late}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_live_run_that_waits_for_input_ends_at_its_budget() {
+    use std::process::{Command as Cmd, Stdio};
+    let file = program("live", ONE_SECOND);
+    let saved = saved_dir("live");
+    // The stdin pipe stays open and sends nothing, so only the budget can end the run.
+    let mut child = Cmd::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIN_RUNS_DIR", "")
+        .env("REIN_SAVED_RUNS_DIR", &saved)
+        .args(["run", file.to_str().unwrap(), "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(6) {
+            child.kill().unwrap();
+            let mut out = String::new();
+            std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+            panic!("the run did not end at its budget; it printed: {out}");
+        }
+        sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(124));
+    drop(child.stdin.take());
+    let _ = fs::remove_dir_all(saved);
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

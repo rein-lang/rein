@@ -116,3 +116,23 @@ fn run_limit_takes_the_flag_then_the_environment_then_the_annotation() {
     let open = waiting("0");
     assert_eq!(run_limit(&open, "main", None, None).unwrap(), None);
 }
+
+#[test]
+fn a_hand_off_to_a_shorter_budget_binds_the_whole_run() {
+    // `main` allows 10s and hands off to `child`, which allows 1s. The child's budget is the earliest deadline.
+    let main = "/** Start. */\n@timeout(\"10s\")\nexport default function main() {\n  return @./child;\n}\n";
+    let child = "/** Ask. */\n@timeout(\"1s\")\nexport default async function child() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    let project = Project::from_sources(
+        PathBuf::from("/p"),
+        vec![(PathBuf::from("/p/main.rein"), main.to_string()), (PathBuf::from("/p/child.rein"), child.to_string())],
+    );
+    let answers = Answers::new();
+    let first = step_of(&project, &answers);
+    assert!(matches!(&first, StepResponse::Request { function, .. } if function == "child"), "{first:?}");
+    let mut clock = Clock::start(0, Some(10_000));
+    assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 0).is_none());
+    assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 999).is_none());
+    let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
+    let StepResponse::Timeout { budget, .. } = timeout else { panic!("not a timeout") };
+    assert_eq!(budget, "function child");
+}

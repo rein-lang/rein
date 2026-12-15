@@ -101,6 +101,19 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to --answer f
 
 A call follows each reference in the same call. The `trace` lists the functions it visited. For a `question` or a `request`, the agent asks the user or does the step, adds the key to its answers, and steps again. Without `--json`, `rein step` prints plain text. `rein eval` evaluates one function, for debugging. The protocol and exit codes are in [spec.md section 11](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec/stepping.md#11-stepping-agent-interface).
 
+## Time budgets
+
+A program sets how long its `main` may run, from start to finish. Put `@timeout` above `export default function`:
+
+```ts
+@timeout("10m")
+export default function main() { ... }
+```
+
+`@timeout(0)` means no limit. `rein check` warns when `main` has no `@timeout`, and `rein migrate timeouts` adds `@timeout(0)` to each program that has none. A function may carry its own `@timeout`. A wait takes one too: ``await request(`...`, { timeout: "3m" })``. Durations read as `30s`, `10m`, `1h30m`, `2d` or `1w`.
+
+The clock is wall time. It never pauses, so agent work, CI waits and owner answers all count, and no call extends it. `--timeout DURATION` on `rein start`, `rein step` and `rein run`, or `REIN_TIMEOUT`, replaces the `@timeout` of `main` for one run. A run past its budget ends with exit code 124 and `"kind":"timeout"`. Each later call of that run gives the same timeout. A run saved before budgets has no limit.
+
 ## Homebrew
 
 ```sh

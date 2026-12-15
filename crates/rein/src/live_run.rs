@@ -28,15 +28,19 @@ pub struct Run {
 
 impl Run {
     pub fn start(project: Project, entry: String) -> Run {
-        Run::start_with(project, entry, BTreeMap::new())
+        Run::start_with(project, entry, BTreeMap::new(), None)
     }
 
-    /// Starts a run with the `--input` values of the entry function.
-    pub fn start_with(project: Project, entry: String, inputs: BTreeMap<String, String>) -> Run {
-        // The `@timeout` of the entry is the run's budget. A broken annotation is an error step, which no budget binds.
-        let limit = clock::run_limit(&project, &entry, None, None).unwrap_or(None);
+    /// Starts a run with the `--input` values of the entry function. `timeout` is the `--timeout` text, or `None` for
+    /// `REIN_TIMEOUT`, else the `@timeout` of the entry. A budget that does not read is an error step.
+    pub fn start_with(project: Project, entry: String, inputs: BTreeMap<String, String>, timeout: Option<&str>) -> Run {
+        let env = std::env::var("REIN_TIMEOUT").ok();
+        let limit = clock::run_limit(&project, &entry, timeout, env.as_deref());
         let request = StepRequest { version: PROTOCOL_VERSION, entry, answers: Answers::new(), flow: None, inputs, walk: false };
-        let last = step(&project, &request);
+        let (last, limit) = match limit {
+            Ok(limit) => (step(&project, &request), limit),
+            Err(message) => (invalid_request(message), None),
+        };
         let mut run = Run { project, request, last, clock: Clock::start(now_ms(), limit) };
         run.check();
         run
@@ -103,7 +107,7 @@ fn now_ms() -> u64 {
 const RUN_ID: &str = "run-1";
 
 /// `rein run`: writes one step per line and reads one answer per line, until the flow ends.
-pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, input: Vec<String>, json: bool) -> u8 {
+pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, input: Vec<String>, timeout: Option<String>, json: bool) -> u8 {
     let program = flow.clone();
     let (project, default_entry) = match load_flow(root, flow) {
         Ok(found) => found,
@@ -122,7 +126,7 @@ pub fn run(flow: Option<String>, root: Option<PathBuf>, entry: Option<String>, i
             return exit_code(&response);
         }
     };
-    let mut run = Run::start_with(project, entry.clone(), inputs);
+    let mut run = Run::start_with(project, entry.clone(), inputs, timeout.as_deref());
     let mut log = Log::process("run");
     log.start(Some(RUN_ID), program.as_deref(), &entry, run.last());
     let code = drive(&mut run, &mut log, json);

@@ -177,6 +177,8 @@ struct Run {
     /// The message of the last error step, or none.
     error: Option<String>,
     stopped: bool,
+    /// A budget passed; the run ended with a timeout.
+    timed_out: bool,
     answers: Map<String, Value>,
     inputs: Value,
     events: Vec<Value>,
@@ -193,6 +195,7 @@ impl Run {
             step: Value::Null,
             error: None,
             stopped: false,
+            timed_out: false,
             answers: Map::new(),
             inputs: json!({}),
             events: Vec::new(),
@@ -212,7 +215,9 @@ impl Run {
 
     /// `error` when no step has been good yet and the last step was an error.
     fn status(&self) -> &'static str {
-        if self.stopped {
+        if self.timed_out {
+            "timeout"
+        } else if self.stopped {
             "stopped"
         } else if self.step["kind"] == "done" {
             "done"
@@ -312,7 +317,7 @@ fn event_runs(lines: &[Value]) -> Vec<Run> {
         let (Some(id), Some(event)) = (v["run"].as_str(), v["event"].as_str()) else {
             continue;
         };
-        if !matches!(event, "start" | "answer" | "stop") {
+        if !matches!(event, "start" | "answer" | "stop" | "timeout") {
             continue;
         }
         let run = run_named(&mut runs, id, ts_of(v));
@@ -332,6 +337,7 @@ fn event_runs(lines: &[Value]) -> Vec<Run> {
                 }
                 run.see_step(&v["step"]);
             }
+            "timeout" => run.timed_out = true,
             _ => run.stopped = true,
         }
     }
