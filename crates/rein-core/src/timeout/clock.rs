@@ -108,7 +108,13 @@ fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepRespons
     if let Some(limit) = clock.limit_ms {
         budgets.push(("run".to_string(), started, limit));
     }
+    // The owner of the key the run waits on, such as `main.b>wait` for `main.b>wait.ok`.
+    let waiting = step.asked().and_then(|key| key.rsplit_once('.')).map_or("", |(owner, _)| owner);
     for (owner, _) in owners(project, entry, answers) {
+        // A call that has returned is not waiting: its budget ends with it, so it does not bind a later call.
+        if owner.contains(CALL) && waiting != owner && !waiting.starts_with(&format!("{owner}.")) {
+            continue;
+        }
         let function = owner.rsplit_once(CALL).map_or(owner.as_str(), |(_, f)| f);
         let Some(limit) = project.get(function).and_then(|sf| sf.function.timeout.as_ref()).and_then(budget_ms) else {
             continue;
