@@ -1268,7 +1268,7 @@ fn program_hand_off_passes_every_parameter() {
             "missing argument `task` in call to `@pr-handling/main`; write `task=value`",
         ]
     );
-    let main = "/** Handler. */\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Draft? */\n  const draft: boolean = await request(`Read the PR.`);\n  /** Task? */\n  const task: \"review\" | \"merge\" = await request(`Pick a task.`);\n  return @pr-handling/main(pr=pr, draft=draft, task=task);\n}\n";
+    let main = "/** Handler. */\n@timeout(0)\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Draft? */\n  const draft: boolean = await request(`Read the PR.`);\n  /** Task? */\n  const task: \"review\" | \"merge\" = await request(`Pick a task.`);\n  return @pr-handling/main(pr=pr, draft=draft, task=task);\n}\n";
     let full = crate::program_fixture::with_main(main.to_string());
     // The `@pr-handling/main` deprecation is not what this test checks.
     let rest: Vec<_> = full.check()["main"].iter().filter(|d| !d.is_deprecated()).cloned().collect();
@@ -1342,4 +1342,23 @@ fn a_dispatched_call_warns_only_for_its_own_phase() {
     let two = phase_project("two").check().remove("main").unwrap();
     assert!(has(&two, Severity::Warning, "`got` can be `s`, which `@./pick` answers"), "{two:?}");
     assert!(!has(&two, Severity::Warning, "can be `t`"), "{two:?}");
+}
+
+fn main_only(src: &str) -> Vec<Diagnostic> {
+    let project = Project::from_sources(PathBuf::from("/p"), vec![(PathBuf::from("/p/main.rein"), src.to_string())]);
+    project.check().remove("main").unwrap()
+}
+
+#[test]
+fn main_without_timeout_is_a_warning_and_timeout_zero_is_not() {
+    let plain = main_only("/** Hi. */\nexport default function main() {\n  return `hi`;\n}\n");
+    assert!(has(&plain, Severity::Warning, "`main` has no `@timeout`"), "{plain:?}");
+    let zero = main_only("/** Hi. */\n@timeout(0)\nexport default function main() {\n  return `hi`;\n}\n");
+    assert!(!has(&zero, Severity::Warning, "`main` has no `@timeout`"), "{zero:?}");
+}
+
+#[test]
+fn a_bad_timeout_is_an_error() {
+    let bad = main_only("/** Hi. */\n@timeout(\"10x\")\nexport default function main() {\n  return `hi`;\n}\n");
+    assert!(has(&bad, Severity::Error, "Units: s, m (or min), h, d, w"), "{bad:?}");
 }
