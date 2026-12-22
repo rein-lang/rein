@@ -2,6 +2,17 @@
 
 All notable changes to rein are listed here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.39] - 2026-12-22
+
+### Added
+
+- Typed callbacks: a `then: @` parameter takes a function from the caller, passed as `then=@./after` or `then=@program` (#34).
+- `rein step --clock JSON` carries the run clock across stateless calls. Text output prints a `clock:` line (#392).
+
+### Fixed
+
+- A stateless `rein step` answer after the run budget ends the run with reason `timeout`, exit 124, and a `{"event":"timeout"}` run-log line (#392, fixes #383).
+
 ## [0.1.38] - 2026-12-15
 
 ### Added
