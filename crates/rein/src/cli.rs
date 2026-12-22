@@ -250,10 +250,15 @@ fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, fl
     let response = clock::enforce(project, &request.entry, &request.answers, &response, &mut clock, &label, now).unwrap_or(response);
     // The key the run waits on, kept across a timeout or a failed call, so a late answer for it is refused next time.
     match &response {
-        StepResponse::Done { .. } => clock.asked = None,
+        StepResponse::Done { .. } => {
+            clock.asked = None;
+            clock.asked_budget = None;
+        }
         other if !other.is_timeout() => {
             if let Some(key) = other.asked() {
                 clock.asked = Some(key.to_string());
+                let budget = clock::ask_budget(project, &request.entry, &request.answers, other, &mut clock, now);
+                clock.asked_budget = budget;
             }
         }
         _ => {}

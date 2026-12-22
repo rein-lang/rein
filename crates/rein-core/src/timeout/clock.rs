@@ -33,6 +33,10 @@ pub struct Clock {
     /// so an answer that comes after the run budget passed is refused. `None` when the run waits on nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<String>,
+    /// The earliest budget that binds the step that asked `asked`, as (name, start, limit) in milliseconds. A late answer
+    /// is refused for any of them: the run, the function or the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_budget: Option<(String, u64, u64)>,
 }
 
 impl Clock {
@@ -72,25 +76,38 @@ pub fn enforce(
     now: u64,
 ) -> Option<StepResponse> {
     let key = step.asked()?.to_string();
-    let (budget, start, limit) = binding(project, entry, answers, step, clock, now).into_iter().min_by_key(|(_, s, l)| s + l)?;
+    let (budget, start, limit) = ask_budget(project, entry, answers, step, clock, now)?;
     if now < start + limit {
         return None;
     }
     Some(timeout_step(key, answers, budget, start, limit, now, label))
 }
 
-/// Refuses an answer that comes after the run budget passed. The answer is for the key in `clock.asked`, the key the
-/// run waited on at its last reply. The run ends: the answer is not taken. `None` when the answer is in time.
+/// The earliest budget that binds `step`, the step that asks for an answer, as (name, start, limit). Starts each budget
+/// that begins now, in `clock`. `None` when no budget binds.
+pub fn ask_budget(
+    project: &Project,
+    entry: &str,
+    answers: &Answers,
+    step: &StepResponse,
+    clock: &mut Clock,
+    now: u64,
+) -> Option<(String, u64, u64)> {
+    binding(project, entry, answers, step, clock, now).into_iter().min_by_key(|(_, s, l)| s + l)
+}
+
+/// Refuses an answer that comes after a budget that bound the step which asked for it. The answer is for the key in
+/// `clock.asked`. The run ends: the answer is not taken. `None` when the answer is in time.
 pub fn late_answer(clock: &Clock, answers: &Answers, label: &str, now: u64) -> Option<StepResponse> {
     let key = clock.asked.as_deref()?;
     if !answers.contains_key(key) {
         return None;
     }
-    let (start, limit) = (clock.started_at?, clock.limit_ms?);
+    let (budget, start, limit) = clock.asked_budget.clone()?;
     if now < start + limit {
         return None;
     }
-    Some(timeout_step(key.to_string(), answers, "run".to_string(), start, limit, now, label))
+    Some(timeout_step(key.to_string(), answers, budget, start, limit, now, label))
 }
 
 /// The timeout step of a budget that passed at `now`: its name, its limit and the time spent, for the key the run waits on.

@@ -207,3 +207,21 @@ fn each_call_of_a_function_gets_its_own_budget() {
     let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
     assert_eq!(budget.as_deref(), Some("function wait"));
 }
+
+#[test]
+fn a_late_answer_is_refused_for_the_request_budget_that_bound_the_asking_step() {
+    // The request's 3s budget starts at 0 and the run has no limit. An answer at 3000 is late, although the run is not.
+    let project = waiting("0");
+    let answers = Answers::new();
+    let first = step_of(&project, &answers);
+    let mut clock = Clock::start(0, None);
+    clock.asked = first.asked().map(str::to_string);
+    clock.asked_budget = ask_budget(&project, "main", &answers, &first, &mut clock, 0);
+    let key = clock.asked.clone().unwrap();
+    let mut late = answers.clone();
+    late.insert(key.clone(), "true".into());
+    let refused = late_answer(&clock, &late, "run r", 3_000).expect("refused");
+    let StepResponse::Error { budget, key: refused_key, .. } = refused else { panic!("not an error") };
+    assert_eq!((budget.as_deref(), refused_key.as_deref()), (Some("request main.ready"), Some(key.as_str())));
+    assert!(late_answer(&clock, &late, "run r", 2_999).is_none());
+}
