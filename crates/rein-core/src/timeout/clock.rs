@@ -29,12 +29,16 @@ pub struct Clock {
     /// When each function budget (`fn:<owner>`) and request budget (`req:<key>`) began, in milliseconds.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub starts: BTreeMap<String, u64>,
+    /// The key the run waited on at the last reply. A stateless caller sends its answer for this key with the clock,
+    /// so an answer that comes after the run budget passed is refused. `None` when the run waits on nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
 }
 
 impl Clock {
     /// A clock that starts at `now` with the run budget `limit_ms`.
     pub fn start(now: u64, limit_ms: Option<u64>) -> Clock {
-        Clock { started_at: Some(now), limit_ms, starts: BTreeMap::new() }
+        Clock { started_at: Some(now), limit_ms, ..Clock::default() }
     }
 
     /// The run's deadline in milliseconds since the epoch. `None` when the run has no limit or no start.
@@ -72,6 +76,25 @@ pub fn enforce(
     if now < start + limit {
         return None;
     }
+    Some(timeout_step(key, answers, budget, start, limit, now, label))
+}
+
+/// Refuses an answer that comes after the run budget passed. The answer is for the key in `clock.asked`, the key the
+/// run waited on at its last reply. The run ends: the answer is not taken. `None` when the answer is in time.
+pub fn late_answer(clock: &Clock, answers: &Answers, label: &str, now: u64) -> Option<StepResponse> {
+    let key = clock.asked.as_deref()?;
+    if !answers.contains_key(key) {
+        return None;
+    }
+    let (start, limit) = (clock.started_at?, clock.limit_ms?);
+    if now < start + limit {
+        return None;
+    }
+    Some(timeout_step(key.to_string(), answers, "run".to_string(), start, limit, now, label))
+}
+
+/// The timeout step of a budget that passed at `now`: its name, its limit and the time spent, for the key the run waits on.
+fn timeout_step(key: String, answers: &Answers, budget: String, start: u64, limit: u64, now: u64, label: &str) -> StepResponse {
     let elapsed = now - start;
     let what = if budget == "run" { label.to_string() } else { budget.clone() };
     let message = format!(
@@ -79,7 +102,7 @@ pub fn enforce(
         humantime::format_duration(Duration::from_millis(limit)),
         humantime::format_duration(Duration::from_millis(elapsed)),
     );
-    Some(StepResponse::Error {
+    StepResponse::Error {
         version: PROTOCOL_VERSION,
         message,
         key: Some(key),
@@ -90,7 +113,7 @@ pub fn enforce(
         budget: Some(budget),
         limit_s: Some(limit / 1000),
         elapsed_s: Some(elapsed / 1000),
-    })
+    }
 }
 
 /// When the first budget that binds `step` passes, in milliseconds since the epoch. `None` when no budget binds, so

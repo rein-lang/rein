@@ -114,6 +114,8 @@ export default function main() { ... }
 
 The clock is wall time. It never pauses, so agent work, CI waits and owner answers all count, and no call extends it. `--timeout DURATION` on `rein start`, `rein step` and `rein run`, or `REIN_TIMEOUT`, replaces the `@timeout` of `main` for one run. A run past its budget ends with exit code 124 and an error step with `"reason":"timeout"`. Each later call of that run gives the same timeout. A run saved before budgets has no limit.
 
+A stateless `rein step` keeps its clock only when the caller sends it back. Each reply has a `clock` (JSON, and a `clock:` line in text). Pass it with `--clock '<json>'` (or in the `--stdin` request). An answer sent after the budget passed is not taken. A call without the clock has no run budget.
+
 ## Homebrew
 
 ```sh

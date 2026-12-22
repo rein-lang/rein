@@ -108,7 +108,7 @@ fn zero_is_no_limit_and_a_run_without_a_start_never_times_out() {
     let mut open = Clock::start(0, None);
     assert!(enforce(&project, "main", &answers, &first, &mut open, "run r", u64::MAX / 2).is_none());
     // A run saved before clocks has no start, so no budget binds at all.
-    let mut old = Clock { started_at: None, limit_ms: Some(1), starts: BTreeMap::new() };
+    let mut old = Clock { started_at: None, limit_ms: Some(1), ..Clock::default() };
     assert!(enforce(&project, "main", &answers, &first, &mut old, "run r", 10_000).is_none());
 }
 
