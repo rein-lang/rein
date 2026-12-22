@@ -173,13 +173,18 @@ pub struct StepArgs {
     pub from_stdin: bool,
     /// The run budget of `--timeout`. It starts the clock of a first call only.
     pub timeout: Option<String>,
+    /// The clock of the last reply, as JSON, from `--clock`. Without it a call with answers has no run budget.
+    pub clock: Option<String>,
     pub json: bool,
 }
 
 pub fn step(args: StepArgs) -> u8 {
-    let StepArgs { entry, root, flow, answers, inputs, from_stdin, timeout, json } = args;
+    let StepArgs { entry, root, flow, answers, inputs, from_stdin, timeout, clock, json } = args;
     let (answers, inputs) = (answers.as_slice(), inputs.as_slice());
-    let built = build_timed_request(entry, answers, inputs, from_stdin);
+    let built = build_timed_request(entry, answers, inputs, from_stdin).and_then(|(request, given)| {
+        let flagged = clock.as_deref().map(|text| serde_json::from_str::<Clock>(text).map_err(|e| format!("invalid --clock: {e}"))).transpose()?;
+        Ok((request, given.or(flagged)))
+    });
     let flow = flow.or_else(|| built.as_ref().ok().and_then(|(r, _)| r.flow.clone()));
     let program = flow.clone().or_else(|| root.as_ref().map(|r| r.display().to_string()));
     let (request, response, clock) = match built {
@@ -206,6 +211,10 @@ pub fn step(args: StepArgs) -> u8 {
         }
     };
     run_log::step(&request, program.as_deref(), &response);
+    if response.is_timeout() {
+        // A stateless call has no run id, so the event names the program.
+        run_log::Log::process("run").timeout(program.as_deref().unwrap_or_default(), &response);
+    }
     let as_json = json || from_stdin;
     if as_json {
         // Every JSON step carries its clock, so the caller sends it back with its next answers.
@@ -214,6 +223,8 @@ pub fn step(args: StepArgs) -> u8 {
         println!("{value}");
     } else {
         print_step(&response, as_json);
+        // The clock as JSON, for `--clock` on the next call.
+        println!("clock: {}", serde_json::to_string(&clock).unwrap_or_default());
     }
     step_exit_code(&response)
 }
@@ -230,9 +241,28 @@ fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, fl
         None if request.answers.is_empty() => Clock::start(now, clock::run_limit(project, &request.entry, flag, env.as_deref())?),
         None => Clock::default(),
     };
-    let response = step_flow(project, request);
     let label = format!("program {}", request.entry);
+    // An answer that comes after the run budget passed is not taken, as a saved run does not take it.
+    let response = match clock::late_answer(&clock, &request.answers, &label, now) {
+        Some(late) => late,
+        None => step_flow(project, request),
+    };
     let response = clock::enforce(project, &request.entry, &request.answers, &response, &mut clock, &label, now).unwrap_or(response);
+    // The key the run waits on, kept across a timeout or a failed call, so a late answer for it is refused next time.
+    match &response {
+        StepResponse::Done { .. } => {
+            clock.asked = None;
+            clock.asked_budget = None;
+        }
+        other if !other.is_timeout() => {
+            if let Some(key) = other.asked() {
+                clock.asked = Some(key.to_string());
+                let budget = clock::ask_budget(project, &request.entry, &request.answers, other, &mut clock, now);
+                clock.asked_budget = budget;
+            }
+        }
+        _ => {}
+    }
     Ok((response, clock))
 }
 

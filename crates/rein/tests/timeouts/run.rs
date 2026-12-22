@@ -242,6 +242,50 @@ fn a_stateless_step_sends_its_clock_back_and_times_out() {
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
+/// A stateless walk over `ONE_SECOND` with `--answer`. The first call starts the clock with `timeout` and asks. The
+/// caller waits `wait`, then answers with the clock sent back by `--clock`. Returns the exit code and step of the answer.
+fn walk_with_answer(tag: &str, timeout: &str, wait: Duration) -> (i32, Value) {
+    walk_with_answer_on(tag, ONE_SECOND, timeout, wait)
+}
+
+/// The same walk as [`walk_with_answer`], over the program `source`.
+fn walk_with_answer_on(tag: &str, source: &str, timeout: &str, wait: Duration) -> (i32, Value) {
+    let file = program(tag, source);
+    let saved = saved_dir(tag);
+    let path = file.to_str().unwrap();
+    let (code, first) = rein_with(&saved, &[], &["step", path, "--timeout", timeout, "--json"], "");
+    assert_eq!(code, 0, "{first}");
+    let answer = format!("{}=true", first["key"].as_str().unwrap());
+    let clock = first["clock"].to_string();
+    sleep(wait);
+    let args = ["step", path, "--answer", answer.as_str(), "--clock", clock.as_str(), "--json"];
+    let second = rein_with(&saved, &[], &args, "");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    second
+}
+
+#[test]
+fn a_stateless_answer_within_the_budget_is_taken() {
+    let (code, second) = walk_with_answer("walk-in", "5s", Duration::ZERO);
+    assert_eq!(code, 0, "{second}");
+    assert_eq!(second["kind"], "done", "{second}");
+}
+
+#[test]
+fn a_stateless_answer_after_the_budget_ends_the_run_with_exit_124() {
+    let (code, late) = walk_with_answer("walk-late", "1s", Duration::from_millis(1_200));
+    assert_eq!(code, 124, "{late}");
+    assert_eq!(late["reason"], "timeout", "{late}");
+}
+
+#[test]
+fn a_stateless_answer_after_a_request_budget_ends_the_run_with_exit_124() {
+    let (code, late) = walk_with_answer_on("walk-request-late", REQUEST_ONE_SECOND, "0", Duration::from_millis(1_200));
+    assert_eq!(code, 124, "{late}");
+    assert_eq!(late["reason"], "timeout", "{late}");
+}
+
 #[test]
 fn a_failed_stateless_step_still_returns_the_clock() {
     let saved = saved_dir("failed");

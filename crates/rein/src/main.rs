@@ -155,6 +155,9 @@ enum Command {
         /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
+        /// The `clock` of the last reply, as JSON, sent back with its answers. Quote it. Without it, a call with answers has no run budget. Not with `--stdin`.
+        #[arg(long, value_name = "JSON", conflicts_with = "stdin")]
+        clock: Option<String>,
         /// Print the response as JSON.
         #[arg(long)]
         json: bool,
@@ -279,8 +282,8 @@ fn main() -> ExitCode {
             0
         }
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),
-        Command::Step { program, entry, root, flow, answer, input, stdin, timeout, json } => {
-            cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, json })
+        Command::Step { program, entry, root, flow, answer, input, stdin, timeout, clock, json } => {
+            cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, clock, json })
         }
         Command::Describe { function, root } => cli::describe(&function, root),
         Command::Graph { args } => graph::run(&args),
