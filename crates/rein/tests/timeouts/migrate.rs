@@ -34,8 +34,9 @@ fn migrate_timeouts_adds_timeout_zero_once_and_clears_the_warning() {
     fs::write(root.join("main.rein"), PLAIN).unwrap();
     let dir = root.to_str().unwrap();
 
-    // Before: the check warns that `main` has no `@timeout`.
+    // Before: the check fails because `main` has no `@timeout`.
     let before = rein(&["check", dir], &root);
+    assert_eq!(before.status.code(), Some(1));
     assert!(text(&before.stdout).contains("has no `@timeout`") || text(&before.stderr).contains("has no `@timeout`"));
 
     // `--check` lists the file and fails, and changes nothing.

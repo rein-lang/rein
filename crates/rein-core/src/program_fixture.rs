@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::flows::{Flow, Scope};
 use crate::project::{Linked, Project};
 
-const TARGET: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is the PR a draft? */\n  draft: boolean;\n  /** What to do. */\n  task: \"review\" | \"merge\";\n}\n/** Handle a PR. */\nexport default function main({ pr, draft, task }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Do ${task} on ${pr}.`;\n}\n";
+const TARGET: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is the PR a draft? */\n  draft: boolean;\n  /** What to do. */\n  task: \"review\" | \"merge\";\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft, task }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Do ${task} on ${pr}.`;\n}\n";
 
 /// A project whose `main(pr: string)` has `body`, and the linked program `pr-handling`, which takes `pr`,
 /// `draft` and `task`.

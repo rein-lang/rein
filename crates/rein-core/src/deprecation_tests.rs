@@ -14,7 +14,7 @@ fn project_of(files: &[(&str, &str)]) -> Project {
 }
 
 fn main_with(imports: &str, body: &str) -> String {
-    format!("{imports}\n/** Entry. */\nexport default function main() {{\n  {body}\n}}\n")
+    format!("{imports}\n/** Entry. */\n@timeout(0)\nexport default function main() {{\n  {body}\n}}\n")
 }
 
 const FIX: &str = "/** Fix CI. */\nexport default function fix() {\n  return `Fix the CI.`;\n}\n";
@@ -102,7 +102,7 @@ fn await_of_a_reference_gets_a_warning() {
     let tpl = "/** Template. */\nexport default function tpl(a: string) {\n  return `${a}`;\n}\n";
     let project = project_of(&[
         ("tpl", tpl),
-        ("main", "/** Entry. */\nexport default async function main() {\n  /** Pick? */\n  const x: string = await @./tpl(a=\"x\");\n  return `${x}`;\n}\n"),
+        ("main", "/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Pick? */\n  const x: string = await @./tpl(a=\"x\");\n  return `${x}`;\n}\n"),
     ]);
     assert_eq!(deprecations(&project).len(), 1);
 }
@@ -110,7 +110,7 @@ fn await_of_a_reference_gets_a_warning() {
 #[test]
 fn struct_reference_suggests_a_struct_import_with_the_declared_name() {
     let message = "/** A message. */\nexport default interface Msg {\n  /** Opening? */\n  opening: string;\n}\n";
-    let main = "/** Entry. */\nexport default function main({ opening }: @./message) {\n  return `${opening}`;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main({ opening }: @./message) {\n  return `${opening}`;\n}\n";
     let project = project_of(&[("message.struct", message), ("main", main)]);
     let msgs = deprecations(&project);
     assert_eq!(msgs.len(), 1, "{msgs:?}");
@@ -123,7 +123,7 @@ fn struct_reference_suggests_a_struct_import_with_the_declared_name() {
 
 #[test]
 fn unresolved_struct_reference_capitalizes_the_last_segment() {
-    let main = "/** Entry. */\nexport default function main({ opening }: @./ticket) {\n  return `${opening}`;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main({ opening }: @./ticket) {\n  return `${opening}`;\n}\n";
     let project = project_of(&[("main", main)]);
     let msgs = deprecations(&project);
     assert!(
@@ -175,7 +175,7 @@ fn named_import_use_is_not_a_deprecation() {
 #[test]
 fn at_inside_a_comment_or_doc_is_not_a_reference() {
     let main =
-        "/** See @./ci/fix for the old form. */\nexport default function main() {\n  // @./ci/fix\n  return `go`;\n}\n";
+        "/** See @./ci/fix for the old form. */\n@timeout(0)\nexport default function main() {\n  // @./ci/fix\n  return `go`;\n}\n";
     let project = project_of(&[("ci/fix", FIX), ("main", main)]);
     assert!(deprecations(&project).is_empty(), "{:?}", project.check()["main"]);
 }

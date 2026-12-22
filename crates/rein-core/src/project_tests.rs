@@ -22,7 +22,7 @@ fn temp_project(tag: &str) -> PathBuf {
     };
     write(
         "main.rein",
-        "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\nexport default function main() {\n  return mergePr;\n}\n",
+        "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return mergePr;\n}\n",
     );
     write(
         "merge_pr.rein",
@@ -96,7 +96,7 @@ fn check_one(src: &str) -> Vec<Diagnostic> {
         vec![
             (
                 root.join("main.rein"),
-                "import { f } from \"./f\";\n\n/** m */\nexport default function main() { return f }\n".to_string(),
+                "import { f } from \"./f\";\n\n/** m */\n@timeout(0)\nexport default function main() { return f }\n".to_string(),
             ),
             (root.join("f.rein"), src.to_string()),
         ],
@@ -110,7 +110,7 @@ fn template_only_used_in_a_nested_call_is_bound_and_reachable() {
     let project = Project::from_sources(
         root.clone(),
         vec![
-            (root.join("main.rein"), "import { tpl } from \"./tpl\";\n\n/** m */\nexport default function main() { return delegate(model=tpl(a=`x`), task=`task`) }\n".to_string()),
+            (root.join("main.rein"), "import { tpl } from \"./tpl\";\n\n/** m */\n@timeout(0)\nexport default function main() { return delegate(model=tpl(a=`x`), task=`task`) }\n".to_string()),
             (root.join("tpl.rein"), "/** t */\nexport default function tpl(\n  /** A */ a: string,\n) { return `Hi ${a}` }\n".to_string()),
         ],
     );
@@ -144,7 +144,7 @@ fn syntax_error_file_gets_no_cycle_warning() {
         vec![
             (
                 root.join("main.rein"),
-                "import { f } from \"./f\";\n\n/** m */\nexport default function main() { return f }\n".to_string(),
+                "import { f } from \"./f\";\n\n/** m */\n@timeout(0)\nexport default function main() { return f }\n".to_string(),
             ),
             (
                 root.join("f.rein"),
@@ -201,7 +201,7 @@ fn project_of(files: &[(&str, &str)]) -> Project {
     let root = PathBuf::from("/proj");
     let mut sources = vec![(
         root.join("main.rein"),
-        "/** m */\nexport default function main() { return `m` }\n".to_string(),
+        "/** m */\n@timeout(0)\nexport default function main() { return `m` }\n".to_string(),
     )];
     sources.extend(
         files
@@ -216,7 +216,7 @@ fn cycle_warns_on_every_return_on_the_cycle() {
     let project = project_of(&[
         (
             "main",
-            "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n",
+            "import { a } from \"./a\";\n\n/** m */\n@timeout(0)\nexport default function main() { return a }\n",
         ),
         (
             "a",
@@ -266,7 +266,7 @@ fn cycle_warns_on_every_return_on_the_cycle() {
 
 /// Cycle warnings of `files`, in a project whose `main` returns `@./a`.
 fn cycle_warnings_of(files: &[(&str, &str)]) -> BTreeMap<String, Vec<Diagnostic>> {
-    let mut all = vec![("main", "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n")];
+    let mut all = vec![("main", "import { a } from \"./a\";\n\n/** m */\n@timeout(0)\nexport default function main() { return a }\n")];
     all.extend_from_slice(files);
     project_of(&all).check()
 }
@@ -449,7 +449,7 @@ fn unreachable_function_is_a_warning() {
     let project = project_of(&[
         (
             "main",
-            "import { used } from \"./used\";\n\n/** m */\nexport default function main() { return used }\n",
+            "import { used } from \"./used\";\n\n/** m */\n@timeout(0)\nexport default function main() { return used }\n",
         ),
         (
             "used",
@@ -487,7 +487,7 @@ fn main_with_syntax_error_skips_reachability() {
         vec![
             (
                 root.join("main.rein"),
-                "/** m */\nexport default function main() { return )".to_string(),
+                "/** m */\n@timeout(0)\nexport default function main() { return )".to_string(),
             ),
             (
                 root.join("orphan.rein"),
@@ -613,7 +613,7 @@ fn find_root_walks_up_to_main() {
 #[test]
 fn template_called_from_main_is_reachable_and_drawn() {
     let project = project_of(&[
-        ("main", "import { tpl } from \"./tpl\";\n\n/** m */\nexport default function main(\n  /** C */ c: \"x\" | \"y\",\n) {\n  if (c === \"x\") { return tpl(a=`a`, b=`b`) } return tpl(b=`d`, a=`c`) \n}\n"),
+        ("main", "import { tpl } from \"./tpl\";\n\n/** m */\n@timeout(0)\nexport default function main(\n  /** C */ c: \"x\" | \"y\",\n) {\n  if (c === \"x\") { return tpl(a=`a`, b=`b`) } return tpl(b=`d`, a=`c`) \n}\n"),
         ("tpl", "/** t */\nexport default function tpl(\n  /** A */ a: string,\n  /** B */ b: string,\n) { return `${a} ${b}` }\n"),
     ]);
     let diags = project.check();
@@ -632,7 +632,7 @@ fn a_shared_struct_binds_in_every_function_that_names_it() {
     let ticket = "/** A ticket. */\nexport default interface Ticket {\n  /** Title. */\n  title: string;\n  /** VIP? */\n  vip: boolean;\n}\n";
     let a = "import { Ticket } from \"./ticket.struct\";\n\n/** A. */\nexport default function a({ title, vip }: Ticket) {\n  if (vip) { return `VIP ${title}` }\n  return `Plain ${title}`\n}\n";
     let b = "import { Ticket } from \"../ticket.struct\";\nimport { a } from \"../a\";\n\n/** B. */\nexport default function b({ vip, title }: Ticket) {\n  if (vip) { return `x` }\n  return a(title=title)\n}\n";
-    let m = "import { b } from \"./sub/b\";\n\n/** m */\nexport default function main() { return b(title=`t`) }\n";
+    let m = "import { b } from \"./sub/b\";\n\n/** m */\n@timeout(0)\nexport default function main() { return b(title=`t`) }\n";
     let project = project_of(&[
         ("ticket.struct", ticket),
         ("a", a),
@@ -739,7 +739,7 @@ fn flow_of(tag: &str, manifest: Option<&str>, long: &str) -> Project {
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("main.rein"),
-        "import { long } from \"./long\";\n\n/** m */\nexport default function main() { return long }\n",
+        "import { long } from \"./long\";\n\n/** m */\n@timeout(0)\nexport default function main() { return long }\n",
     )
     .unwrap();
     fs::write(root.join("long.rein"), long).unwrap();
@@ -840,7 +840,7 @@ fn unknown_program_is_an_error_naming_it() {
     assert_eq!(errors(&p), ["unknown program `pr-handlng`; run `rein list` to list programs"]);
     let unlinked = Project::from_sources(
         PathBuf::from("/p"),
-        vec![(PathBuf::from("/p/main.rein"), "/** M. */\nexport default function main() {\n  return @nope;\n}\n".into())],
+        vec![(PathBuf::from("/p/main.rein"), "/** M. */\n@timeout(0)\nexport default function main() {\n  return @nope;\n}\n".into())],
     );
     assert_eq!(errors(&unlinked), ["cannot find program `nope`; run `rein list` to list programs"]);
 }
@@ -1018,7 +1018,7 @@ fn a_function_with_one_caller_belongs_in_the_caller_folder() {
 #[test]
 fn a_function_called_only_by_the_entry_belongs_at_the_root() {
     let project = project_of(&[
-        ("main", "import { review } from \"./security/review\";\n\n/** m */\nexport default function main() { return review }\n"),
+        ("main", "import { review } from \"./security/review\";\n\n/** m */\n@timeout(0)\nexport default function main() { return review }\n"),
         ("security/review", "/** r */\nexport default function review() { return `ok` }\n"),
     ]);
     let warning = "`security/review` is only called by `main`; move it to `review.rein` so the folders show the process";
@@ -1029,7 +1029,7 @@ fn a_function_called_only_by_the_entry_belongs_at_the_root() {
 #[test]
 fn the_nesting_warning_says_a_move_changes_keys_and_not_program_references() {
     let project = project_of(&[
-        ("main", "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n"),
+        ("main", "import { a } from \"./a\";\n\n/** m */\n@timeout(0)\nexport default function main() { return a }\n"),
         ("a", "import { leaf } from \"./steps/leaf\";\n\n/** a */\nexport default function a() { return leaf }\n"),
         ("steps/leaf", "/** l */\nexport default function leaf() { return `ok` }\n"),
     ]);
@@ -1062,7 +1062,7 @@ fn a_named_import_of_a_missing_struct_gives_the_import_error_on_the_path() {
 #[test]
 fn two_callees_with_one_target_name_each_other_and_get_no_move() {
     let project = project_of(&[
-        ("main", "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n"),
+        ("main", "import { a } from \"./a\";\n\n/** m */\n@timeout(0)\nexport default function main() { return a }\n"),
         ("a", &branch("a", "@./x/leaf", "@./y/leaf")),
         ("x/leaf", "/** l */\nexport default function leaf() { return `x` }\n"),
         ("y/leaf", "/** l */\nexport default function leaf() { return `y` }\n"),
@@ -1081,7 +1081,7 @@ fn two_callees_with_one_target_name_each_other_and_get_no_move() {
 fn a_target_path_that_another_file_has_gives_no_warning() {
     // `x/leaf` belongs at `a/leaf`, but `a/leaf` is another function, so `x/leaf` cannot move there.
     let taken = project_of(&[
-        ("main", "import { a } from \"./a\";\n\n/** m */\nexport default function main() { return a }\n"),
+        ("main", "import { a } from \"./a\";\n\n/** m */\n@timeout(0)\nexport default function main() { return a }\n"),
         ("a", &branch("a", "@./x/leaf", "@./a/leaf")),
         ("a/leaf", "import { leaf as yLeaf } from \"../y/leaf\";\n\n/** l */\nexport default function leaf() { return yLeaf }\n"),
         ("x/leaf", "/** l */\nexport default function leaf() { return `x` }\n"),
@@ -1098,7 +1098,7 @@ fn a_caller_inside_the_function_folder_gives_no_nesting_warning() {
     // `x` has one caller, `x/y`, which sits in `x/`. Moving `x` to `x/y/x` would move `x/y` along, so the
     // warning would come back one level deeper each time.
     let project = project_of(&[
-        ("main", "import { y } from \"./x/y\";\n\n/** m */\nexport default function main() { return y }\n"),
+        ("main", "import { y } from \"./x/y\";\n\n/** m */\n@timeout(0)\nexport default function main() { return y }\n"),
         ("x/y", "import { x } from \"../x\";\n\n/** y */\nexport default function y() { return x }\n"),
         ("x", "/** x */\nexport default function x() { return `x` }\n"),
     ]);
@@ -1138,7 +1138,7 @@ fn a_path_the_loader_skips_is_never_a_nesting_target() {
     }
     // `pick` belongs in `target/`, a folder the loader skips, so it would drop out of the project.
     let project = project_of(&[
-        ("main", "import { target } from \"./target\";\n\n/** m */\nexport default function main() { return target }\n"),
+        ("main", "import { target } from \"./target\";\n\n/** m */\n@timeout(0)\nexport default function main() { return target }\n"),
         ("target", "import { pick } from \"./pick\";\n\n/** t */\nexport default function target() { return pick }\n"),
         ("pick", "/** p */\nexport default function pick() { return `p` }\n"),
     ]);
@@ -1156,10 +1156,10 @@ fn a_folder_with_its_own_main_is_never_a_nesting_target() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     };
-    write("main.rein", "import { x } from \"./x\";\n\n/** m */\nexport default function main() { return x }\n");
+    write("main.rein", "import { x } from \"./x\";\n\n/** m */\n@timeout(0)\nexport default function main() { return x }\n");
     write("x.rein", "import { pick } from \"./pick\";\n\n/** x */\nexport default function x() { return pick }\n");
     write("pick.rein", "/** p */\nexport default function pick() { return `p` }\n");
-    write("x/main.rein", "/** n */\nexport default function main() { return `n` }\n");
+    write("x/main.rein", "/** n */\n@timeout(0)\nexport default function main() { return `n` }\n");
     let project = Project::load(&root).unwrap();
     assert!(project.loads("pick") && !project.loads("x/pick") && project.loads("y/pick"));
     let (diags, target) = (project.check(), project.nest_target("pick"));
@@ -1182,7 +1182,7 @@ fn the_root_main_never_gets_a_nesting_warning() {
     write("rein.json", r#"{"entry": "start.rein"}"#);
     write("start.rein", "import { foo } from \"./foo\";\n\n/** s */\nexport default function start() { return foo }\n");
     write("foo.rein", "import { main } from \"./main\";\n\n/** f */\nexport default function foo() { return main }\n");
-    write("main.rein", "/** m */\nexport default function main() { return `m` }\n");
+    write("main.rein", "/** m */\n@timeout(0)\nexport default function main() { return `m` }\n");
     let project = Project::load(&root).unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(!has(&project.check()["main"], Severity::Warning, "only called by"), "{:?}", project.check()["main"]);
@@ -1209,7 +1209,7 @@ fn unknown_reachability_gives_no_nesting_warning() {
     // `u` and `v` only call each other. Reachability from main is unknown when main has a syntax error, and
     // also when main is missing. Neither case may tell `u` and `v` to move into each other's folder.
     let broken = project_of(&[
-        ("main", "import { u } from \"./u\";\n\n/** m */\nexport default function main() { return u"),
+        ("main", "import { u } from \"./u\";\n\n/** m */\n@timeout(0)\nexport default function main() { return u"),
         ("u", "import { v } from \"./v\";\n\n/** u */\nexport default function u() { return v }\n"),
         ("v", "import { u } from \"./u\";\n\n/** v */\nexport default function v() { return u }\n"),
     ]);
@@ -1240,7 +1240,7 @@ fn reachability_starts_at_the_entry_from_the_manifest() {
         fs::write(p, text).unwrap();
     };
     write("rein.json", r#"{"entry": "flow.rein"}"#);
-    write("main.rein", "/** m */\nexport default function main() { return `m` }\n");
+    write("main.rein", "/** m */\n@timeout(0)\nexport default function main() { return `m` }\n");
     write("flow.rein", "import { step } from \"./step\";\n\n/** f */\nexport default function flow() { return step }\n");
     write("step.rein", "/** s */\nexport default function step() { return `s` }\n");
     let project = Project::load(&root).unwrap();
@@ -1290,7 +1290,7 @@ fn callee_with_a_parse_error_reports_that_error_not_its_arity() {
     let project = Project::from_sources(
         root.clone(),
         vec![
-            (root.join("main.rein"), "import { other } from \"./other\";\n\n/** m */\nexport default function main() { return other(\"a\") }\n".to_string()),
+            (root.join("main.rein"), "import { other } from \"./other\";\n\n/** m */\n@timeout(0)\nexport default function main() { return other(\"a\") }\n".to_string()),
             (root.join("other.rein"), "/** d */\nexport default function other() { return `x`\n".to_string()),
         ],
     );
@@ -1302,7 +1302,7 @@ fn callee_with_a_parse_error_reports_that_error_not_its_arity() {
 /// `main` takes the answer of `ask`, which can be `a`, `b` or `c`. `handles` is the caller's `if` or `switch`.
 fn answer_union_project(handles: &str) -> crate::project::Project {
     crate::project_fixture::project(&[
-        ("main.rein", &format!("import {{ ask }} from \"./ask\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const pick: \"a\" | \"b\" | \"c\" = await ask;\n{handles}\n}}\n")),
+        ("main.rein", &format!("import {{ ask }} from \"./ask\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {{\n  /** Which? */\n  const pick: \"a\" | \"b\" | \"c\" = await ask;\n{handles}\n}}\n")),
         ("ask.rein", "/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"a\" | \"b\" | \"c\" = await request(`Pick one.`);\n  switch (state) {\n    case \"a\":\n      return `A.`;\n    case \"b\":\n      return `B.`;\n    case \"c\":\n      return `C.`;\n  }\n}\n"),
     ])
 }
@@ -1326,7 +1326,7 @@ fn an_answer_union_member_no_branch_names_is_a_warning() {
 /// `p` and `q` of its own union. `one` also answers `t`, and `two` also answers `s`.
 fn phase_project(phase: &str) -> crate::project::Project {
     crate::project_fixture::project(&[
-        ("main.rein", &format!("import {{ pick }} from \"./pick\";\n\n/** Entry. */\nexport default async function main() {{\n  /** Which? */\n  const got: \"p\" | \"q\" = await pick(phase=\"{phase}\");\n  switch (got) {{\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n  }}\n}}\n")),
+        ("main.rein", &format!("import {{ pick }} from \"./pick\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {{\n  /** Which? */\n  const got: \"p\" | \"q\" = await pick(phase=\"{phase}\");\n  switch (got) {{\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n  }}\n}}\n")),
         ("pick.rein", "import { one } from \"./one\";\nimport { two } from \"./two\";\n\ninterface Input {\n  /** Which phase? */\n  phase: \"one\" | \"two\";\n}\n\n/** Pick a phase. */\nexport default function pick({ phase }: Input) {\n  switch (phase) {\n    case \"one\":\n      return one;\n    case \"two\":\n      return two;\n  }\n}\n"),
         ("one.rein", "/** One. */\nexport default async function one() {\n  /** Which? */\n  const state: \"p\" | \"q\" | \"t\" = await request(`Pick one.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"q\":\n      return `Q.`;\n    case \"t\":\n      return `T.`;\n  }\n}\n"),
         ("two.rein", "/** Two. */\nexport default async function two() {\n  /** Which? */\n  const state: \"p\" | \"s\" = await request(`Pick two.`);\n  switch (state) {\n    case \"p\":\n      return `P.`;\n    case \"s\":\n      return `S.`;\n  }\n}\n"),
@@ -1350,11 +1350,11 @@ fn main_only(src: &str) -> Vec<Diagnostic> {
 }
 
 #[test]
-fn main_without_timeout_is_a_warning_and_timeout_zero_is_not() {
+fn main_without_timeout_is_an_error_and_timeout_zero_is_not() {
     let plain = main_only("/** Hi. */\nexport default function main() {\n  return `hi`;\n}\n");
-    assert!(has(&plain, Severity::Warning, "`main` has no `@timeout`"), "{plain:?}");
+    assert!(has(&plain, Severity::Error, "`main` has no `@timeout`"), "{plain:?}");
     let zero = main_only("/** Hi. */\n@timeout(0)\nexport default function main() {\n  return `hi`;\n}\n");
-    assert!(!has(&zero, Severity::Warning, "`main` has no `@timeout`"), "{zero:?}");
+    assert!(!has(&zero, Severity::Error, "`main` has no `@timeout`"), "{zero:?}");
 }
 
 #[test]
