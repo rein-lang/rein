@@ -221,7 +221,8 @@ fn a_late_answer_is_refused_for_the_request_budget_that_bound_the_asking_step() 
     let mut late = answers.clone();
     late.insert(key.clone(), "true".into());
     let refused = late_answer(&clock, &late, "run r", 3_000).expect("refused");
-    let StepResponse::Error { budget, key: refused_key, .. } = refused else { panic!("not an error") };
+    let StepResponse::Error { budget, key: refused_key, answers: listed, .. } = refused else { panic!("not an error") };
     assert_eq!((budget.as_deref(), refused_key.as_deref()), (Some("request main.ready"), Some(key.as_str())));
+    assert!(!listed.contains_key(&key), "the refused answer is listed");
     assert!(late_answer(&clock, &late, "run r", 2_999).is_none());
 }

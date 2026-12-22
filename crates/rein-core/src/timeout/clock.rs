@@ -107,7 +107,10 @@ pub fn late_answer(clock: &Clock, answers: &Answers, label: &str, now: u64) -> O
     if now < start + limit {
         return None;
     }
-    Some(timeout_step(key.to_string(), answers, budget, start, limit, now, label))
+    // The refused answer is not taken, so the timeout step does not list it.
+    let mut taken = answers.clone();
+    taken.remove(key);
+    Some(timeout_step(key.to_string(), &taken, budget, start, limit, now, label))
 }
 
 /// The timeout step of a budget that passed at `now`: its name, its limit and the time spent, for the key the run waits on.
