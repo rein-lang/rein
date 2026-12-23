@@ -127,7 +127,8 @@ fn npm_dir(global: bool) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays.
+/// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays. The one
+/// change: a `pnpm-workspace.yaml` with no top-level `blockExoticSubdeps` key gets [`EXOTIC_LINE`], and rein says so.
 /// shortcut: an existing settings file without the linker line keeps the hashed layout, add the line to fix it.
 fn write_settings(dir: &Path) -> Result<(), String> {
     let files = [
@@ -137,17 +138,24 @@ fn write_settings(dir: &Path) -> Result<(), String> {
     ];
     for (name, text) in files {
         let path = dir.join(name);
-        if !path.exists() {
-            fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        }
-    }
-    let path = dir.join("pnpm-workspace.yaml");
-    let old = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    if !old.lines().any(|l| l.trim_start().starts_with("blockExoticSubdeps:")) {
-        let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
-        fs::write(&path, format!("{old}{sep}{EXOTIC_LINE}")).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let text = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => text.to_string(),
+            Err(e) => return Err(settings_error("read", &path, &e)),
+            Ok(old) if name == "pnpm-workspace.yaml" && !old.lines().any(|l| l.starts_with("blockExoticSubdeps:")) => {
+                let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+                eprintln!("rein: added `{}` to {}, so pnpm installs peers you already installed", EXOTIC_LINE.trim(), path.display());
+                format!("{old}{sep}{EXOTIC_LINE}")
+            }
+            Ok(_) => continue,
+        };
+        fs::write(&path, text).map_err(|e| settings_error("write", &path, &e))?;
     }
     Ok(())
+}
+
+/// The one message for a settings file that rein cannot read or write, with what to do next.
+fn settings_error(verb: &str, path: &Path, e: &io::Error) -> String {
+    format!("cannot {verb} {}: {e}; check the permissions of the file and its folder", path.display())
 }
 
 fn fail(message: &str) -> u8 {
@@ -205,6 +213,10 @@ mod tests {
         fs::write(&workspace, "blockExoticSubdeps: true\n").unwrap();
         write_settings(&base).unwrap();
         assert_eq!(fs::read_to_string(&workspace).unwrap(), "blockExoticSubdeps: true\n");
+        // A nested key is not the top-level one.
+        fs::write(&workspace, "x:\n  blockExoticSubdeps: true\n").unwrap();
+        write_settings(&base).unwrap();
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "x:\n  blockExoticSubdeps: true\nblockExoticSubdeps: false\n");
         let _ = fs::remove_dir_all(&base);
     }
 
