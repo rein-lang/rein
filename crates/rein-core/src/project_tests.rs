@@ -1363,10 +1363,10 @@ fn a_bad_timeout_is_an_error() {
     assert!(has(&bad, Severity::Error, "Units: s, m (or min), h, d, w"), "{bad:?}");
 }
 
-#[test]
-fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
-    // `aa-asker` sorts before `zz-notes`, whose struct takes its field type from `review-handler`.
-    let home = std::env::temp_dir().join(format!("rein-core-chain-{}", std::process::id()));
+/// `copier` answers with the `Note` struct of `owner`, whose `findings` field takes its type from `types`. Returns
+/// whether that field's schema is bound in the copier's answer.
+fn chain_binds(copier: &str, owner: &str, types: &str) -> bool {
+    let home = std::env::temp_dir().join(format!("rein-core-chain-{copier}-{owner}-{types}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
@@ -1374,25 +1374,46 @@ fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
         fs::write(p, text).unwrap();
     };
     let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
-    write("review-handler/main.rein", entry);
-    write("review-handler/findings.schema.json", r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
-    write("zz-notes/main.rein", entry);
+    write(&format!("{types}/main.rein"), entry);
+    write(&format!("{types}/findings.schema.json"), r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
+    write(&format!("{owner}/main.rein"), entry);
     write(
-        "zz-notes/note.struct.rein",
-        "import { Findings } from \"review-handler/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n  /** The findings. */\n  findings: Findings;\n}\n",
+        &format!("{owner}/note.struct.rein"),
+        &format!("import {{ Findings }} from \"{types}/findings.schema\";\n\n/** A note. */\nexport default interface Note {{\n  /** One line. */\n  summary: string;\n  /** The findings. */\n  findings: Findings;\n}}\n"),
     );
-    write("aa-asker/main.rein", "import { Note } from \"zz-notes/note.struct\";\n\n/** Ask for a note. */\n@timeout(0)\nexport default async function main() {\n  /** The note. */\n  const n: Note = await request(`Write a note.`);\n  return `Post ${n.summary}.`;\n}\n");
-    write("aa-asker/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
-    write("root/main.rein", "import { Tag } from \"aa-asker/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n");
+    write(
+        &format!("{copier}/main.rein"),
+        &format!("import {{ Note }} from \"{owner}/note.struct\";\n\n/** Ask for a note. */\n@timeout(0)\nexport default async function main() {{\n  /** The note. */\n  const n: Note = await request(`Write a note.`);\n  return `Post ${{n.summary}}.`;\n}}\n"),
+    );
+    write(&format!("{copier}/tag.schema.json"), r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        &format!("import {{ Tag }} from \"{copier}/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {{\n  return `Tag ${{tag}}.`;\n}}\n"),
+    );
     let mut p = Project::load(&home.join("root")).unwrap();
     let programs = home.clone();
     p.link_programs(&move |name| {
         crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
     });
-    let asker = &p.linked("aa-asker").expect("aa-asker is linked").project;
+    let asker = &p.linked(copier).expect("the copier is linked").project;
     let note = asker.files["main"].function.answer_struct("n").expect("n has a struct").as_ref().expect("Note binds");
     let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
     let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
-    assert!(r.loaded.is_some(), "the review-handler schema binds through zz-notes");
+    let bound = r.loaded.is_some();
     fs::remove_dir_all(&home).unwrap();
+    bound
+}
+
+#[test]
+fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
+    for (copier, owner, types) in [
+        ("aa-asker", "zz-notes", "mm-types"),
+        ("zz-asker", "aa-notes", "mm-types"),
+        ("mm-asker", "aa-notes", "zz-types"),
+        ("aa-asker", "mm-notes", "zz-types"),
+        ("zz-asker", "mm-notes", "aa-types"),
+        ("mm-asker", "zz-notes", "aa-types"),
+    ] {
+        assert!(chain_binds(copier, owner, types), "{copier} copies {owner}'s Note, typed by {types}");
+    }
 }

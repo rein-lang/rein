@@ -395,14 +395,11 @@ impl Project {
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
-    /// program and then in this project. They need the linked programs, so they bind after the link. A struct can copy
-    /// another program's struct that itself waits for a third program, so the passes repeat once per program: each pass
-    /// binds one more link of the longest chain, whatever the name order.
+    /// program and then in this project. They need the linked programs, so they bind after the link.
     fn bind_program_types(&mut self) {
         let mut names: Vec<Option<String>> = self.programs.keys().cloned().map(Some).collect();
         names.push(None);
-        let passes = names.len();
-        for name in std::iter::repeat_n(names, passes).flatten() {
+        for name in names {
             let p = match &name {
                 Some(n) => match self.linked(n) {
                     Some(l) => &*l.project,
@@ -438,9 +435,14 @@ impl Project {
             for (answer, r) in param.into_iter().chain(answers) {
                 let StructRef::Ref(r) = &r else { continue };
                 let Some((program, rest)) = program_type_path(&r.value) else { continue };
-                // Read again on each pass: the owner's struct may have bound a field since the last pass.
-                let found = self.type_struct(p, program, rest).map(|(_, s)| s.clone());
-                structs.push((name.clone(), answer, found));
+                let bound = match &answer {
+                    None => f.input_struct.as_ref(),
+                    Some(a) => f.answer_struct(a),
+                };
+                if !matches!(bound, Some(Ok(_))) {
+                    let found = self.type_struct(p, program, rest).map(|(_, s)| s.clone());
+                    structs.push((name.clone(), answer, found));
+                }
             }
         }
         (schemas, structs)
