@@ -13,9 +13,15 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::missing_struct;
+use crate::imports::{missing_struct, program_type_path};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
+
+/// A schema import, by its file and path, and what it loads.
+type SchemaBinding = ((String, String), Result<Arc<UserSchema>, String>);
+
+/// A struct parameter (no answer name) or struct answer of a file, and the struct it names.
+type StructBinding = (String, Option<String>, Result<Struct, String>);
 
 /// The function every project starts from. It is `main.rein` at the project root.
 pub const ENTRY: &str = "main";
@@ -204,18 +210,18 @@ impl Project {
         project
     }
 
-    /// Loads each schema import: the `.schema.json` file that its import path names. This is the only place that
-    /// reads a schema file. The read happens once for each importing file, not once per project, so two files that
+    /// Loads each schema import: the `.schema.json` file that its import path names. This and the bind of the
+    /// schemas of other programs, after the link, are the only places that read a schema file. The read happens once for each importing file, not once per project, so two files that
     /// import the same schema each read it. Each schema type gets what its import loaded, so a check later in the
     /// run never reads the disk again.
     fn bind_schemas(&mut self) {
+        let mut loaded = Vec::new();
         for (name, sf) in &self.files {
             for import in sf.function.imports.iter().filter(|i| i.is_schema()) {
-                let loaded = load_schema(&self.root, name, &import.path.value);
-                self.schemas
-                    .insert((name.clone(), import.path.value.clone()), loaded);
+                loaded.push(((name.clone(), import.path.value.clone()), self.import_schema(self, name, &import.path.value)));
             }
         }
+        self.schemas.extend(loaded);
         let (schemas, files) = (&self.schemas, &mut self.files);
         for (name, sf) in files.iter_mut() {
             sf.function.for_each_input_mut(&mut |input| {
@@ -243,7 +249,10 @@ impl Project {
             for (answer, r) in param.into_iter().chain(answers) {
                 if let StructRef::Ref(r) = &r {
                     // A named import of the struct names the import form in its error. A `@` reference keeps its text.
-                    let named = f.imports.iter().find(|i| i.is_struct() && i.reference() == r.value);
+                    // A struct of another program names its own reason, such as a missing dependency.
+                    let named = f.imports.iter().find(|i| {
+                        i.is_struct() && i.reference() == r.value && program_type_path(&r.value).is_none()
+                    });
                     let bound = self.struct_for(name, &r.value).map(|(_, s)| s.clone());
                     let bound = bound.map_err(|reason| named.map_or(reason, missing_struct));
                     found.push((name.clone(), answer, bound));
@@ -281,6 +290,10 @@ impl Project {
     /// The struct that the parameter type `@<source>`, written in `from`, names: the `export default interface`
     /// of `<source>.struct.rein`. Returns the project path of that file, such as `ticket.struct`, and the struct.
     pub fn struct_for(&self, from: &str, source: &str) -> Result<(String, &Struct), String> {
+        if let Some((program, rest)) = program_type_path(source) {
+            let (file, s) = self.type_struct(self, program, rest)?;
+            return Ok((format!("@{program}/{file}"), s));
+        }
         let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
         let base = source.rsplit('/').next().unwrap_or(source);
         self.files
@@ -342,6 +355,119 @@ impl Project {
                 queue.extend(program_names(&linked.project.files));
             }
             self.programs.insert(name, loaded);
+        }
+        self.bind_program_types();
+    }
+
+    /// The project of the installed program `program` that a type import written in project `p` names, or why
+    /// there is none. `self` holds the linked programs: it is the root project. The importer must declare the
+    /// program in its `package.json`, as for a hand-off.
+    fn type_owner<'a>(&'a self, p: &Project, program: &str) -> Result<&'a Project, String> {
+        if let Some(reason) = p.dependencies.as_ref().and_then(|d| d.undeclared(program)) {
+            return Err(reason);
+        }
+        match self.programs.get(program) {
+            Some(Ok(linked)) => Ok(&linked.project),
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Err(unknown_program(program)),
+        }
+    }
+
+    /// The schema that the import path `path`, written in function `from` of project `p`, names. A path such as
+    /// `review-handler/findings.schema` reads the file in that program's root.
+    fn import_schema(&self, p: &Project, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
+        let Some((program, rest)) = program_type_path(path) else { return load_schema(&p.root, from, path) };
+        let owner = self.type_owner(p, program)?;
+        load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
+    }
+
+    /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
+    fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), String> {
+        let owner = self.type_owner(p, program)?;
+        owner.struct_for(ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
+    }
+
+    /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
+    /// program and then in this project. They need the linked programs, so they bind after the link.
+    // shortcut: linked programs bind in name order, so a struct copied from a program that itself imports a third
+    // program's type may copy it unbound when the copier sorts first; bind until nothing changes if such chains appear.
+    fn bind_program_types(&mut self) {
+        let mut names: Vec<Option<String>> = self.programs.keys().cloned().map(Some).collect();
+        names.push(None);
+        for name in names {
+            let p = match &name {
+                Some(n) => match self.linked(n) {
+                    Some(l) => &*l.project,
+                    None => continue,
+                },
+                None => &*self,
+            };
+            let (schemas, structs) = self.program_types(p);
+            let p = match &name {
+                Some(n) => match self.programs.get_mut(n) {
+                    Some(Ok(l)) => &mut *l.project,
+                    _ => continue,
+                },
+                None => &mut *self,
+            };
+            p.apply_program_types(schemas, structs);
+        }
+    }
+
+    /// What each type import of project `p` that names another program resolves to: each schema import by its file
+    /// and path, and each struct parameter or answer that is not bound yet.
+    fn program_types(&self, p: &Project) -> (Vec<SchemaBinding>, Vec<StructBinding>) {
+        let (mut schemas, mut structs) = (Vec::new(), Vec::new());
+        for (name, sf) in &p.files {
+            let f = &sf.function;
+            for import in f.imports.iter().filter(|i| i.is_schema() && program_type_path(&i.path.value).is_some()) {
+                let path = import.path.value.clone();
+                let loaded = self.import_schema(p, name, &path);
+                schemas.push(((name.clone(), path), loaded));
+            }
+            let param = f.struct_param().map(|s| (None, s.ty.clone()));
+            let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
+            for (answer, r) in param.into_iter().chain(answers) {
+                let StructRef::Ref(r) = &r else { continue };
+                let Some((program, rest)) = program_type_path(&r.value) else { continue };
+                let bound = match &answer {
+                    None => f.input_struct.as_ref(),
+                    Some(a) => f.answer_struct(a),
+                };
+                if !matches!(bound, Some(Ok(_))) {
+                    let found = self.type_struct(p, program, rest).map(|(_, s)| s.clone());
+                    structs.push((name.clone(), answer, found));
+                }
+            }
+        }
+        (schemas, structs)
+    }
+
+    /// Records what [`Project::program_types`] found. Only a schema type whose path names another program changes,
+    /// so a field copied from a struct of another program keeps the schema that program loaded.
+    fn apply_program_types(
+        &mut self,
+        schemas: Vec<SchemaBinding>,
+        structs: Vec<StructBinding>,
+    ) {
+        self.schemas.extend(schemas);
+        let (schemas, files) = (&self.schemas, &mut self.files);
+        for (name, sf) in files.iter_mut() {
+            sf.function.for_each_input_mut(&mut |input| {
+                if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
+                    if let Some(found) = program_type_path(&r.path).and(schemas.get(&(name.clone(), r.path.clone()))) {
+                        r.loaded = Some(found.clone());
+                    }
+                }
+            });
+        }
+        for (name, answer, s) in structs {
+            if let Some(sf) = self.files.get_mut(&name) {
+                match answer {
+                    None => sf.function.bind_struct(s),
+                    Some(a) => sf.function.bind_answer_struct(&a, s),
+                }
+            }
         }
     }
 
@@ -1029,11 +1155,13 @@ fn is_program_key(key: &str) -> bool {
 
 /// The program names that `@program` references in `files` name.
 fn program_names(files: &BTreeMap<String, SourceFile>) -> BTreeSet<String> {
+    let types = files.values().flat_map(|sf| &sf.function.imports).filter_map(|i| program_type_path(&i.path.value));
     files
         .values()
         .flat_map(|sf| keys(&sf.function))
         .filter(|k| is_program_key(k))
         .map(|k| k.split('/').next().unwrap_or_default().to_string())
+        .chain(types.map(|(program, _)| program.to_string()))
         .collect()
 }
 

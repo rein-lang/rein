@@ -74,6 +74,9 @@ pub fn name_problem(project: &Project, from: &str, import: &Import) -> Option<(S
     } else if import.is_struct() {
         match project.struct_for(from, import.reference()) {
             Ok((_, s)) => s.name.value.clone(),
+            Err(reason) if crate::imports::program_type_path(import.reference()).is_some() => {
+                return Some((import.path.span, reason))
+            }
             Err(_) => return Some((import.path.span, missing_struct(import))),
         }
     } else {

@@ -252,15 +252,17 @@ pub fn path_error(path: &str) -> Option<String> {
         return Some(format!("an import has no `.rein` extension; write `\"{stem}\"`"));
     }
     if !(path.starts_with("./") || path.starts_with("../")) {
-        if path.contains('/') {
-            let program = path.split('/').next().unwrap_or(path);
+        if let Some((program, rest)) = path.split_once('/') {
+            // A type file of a program, such as `review-handler/findings.schema`, is not a door into its behavior.
+            if program_name_ok(program) && type_path_ok(rest) {
+                return None;
+            }
             return Some(format!(
                 "`\"{path}\"` names a function inside a program; import the program, such as `\"{program}\"`, \
                  and call its entry: https://rein-lang.com/docs/call-programs-by-entry"
             ));
         }
-        let name_ok = path.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        if path.is_empty() || path.starts_with('-') || !name_ok {
+        if !program_name_ok(path) {
             return Some(
                 "a program is imported by its name, such as `\"pr-handling\"`; a file path starts with `./` or `../`"
                     .into(),
@@ -277,6 +279,26 @@ pub fn path_error(path: &str) -> Option<String> {
             .all(|s| *s == ".." || (!s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')))
         && !matches!(names.last(), Some(&"..") | None);
     (!ok).then(|| "a path is `\"./path\"` or `\"../path\"`, with names made of letters, digits and `_`".to_string())
+}
+
+fn program_name_ok(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Whether `rest`, the part after a program name, names a type file: folders and a file made of letters, digits
+/// and `_`, ending in `.struct` or `.schema`.
+fn type_path_ok(rest: &str) -> bool {
+    let Some(base) = rest.strip_suffix(STRUCT_SUFFIX).or_else(|| rest.strip_suffix(SCHEMA_SUFFIX)) else { return false };
+    base.split('/').all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// The program and the path inside it of a type import such as `review-handler/findings.schema`, or `None` for a
+/// relative path or a program entry.
+pub fn program_type_path(path: &str) -> Option<(&str, &str)> {
+    if path.starts_with("./") || path.starts_with("../") {
+        return None;
+    }
+    path.split_once('/')
 }
 
 fn at(toks: &[(Tok, Span)], pos: usize) -> (Tok, Span) {

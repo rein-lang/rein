@@ -339,6 +339,11 @@ fn path_error_names_the_valid_forms() {
     assert!(path_error("./").is_some());
     assert!(path_error("./a/").is_some());
     assert!(path_error("-x").is_some());
+    assert_eq!(path_error("review-handler/findings.schema"), None);
+    assert_eq!(path_error("some-program/types/message.struct"), None);
+    assert!(path_error("review-handler/ci/fix").unwrap().contains("names a function inside a program"));
+    assert!(path_error("review-handler/.schema").is_some());
+    assert!(path_error("-x/findings.schema").is_some());
 }
 
 #[test]
