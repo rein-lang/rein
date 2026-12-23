@@ -306,6 +306,9 @@ impl Parser {
     fn fallback(&mut self, ty: &InputType) -> Result<String, Diagnostic> {
         let span = self.span();
         let kind_error = |what: &str| Diagnostic::error(span, format!("this answer takes {what} after `??`"));
+        if let InputType::Callback = ty {
+            return Err(Diagnostic::error(span, "a callback answer takes no fallback: remove `?? value`"));
+        }
         if let InputType::Struct(_) = ty {
             if *self.peek() != Tok::LBrace {
                 return Err(kind_error("a struct with every field, such as `{ done: false }`"));
@@ -319,7 +322,7 @@ impl Parser {
                 (InputType::Choice(_), _) => Err(kind_error("one of its tags in quotes, such as `\"skipped\"`")),
                 (InputType::Text | InputType::Format(_), serde_json::Value::String(text)) if !quoted => Ok(text),
                 (InputType::Text | InputType::Format(_), _) => Err(kind_error("fixed text in backticks, such as `none`")),
-                _ => Err(Diagnostic::error(span, "a callback answer takes no fallback: remove `?? value`")),
+                (InputType::Callback | InputType::Struct(_), _) => unreachable!("a callback and a struct return above"),
             };
         }
         self.bump();
@@ -352,6 +355,7 @@ impl Parser {
                 serde_json::Value::String(pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect())
             }
             Tok::Template(_) => return Err(Diagnostic::error(self.span(), FALLBACK_NAMES)),
+            Tok::LBrace => return Err(Diagnostic::error(self.span(), "a fallback field takes `true`, `false`, a tag or fixed text; a struct inside a struct is not supported yet")),
             _ => return Err(Diagnostic::error(self.span(), FALLBACK)),
         };
         self.bump();

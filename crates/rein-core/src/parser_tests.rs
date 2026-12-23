@@ -721,8 +721,17 @@ fn a_fallback_of_the_wrong_kind_or_with_a_repeated_field_is_an_error() {
         ("Pick", "true", "this answer takes a struct"),
         ("Pick", "{ pr: `-`, pr: `x` }", "field `pr` is given twice"),
         ("Pick", "{ pr: `#${n}` }", "a fallback takes fixed text only"),
+        ("Pick", "{ pr: { a: true } }", "a fallback field takes"),
+        ("@", "5", "a callback answer takes no fallback"),
+        ("string", "\"none\"", "this answer takes fixed text in backticks"),
     ] {
         let message = one_error(&with(ty, fallback));
         assert!(message.starts_with(want), "{ty} ?? {fallback}: {message}");
     }
+}
+
+#[test]
+fn a_text_fallback_is_fixed_text_in_backticks() {
+    let f = ok("/** d */\nexport default async function f() {\n  /** Note? */\n  const a: string = await request(`Ask`) ?? `none`;\n  return `done`;\n}\n");
+    assert_eq!(f.fallback("a").map(|v| v.value.as_str()), Some("none"));
 }
