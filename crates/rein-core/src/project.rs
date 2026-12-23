@@ -596,7 +596,7 @@ impl Project {
                 if !is_struct(name) {
                     diags.extend(check_length(&sf.function, name, &sf.text, self.max_function_lines));
                 }
-                if name == ENTRY && sf.function.timeout.is_none() && sf.function.name.is_some() {
+                if *name == self.entry && sf.function.timeout.is_none() && sf.function.name.is_some() {
                     let message = format!(
                         "`{name}` has no `@timeout`; add `@timeout(\"10m\")` above it, or `@timeout(0)` for no limit. `rein migrate timeouts` adds `@timeout(0)`"
                     );

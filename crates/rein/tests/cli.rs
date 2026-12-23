@@ -565,7 +565,7 @@ fn step_with_root_starts_at_the_entry_in_the_manifest() {
     // `check` uses `entry` from rein.json. `step --root` must start there too, not at `main`.
     let root = temp_dir("entry-root");
     fs::write(root.join("rein.json"), r#"{"entry": "start"}"#).unwrap();
-    fs::write(root.join("start.rein"), "/** Start. */\nexport default function start() {\n  return `go`;\n}\n").unwrap();
+    fs::write(root.join("start.rein"), "/** Start. */\n@timeout(0)\nexport default function start() {\n  return `go`;\n}\n").unwrap();
     fs::write(root.join("main.rein"), "/** Main. */\n@timeout(0)\nexport default function main() {\n  return `main`;\n}\n").unwrap();
 
     let out = rein(&["step", "--root", root.to_str().unwrap(), "--json"]);

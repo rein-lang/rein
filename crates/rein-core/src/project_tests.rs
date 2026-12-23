@@ -1241,7 +1241,7 @@ fn reachability_starts_at_the_entry_from_the_manifest() {
     };
     write("rein.json", r#"{"entry": "flow.rein"}"#);
     write("main.rein", "/** m */\n@timeout(0)\nexport default function main() { return `m` }\n");
-    write("flow.rein", "import { step } from \"./step\";\n\n/** f */\nexport default function flow() { return step }\n");
+    write("flow.rein", "import { step } from \"./step\";\n\n/** f */\n@timeout(0)\nexport default function flow() { return step }\n");
     write("step.rein", "/** s */\nexport default function step() { return `s` }\n");
     let project = Project::load(&root).unwrap();
     fs::remove_dir_all(&root).unwrap();
