@@ -2,6 +2,18 @@
 
 All notable changes to rein are listed here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.40] - 2026-12-23
+
+### Changed
+
+- A `main` with no `@timeout` is a `rein check` error, not a warning (#395). `rein step`, `rein start`, `rein run` and `rein answer` refuse such a program. Add `@timeout(0)` for no limit, or run `rein migrate timeouts`.
+- `rein migrate timeouts` changes the entry file of the project, the file that the check reads (#395).
+- A run saved before budgets still answers, with no limit (#395).
+
+### Fixed
+
+- `rein check` reports a folder it cannot read with its path and the cause, and no longer drops the error (#397).
+
 ## [0.1.39] - 2026-12-22
 
 ### Added
