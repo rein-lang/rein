@@ -4,7 +4,7 @@ use crate::ast::{
     Arg, Awaited, Call, Callee, Case, DocBlock, Expr, Function, Import, Input, InputType, Param, Piece, ReturnValue, Spanned,
     Stmt, Struct, StructParam, StructRef, TemplateLit, Value,
 };
-use crate::diagnostic::{Diagnostic, FallbackError, Span};
+use crate::diagnostic::{Diagnostic, Span};
 use crate::formats::Format;
 use crate::doc::parse_doc;
 use crate::imports;
@@ -62,6 +62,8 @@ const AWAIT_NEEDS_CONST: &str =
 const ONE_TIMEOUT: &str = "a function has one `@timeout`";
 const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
 const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
+const FALLBACK: &str = "a fallback after `??` is `true`, `false`, a tag such as `\"skipped\"`, fixed text in backticks, or a struct such as `{ done: false }`";
+const FALLBACK_NAMES: &str = "a fallback takes fixed text only: `${...}` names are not allowed in it yet";
 const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
 
 fn no_default(span: Span) -> Diagnostic {
@@ -303,7 +305,7 @@ impl Parser {
     /// text. Its kind must match `ty`; the checker tests the tag and the struct fields against the answer's type.
     fn fallback(&mut self, ty: &InputType) -> Result<String, Diagnostic> {
         let span = self.span();
-        let kind_error = |what: &str| FallbackError::Kind(what).at(span);
+        let kind_error = |what: &str| Diagnostic::error(span, format!("this answer takes {what} after `??`"));
         if let InputType::Struct(_) = ty {
             if *self.peek() != Tok::LBrace {
                 return Err(kind_error("a struct with every field, such as `{ done: false }`"));
@@ -317,7 +319,7 @@ impl Parser {
                 (InputType::Choice(_), _) => Err(kind_error("one of its tags in quotes, such as `\"skipped\"`")),
                 (InputType::Text | InputType::Format(_), serde_json::Value::String(text)) if !quoted => Ok(text),
                 (InputType::Text | InputType::Format(_), _) => Err(kind_error("fixed text in backticks, such as `none`")),
-                _ => Err(kind_error("no value: a callback has no fallback")),
+                _ => Err(Diagnostic::error(span, "a callback answer takes no fallback: remove `?? value`")),
             };
         }
         self.bump();
@@ -327,7 +329,7 @@ impl Parser {
             self.expect(Tok::Colon, "`:`")?;
             let (value, _) = self.fallback_field()?;
             if fields.insert(name.value.clone(), value).is_some() {
-                return Err(FallbackError::Repeated(&name.value).at(name.span));
+                return Err(Diagnostic::error(name.span, format!("field `{}` is given twice in the fallback", name.value)));
             }
             if *self.peek() != Tok::Comma {
                 break;
@@ -349,8 +351,8 @@ impl Parser {
             Tok::Template(pieces) if pieces.iter().all(|p| matches!(p, Piece::Text(_))) => {
                 serde_json::Value::String(pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect())
             }
-            Tok::Template(_) => return Err(FallbackError::Names.at(self.span())),
-            _ => return Err(FallbackError::Literal.at(self.span())),
+            Tok::Template(_) => return Err(Diagnostic::error(self.span(), FALLBACK_NAMES)),
+            _ => return Err(Diagnostic::error(self.span(), FALLBACK)),
         };
         self.bump();
         Ok((value, quoted))

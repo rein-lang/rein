@@ -1625,5 +1625,4 @@ fn a_struct_fallback_that_misses_a_field_is_an_error_about_the_fallback() {
     let src = "interface Pick {\n  /** Link. */\n  pr: string;\n  /** Found? */\n  found: boolean;\n}\n/** d */\nexport default async function f() {\n  /** The pick. */\n  const c: Pick = await request(`Ask`) ?? { pr: `-` };\n  return `done`;\n}\n";
     expect_diag(src, Severity::Error, "the fallback does not fit `c`: the answer `c` is missing field `found`");
     expect_diag(src, Severity::Warning, "not applied at run time yet");
-    assert!(check_src(src).iter().all(|d| d.code == Some(crate::diagnostic::FALLBACK_CODE)));
 }
