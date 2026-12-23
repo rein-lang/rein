@@ -711,8 +711,13 @@ impl<'a> Checker<'a> {
             Stmt::Switch { subject, cases, .. } => {
                 self.switch(subject, cases);
             }
-            Stmt::Request { response, awaited, .. } => {
+            Stmt::Request { response, awaited, fallback, .. } => {
                 let name = response.name.value.as_str();
+                if let Some(v) = fallback {
+                    if let Err(message) = crate::eval::check_value(self.f, response, &v.value) {
+                        self.error(v.span, format!("the fallback does not fit `{name}`: {message}"));
+                    }
+                }
                 if !self.f.is_async {
                     self.error(s.span(), "`await` needs `export default async function`");
                 }

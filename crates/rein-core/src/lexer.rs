@@ -48,6 +48,8 @@ pub enum Tok {
     OrOr,
     EqEqEq,
     NotEqEq,
+    /// `??` after an `await`: the fallback answer when the call fails or passes its budget.
+    QuestionQuestion,
     Eof,
 }
 
@@ -104,6 +106,7 @@ impl Tok {
             Tok::OrOr => "||",
             Tok::EqEqEq => "===",
             Tok::NotEqEq => "!==",
+            Tok::QuestionQuestion => "??",
             Tok::Ident(_) | Tok::Str(_) | Tok::Reserved(_) | Tok::Doc(_) | Tok::Template(_) | Tok::Ref(_) | Tok::Num(_) | Tok::Eof => "",
         }
     }
@@ -427,6 +430,7 @@ fn lex_punct(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
         '!' if rest.starts_with("!=") => (Tok::NotEqEq, 2),
         '!' => (Tok::Bang, 1),
         '*' => (Tok::Star, 1),
+        '?' if rest.starts_with("??") => (Tok::QuestionQuestion, 2),
         '/' if rest.starts_with("/*") => {
             return Err(Diagnostic::error(
                 Span::new(pos, pos + 2),

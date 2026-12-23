@@ -657,7 +657,7 @@ impl Project {
         let bindings = self.bindings(name);
         let mut out = Vec::new();
         walk_stmts(&f.body, &mut |s| {
-            let Stmt::Request { response, awaited: Awaited::Call(ret), span } = s else { return };
+            let Stmt::Request { response, awaited: Awaited::Call(ret), span, .. } = s else { return };
             if !matches!(response.ty, InputType::Choice(_)) {
                 return;
             }

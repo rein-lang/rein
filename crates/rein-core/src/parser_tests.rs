@@ -700,3 +700,12 @@ fn request_takes_a_timeout_option() {
     let other = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
     assert!(one_error(other).contains("takes one option, `timeout`"));
 }
+
+#[test]
+fn a_fallback_after_await_is_kept_as_an_answer_is_written() {
+    let f = ok("/** d */\nexport default async function f() {\n  /** Ready? */\n  const a: boolean = await request(`Ask`) ?? false;\n  /** Pick? */\n  const b: \"x\" | \"y\" = await request(`Ask`) ?? \"y\";\n  /** Struct? */\n  const c: Pick = await request(`Ask`) ?? { pr: `-`, found: true };\n  return `done`;\n}\n");
+    let fallbacks: Vec<_> = ["a", "b", "c"].iter().map(|n| f.fallback(n).map(|v| v.value.as_str())).collect();
+    assert_eq!(fallbacks, [Some("false"), Some("y"), Some(r#"{"found":true,"pr":"-"}"#)]);
+    let bad = "/** d */\nexport default async function f() {\n  /** Ready? */\n  const a: boolean = await request(`Ask`) ?? nope;\n  return `done`;\n}\n";
+    assert!(one_error(bad).starts_with("a fallback after `??` is"), "{}", one_error(bad));
+}

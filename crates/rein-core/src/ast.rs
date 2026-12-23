@@ -253,6 +253,19 @@ impl Function {
         found
     }
 
+    /// The `?? value` of the `await` that answers `name`, as an answer is written. `None` when it has none.
+    pub fn fallback(&self, name: &str) -> Option<&Spanned<String>> {
+        let mut found = None;
+        walk_stmts(&self.body, &mut |s| {
+            if let Stmt::Request { response, fallback: Some(v), .. } = s {
+                if found.is_none() && response.name.value == name {
+                    found = Some(v);
+                }
+            }
+        });
+        found
+    }
+
     /// The `string` and format parameters, in declaration order. Their values come from the caller.
     pub fn text_inputs(&self) -> impl Iterator<Item = &Input> {
         self.inputs.iter().filter(|i| i.ty.is_text())
@@ -451,6 +464,9 @@ pub enum Stmt {
     Request {
         response: Box<Input>,
         awaited: Awaited,
+        /// `?? value`: the answer when the wait fails or passes a budget inside it, as an answer is written
+        /// (`true`, a tag, or a struct's JSON text). `None` when there is none.
+        fallback: Option<Spanned<String>>,
         span: Span,
     },
     /// `const name = condition;` in a function body. A boolean the run computes from its values, never asks.

@@ -62,6 +62,7 @@ const AWAIT_NEEDS_CONST: &str =
 const ONE_TIMEOUT: &str = "a function has one `@timeout`";
 const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
 const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
+const FALLBACK: &str = "a fallback after `??` is `true`, `false`, a tag such as `\"skipped\"`, or a struct such as `{ done: false }`";
 const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
 
 fn no_default(span: Span) -> Diagnostic {
@@ -297,6 +298,49 @@ impl Parser {
             }
             _ => Err(self.unexpected(expected)),
         }
+    }
+
+    /// The value after `??`, as an answer is written: `true`, `false`, a tag, or a struct literal as JSON text. The
+    /// checker tests it against the type of the answer.
+    fn fallback(&mut self) -> Result<String, Diagnostic> {
+        match self.peek() {
+            Tok::LBrace => {}
+            Tok::Template(_) => return Err(Diagnostic::error(self.span(), FALLBACK)),
+            _ => {
+                return Ok(match self.fallback_field()? {
+                    serde_json::Value::String(tag) => tag,
+                    other => other.to_string(),
+                })
+            }
+        }
+        self.bump();
+        let mut fields = serde_json::Map::new();
+        while *self.peek() != Tok::RBrace {
+            let name = self.ident("a field name")?;
+            self.expect(Tok::Colon, "`:`")?;
+            _ = fields.insert(name.value, self.fallback_field()?);
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(Tok::RBrace, "`}`")?;
+        Ok(serde_json::Value::Object(fields).to_string())
+    }
+
+    /// One literal of a fallback: `true` or `false`, a tag in quotes, or a field's text in backticks.
+    fn fallback_field(&mut self) -> Result<serde_json::Value, Diagnostic> {
+        let value = match self.peek().clone() {
+            Tok::Ident(w) if w == "true" || w == "false" => serde_json::Value::Bool(w == "true"),
+            Tok::Str(tag) => serde_json::Value::String(tag),
+            // shortcut: fixed text only, no names; allow names once a fallback is evaluated with the caller's values.
+            Tok::Template(pieces) if pieces.iter().all(|p| matches!(p, Piece::Text(_))) => {
+                serde_json::Value::String(pieces.iter().map(|p| if let Piece::Text(t) = p { t.as_str() } else { "" }).collect())
+            }
+            _ => return Err(Diagnostic::error(self.span(), FALLBACK)),
+        };
+        self.bump();
+        Ok(value)
     }
 
     /// The options of `request`: `{ timeout: "3m" }`, or nothing. Returns the timeout, as written.
@@ -726,14 +770,22 @@ impl Parser {
             return Err(Diagnostic::error(start, NO_VARIABLES));
         }
         self.bump();
-        let (awaited, close) = self.awaited()?;
+        let (awaited, mut close) = self.awaited()?;
+        let mut fallback = None;
+        if *self.peek() == Tok::QuestionQuestion {
+            self.bump();
+            let start = self.span();
+            let value = self.fallback()?;
+            close = self.last_span();
+            fallback = Some(Spanned { value, span: start.to(close) });
+        }
         if *self.peek() == Tok::Semi {
             self.bump();
         }
         let span = start.to(close);
         let description = doc.description.clone();
         let response = Input { span: name.span.to(close), name, ty, description, doc: Some(doc), default: None };
-        Ok(Stmt::Request { response: Box::new(response), awaited, span })
+        Ok(Stmt::Request { response: Box::new(response), awaited, fallback, span })
     }
 
     /// What follows `await`: `request(arg)`, or a reference with optional arguments (a call with return).
