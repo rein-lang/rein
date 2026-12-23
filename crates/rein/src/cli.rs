@@ -83,6 +83,15 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
     Ok(out)
 }
 
+/// Whether `p` is a folder. A missing path is not a folder. Any other stat error is an error.
+fn is_folder(p: &Path) -> Result<bool, ReadFailure> {
+    match fs::metadata(p) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: p.to_path_buf(), source }),
+    }
+}
+
 /// Whether `d` holds a `main.rein`. A stat error is an error, not "no".
 fn has_main(d: &Path) -> Result<bool, ReadFailure> {
     let main = d.join("main.rein");
@@ -93,15 +102,26 @@ fn has_main(d: &Path) -> Result<bool, ReadFailure> {
     }
 }
 
+/// The child folders of `dir`. Files are skipped, a child that cannot be stat'ed is an error.
+fn folders(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let mut out = Vec::new();
+    for path in entries(dir)? {
+        if is_folder(&path)? {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
 /// A folder that cannot be read is an error, not an empty list.
 fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
-    if !dir.is_dir() || has_main(dir)? {
+    if !is_folder(dir)? || has_main(dir)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for path in entries(dir)?.into_iter().filter(|p| p.is_dir()) {
+    for path in folders(dir)? {
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
             if has_main(&path)? {
@@ -109,7 +129,7 @@ fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
             }
             continue;
         }
-        for inner in entries(&path)? {
+        for inner in folders(&path)? {
             if has_main(&inner)? {
                 out.push(inner);
             }

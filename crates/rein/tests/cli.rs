@@ -666,3 +666,18 @@ fn check_reports_an_unreadable_program_folder() {
     assert_eq!(code(&out), 1, "{stderr}");
     assert!(stderr.contains("cannot read"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn check_skips_a_plain_file_in_a_scope_folder() {
+    // A file such as .DS_Store in an `@scope` folder is not a program, so it must not fail the check.
+    let dir = std::env::temp_dir().join(format!("rein-check-scope-file-{}", std::process::id()));
+    let scope = dir.join("@scope");
+    fs::create_dir_all(scope.join("ok")).unwrap();
+    fs::write(scope.join("ok").join("main.rein"), "").unwrap();
+    fs::write(scope.join(".DS_Store"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("cannot read"), "{stderr}");
+}
