@@ -1,6 +1,7 @@
 //! Command bodies for `check`, `eval`, `step` and `describe`. The live `rein run` is in `live_run`. `rein graph` is in `graph`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,7 +42,10 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
-    let programs = installed_programs(given);
+    let programs = match installed_programs(given) {
+        Ok(programs) => programs,
+        Err(e) => return fail(false, &e.to_string()),
+    };
     if programs.is_empty() {
         return check_one(given, deny_deprecated);
     }
@@ -56,29 +60,83 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     code
 }
 
+/// A folder that `check` could not read. Its `Display` is the one text the user sees for it.
+#[derive(Debug)]
+struct ReadFailure {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cannot read {}: {}", self.path.display(), self.source)
+    }
+}
+
+/// The entries of `dir`. An error names the folder it failed on.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let failed = |source| ReadFailure { path: dir.to_path_buf(), source };
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        out.push(entry.map_err(failed)?.path());
+    }
+    Ok(out)
+}
+
+/// Whether `p` is a folder. A missing path is not a folder. Any other stat error is an error.
+fn is_folder(p: &Path) -> Result<bool, ReadFailure> {
+    match fs::metadata(p) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: p.to_path_buf(), source }),
+    }
+}
+
+/// Whether `d` holds a `main.rein`. A stat error is an error, not "no".
+fn has_main(d: &Path) -> Result<bool, ReadFailure> {
+    let main = d.join("main.rein");
+    match fs::metadata(&main) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: main, source }),
+    }
+}
+
+/// The child folders of `dir`. Files are skipped, a child that cannot be stat'ed is an error.
+fn folders(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let mut out = Vec::new();
+    for path in entries(dir)? {
+        if is_folder(&path)? {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
-fn installed_programs(dir: &Path) -> Vec<PathBuf> {
-    let has_main = |d: &Path| d.join("main.rein").is_file();
-    if !dir.is_dir() || has_main(dir) {
-        return Vec::new();
+/// A folder that cannot be read is an error, not an empty list.
+fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    if !is_folder(dir)? || has_main(dir)? {
+        return Ok(Vec::new());
     }
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+    for path in folders(dir)? {
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
-            if has_main(&path) {
+            if has_main(&path)? {
                 out.push(path);
             }
             continue;
         }
-        if let Ok(inner) = fs::read_dir(&path) {
-            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        for inner in folders(&path)? {
+            if has_main(&inner)? {
+                out.push(inner);
+            }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Checks the project that holds `given`: its rows, then the counts.
