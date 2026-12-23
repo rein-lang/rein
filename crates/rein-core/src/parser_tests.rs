@@ -709,3 +709,20 @@ fn a_fallback_after_await_is_kept_as_an_answer_is_written() {
     let bad = "/** d */\nexport default async function f() {\n  /** Ready? */\n  const a: boolean = await request(`Ask`) ?? nope;\n  return `done`;\n}\n";
     assert!(one_error(bad).starts_with("a fallback after `??` is"), "{}", one_error(bad));
 }
+
+#[test]
+fn a_fallback_of_the_wrong_kind_or_with_a_repeated_field_is_an_error() {
+    let with = |ty: &str, fallback: &str| {
+        format!("/** d */\nexport default async function f() {{\n  /** A? */\n  const a: {ty} = await request(`Ask`) ?? {fallback};\n  return `done`;\n}}\n")
+    };
+    for (ty, fallback, want) in [
+        ("boolean", "\"yes\"", "this answer takes `true` or `false`"),
+        ("\"x\" | \"y\"", "true", "this answer takes one of its tags"),
+        ("Pick", "true", "this answer takes a struct"),
+        ("Pick", "{ pr: `-`, pr: `x` }", "field `pr` is given twice"),
+        ("Pick", "{ pr: `#${n}` }", "a fallback takes fixed text only"),
+    ] {
+        let message = one_error(&with(ty, fallback));
+        assert!(message.starts_with(want), "{ty} ?? {fallback}: {message}");
+    }
+}

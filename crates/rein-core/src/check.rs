@@ -715,8 +715,11 @@ impl<'a> Checker<'a> {
                 let name = response.name.value.as_str();
                 if let Some(v) = fallback {
                     if let Err(message) = crate::eval::check_value(self.f, response, &v.value) {
+                        // The struct messages are written for a sent answer; here the author wrote the fallback.
+                        let message = message.replace(&format!("the answer `{name}`"), "it");
                         self.error(v.span, format!("the fallback does not fit `{name}`: {message}"));
                     }
+                    self.warning(v.span, "`??` is checked but not applied at run time yet: a failed or timed-out call still fails the run");
                 }
                 if !self.f.is_async {
                     self.error(s.span(), "`await` needs `export default async function`");
