@@ -41,7 +41,10 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
-    let programs = installed_programs(given);
+    let programs = match installed_programs(given) {
+        Ok(programs) => programs,
+        Err(e) => return fail(false, &format!("cannot read {}: {e}", given.display())),
+    };
     if programs.is_empty() {
         return check_one(given, deny_deprecated);
     }
@@ -58,14 +61,18 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
 
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
-fn installed_programs(dir: &Path) -> Vec<PathBuf> {
+/// A folder that cannot be read is an error, not an empty list.
+fn installed_programs(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let has_main = |d: &Path| d.join("main.rein").is_file();
     if !dir.is_dir() || has_main(dir) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if !path.is_dir() {
+            continue;
+        }
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
             if has_main(&path) {
@@ -73,12 +80,15 @@ fn installed_programs(dir: &Path) -> Vec<PathBuf> {
             }
             continue;
         }
-        if let Ok(inner) = fs::read_dir(&path) {
-            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        for inner in fs::read_dir(&path)? {
+            let inner = inner?.path();
+            if has_main(&inner) {
+                out.push(inner);
+            }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Checks the project that holds `given`: its rows, then the counts.

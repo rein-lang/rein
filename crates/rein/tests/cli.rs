@@ -630,3 +630,20 @@ fn describe_without_main_fails_fast() {
     assert_eq!(code(&out), 1);
     assert!(String::from_utf8_lossy(&out.stderr).contains("no main.rein"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[cfg(unix)]
+#[test]
+fn check_reports_an_unreadable_scope_folder() {
+    // An unreadable `@scope` folder must fail the check, not pass as if it held no programs.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("rein-check-unreadable-{}", std::process::id()));
+    let scope = dir.join("@locked");
+    fs::create_dir_all(&scope).unwrap();
+    fs::set_permissions(&scope, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::set_permissions(&scope, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 1, "{stderr}");
+    assert!(stderr.contains("cannot read"), "{stderr}");
+}
