@@ -1362,3 +1362,37 @@ fn a_bad_timeout_is_an_error() {
     let bad = main_only("/** Hi. */\n@timeout(\"10x\")\nexport default function main() {\n  return `hi`;\n}\n");
     assert!(has(&bad, Severity::Error, "Units: s, m (or min), h, d, w"), "{bad:?}");
 }
+
+#[test]
+fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
+    // `aa-asker` sorts before `zz-notes`, whose struct takes its field type from `review-handler`.
+    let home = std::env::temp_dir().join(format!("rein-core-chain-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("review-handler/main.rein", entry);
+    write("review-handler/findings.schema.json", r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
+    write("zz-notes/main.rein", entry);
+    write(
+        "zz-notes/note.struct.rein",
+        "import { Findings } from \"review-handler/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    write("aa-asker/main.rein", "import { Note } from \"zz-notes/note.struct\";\n\n/** Ask for a note. */\n@timeout(0)\nexport default async function main() {\n  /** The note. */\n  const n: Note = await request(`Write a note.`);\n  return `Post ${n.summary}.`;\n}\n");
+    write("aa-asker/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write("root/main.rein", "import { Tag } from \"aa-asker/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let asker = &p.linked("aa-asker").expect("aa-asker is linked").project;
+    let note = asker.files["main"].function.answer_struct("n").expect("n has a struct").as_ref().expect("Note binds");
+    let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+    let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+    assert!(r.loaded.is_some(), "the review-handler schema binds through zz-notes");
+    fs::remove_dir_all(&home).unwrap();
+}
