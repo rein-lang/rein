@@ -268,3 +268,18 @@ fn a_schema_in_a_skipped_folder_is_copied_with_the_run() {
     let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
     assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
 }
+
+// A run saved before budgets has a copy with no `@timeout` on its entry. It still answers, with no limit.
+#[test]
+fn a_run_saved_before_budgets_still_answers() {
+    let saved = scratch("before-budgets");
+    let (code, start) = rein(&saved, &["start", "rein/support-ticket/main.rein", "--input", "category=billing"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    let copy = saved.join(format!("{run}.program/main.rein"));
+    let text = std::fs::read_to_string(&copy).unwrap();
+    std::fs::write(&copy, text.replace("@timeout(\"10m\")\n", "")).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.vip=false"]);
+    assert_eq!((code, next["kind"].as_str()), (2, Some("question")), "{next}");
+}
