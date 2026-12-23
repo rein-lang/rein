@@ -403,7 +403,7 @@ fn evaluate(project: &Project, saved: &mut Saved, now: u64) -> StepResponse {
     if let Some(timed_out) = &saved.timed_out {
         return timed_out.clone();
     }
-    let request = StepRequest {
+    let mut request = StepRequest {
         version: PROTOCOL_VERSION,
         entry: saved.entry.clone(),
         answers: saved.answers.clone(),
@@ -413,13 +413,13 @@ fn evaluate(project: &Project, saved: &mut Saved, now: u64) -> StepResponse {
     };
     let next = step(project, &request);
     let label = format!("run {}", saved.run);
-    match clock::enforce(project, &saved.entry, &saved.answers, &next, &mut saved.clock, &label, now) {
-        Some(timeout) => {
-            saved.timed_out = Some(timeout.clone());
-            timeout
-        }
-        None => next,
+    let next = clock::enforce(project, &mut request, &next, &mut saved.clock, &label, now).unwrap_or(next);
+    // A `?? value` that a passed budget took is an answer the run keeps.
+    saved.answers = request.answers;
+    if next.is_timeout() {
+        saved.timed_out = Some(next.clone());
     }
+    next
 }
 
 /// The saved run and its project, loaded from the copies the run made at start.

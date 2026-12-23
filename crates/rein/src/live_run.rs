@@ -51,8 +51,8 @@ impl Run {
     fn check(&mut self) -> bool {
         let label = format!("run {RUN_ID}");
         let now = now_ms();
-        if let Some(timeout) = clock::enforce(&self.project, &self.request.entry, &self.request.answers, &self.last, &mut self.clock, &label, now) {
-            self.last = timeout;
+        if let Some(next) = clock::enforce(&self.project, &mut self.request, &self.last, &mut self.clock, &label, now) {
+            self.last = next;
         }
         self.last.is_timeout()
     }

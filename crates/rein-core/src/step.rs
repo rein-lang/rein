@@ -267,13 +267,8 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
     for _ in 0..HOP_LIMIT {
         trace.push(current.clone());
         let Some(sf) = project.get(&current) else {
-            return failure(
-                format!("unknown function `{current}`"),
-                None,
-                Vec::new(),
-                answers,
-                trace,
-            );
+            let error = failure(format!("unknown function `{current}`"), None, Vec::new(), answers, trace);
+            return recover(project, req, owners, &callers, error);
         };
         // The owner of this visit's answer keys: `fn`, `fn#2` on a later visit, or `main.b>fn` inside the call `main.b`.
         let visit = visits.entry(scoped(&scope, &current)).or_insert(0);
@@ -283,13 +278,13 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         inputs.extend(strings.iter().map(|(k, v)| (k.clone(), v.clone())));
         let outcome = match eval::run(&sf.function, &inputs, &project.bindings(&current), req.walk) {
             Ok(outcome) => outcome,
-            Err(message) => return failure(message, None, Vec::new(), answers, trace),
+            Err(message) => return recover(project, req, owners, &callers, failure(message, None, Vec::new(), answers, trace)),
         };
         match outcome {
             // Auto-follow: the agent does not need to see a hop that asks nothing.
             Outcome::Ref { target, args } => match bind(project, &target, args, req.walk) {
                 Ok((target, bound)) => (current, strings) = (target, bound),
-                Err(message) => return failure(message, None, Vec::new(), answers, trace),
+                Err(message) => return recover(project, req, owners, &callers, failure(message, None, Vec::new(), answers, trace)),
             },
             // A call with return: walk the callee as a hand-off, and remember who waits for its text.
             Outcome::Call { target, args, response } => match bind(project, &target, args, req.walk) {
@@ -300,7 +295,11 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
                     callers.push((caller, owner, response));
                     strings = bound;
                 }
-                Err(message) => return failure(message, None, Vec::new(), answers, trace),
+                // The call itself failed to start, so its own fallback comes first.
+                Err(message) => {
+                    callers.push((current, owner, response));
+                    return recover(project, req, owners, &callers, failure(message, None, Vec::new(), answers, trace));
+                }
             },
             Outcome::Text(text) => {
                 // The callee of an `await` ended. Its text is a request whose answer is the caller's `const`.
@@ -329,7 +328,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
                 // The agent is never asked for a `string` input. The entry's are checked up front, so this
                 // only guards a value that did not reach the function.
                 if input.ty.is_passed() {
-                    return failure(missing_input(input), None, Vec::new(), answers, trace);
+                    return recover(project, req, owners, &callers, failure(missing_input(input), None, Vec::new(), answers, trace));
                 }
                 let (r#type, options) = type_of(input);
                 let key = format!("{owner}.{name}");
@@ -353,7 +352,27 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
         }
     }
     let message = format!("process did not finish in {HOP_LIMIT} steps (reference cycle?)");
-    failure(message, None, Vec::new(), answers, trace)
+    recover(project, req, owners, &callers, failure(message, None, Vec::new(), answers, trace))
+}
+
+/// `error`, a failure inside the `await` walks of `callers`, unless one of those calls has a `?? value`: then the run
+/// again, with that value as the answer of the innermost such call, so the walk goes on after its `await`.
+fn recover(
+    project: &Project,
+    req: &StepRequest,
+    owners: &mut Vec<(String, BTreeMap<String, String>)>,
+    callers: &[(String, String, String)],
+    error: StepResponse,
+) -> StepResponse {
+    let caught = callers.iter().rev().find_map(|(function, owner, response)| {
+        let value = project.get(function)?.function.fallback(response)?;
+        Some((format!("{owner}.{response}"), value.value.clone()))
+    });
+    let Some((key, value)) = caught else { return error };
+    let mut answers = req.answers.clone();
+    _ = answers.insert(key, value);
+    owners.clear();
+    run(project, &StepRequest { answers, ..req.clone() }, owners)
 }
 
 /// The function a hand-off or a call goes to, and the values of all its parameters, bound by name from `args`. Every
@@ -888,3 +907,7 @@ mod tests;
 #[cfg(test)]
 #[path = "step_callback_tests.rs"]
 mod callback_tests;
+
+#[cfg(test)]
+#[path = "step_fallback_tests.rs"]
+mod fallback_tests;
