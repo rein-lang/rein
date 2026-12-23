@@ -1616,6 +1616,6 @@ fn a_const_used_before_its_declaration_is_an_error() {
 
 #[test]
 fn a_bad_request_budget_is_an_error() {
-    let src = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    let src = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
     expect_diag(src, Severity::Error, "Units: s, m (or min), h, d, w");
 }

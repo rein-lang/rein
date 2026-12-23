@@ -8,7 +8,7 @@ use clap::Subcommand;
 use rein_core::diagnostic::line_col;
 use rein_core::migrate_imports::migrate_text;
 use rein_core::migrate_timeout;
-use rein_core::project::{Project, ENTRY};
+use rein_core::project::Project;
 
 use crate::scopes;
 
@@ -45,13 +45,13 @@ pub fn run(command: MigrateCommand) -> u8 {
     }
 }
 
-/// `rein migrate timeouts`: the `main` file of each program, with `@timeout(0)` added where it has none.
+/// `rein migrate timeouts`: the entry file of each program, with `@timeout(0)` added where it has none.
 fn timeouts(given: &Path, check: bool) -> u8 {
     let Some(project) = load(given) else { return FAILED };
     let changed: Vec<(PathBuf, String)> = project
         .files
         .iter()
-        .filter(|(name, _)| name.as_str() == ENTRY)
+        .filter(|(name, _)| name.as_str() == project.entry())
         .filter_map(|(_, sf)| {
             let text = migrate_timeout::add_timeout_zero(&sf.text);
             (text != sf.text).then(|| (sf.path.clone(), text))

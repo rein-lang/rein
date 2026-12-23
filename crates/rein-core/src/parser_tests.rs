@@ -683,7 +683,7 @@ fn a_function_without_timeout_has_none() {
 fn timeout_errors_at_parse() {
     let twice = "@timeout(\"10m\")\n/** Ask. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n";
     assert!(one_error(twice).contains("one `@timeout`"));
-    let on_interface = "@timeout(\"10m\")\ninterface Input {\n  /** Ok? */\n  ok: boolean;\n}\nexport default function main() {\n  return `x`;\n}\n";
+    let on_interface = "@timeout(\"10m\")\ninterface Input {\n  /** Ok? */\n  ok: boolean;\n}\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n";
     assert!(one_error(on_interface).contains("goes right above `export default function`"));
     let no_value = "@timeout()\nexport default function main() {\n  return `x`;\n}\n";
     assert!(one_error(no_value).contains("expected a budget"));
@@ -697,6 +697,6 @@ fn request_takes_a_timeout_option() {
     };
     assert_eq!(timeout.as_ref().map(|t| t.value.as_str()), Some("3m"));
     assert_eq!(f.request_timeout("ready").map(|t| t.value.as_str()), Some("3m"));
-    let other = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
+    let other = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
     assert!(one_error(other).contains("takes one option, `timeout`"));
 }

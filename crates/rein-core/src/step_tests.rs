@@ -26,7 +26,7 @@ fn trace(names: &[&str]) -> Vec<String> {
 /// `main` asks for `vip`, then hands off to `escalate` or returns text.
 fn vip_project() -> Project {
     project(&[
-        ("main.rein", "import { escalate } from \"./escalate\";\n\n/** Entry. */\nexport default function main(\n  /** Is the customer on the VIP plan? */\n  vip: boolean,\n) {\n  if (vip) {\n    return escalate;\n  }\n  return `Answer the ticket.`;\n}\n"),
+        ("main.rein", "import { escalate } from \"./escalate\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Is the customer on the VIP plan? */\n  vip: boolean,\n) {\n  if (vip) {\n    return escalate;\n  }\n  return `Answer the ticket.`;\n}\n"),
         ("escalate.rein", "/** Escalate. */\nexport default function escalate() {\n  return `Assign the ticket to tier 2.`;\n}\n"),
     ])
 }
@@ -34,7 +34,7 @@ fn vip_project() -> Project {
 /// `main` picks a path. `merge` goes to `merge_pr`, which asks two questions.
 fn merge_project() -> Project {
     project(&[
-        ("main.rein", "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\nexport default function main(\n  /** Which path? */\n  path: \"merge\" | \"review\",\n) {\n  switch (path) {\n    case \"merge\":\n      return mergePr;\n    case \"review\":\n      return `Review the code.`;\n  }\n}\n"),
+        ("main.rein", "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Which path? */\n  path: \"merge\" | \"review\",\n) {\n  switch (path) {\n    case \"merge\":\n      return mergePr;\n    case \"review\":\n      return `Review the code.`;\n  }\n}\n"),
         ("merge_pr.rein", "interface Input {\n  /** Does the PR change only docs? */\n  docs_only: boolean;\n  /** What is the CI status? */\n  ci: \"green\" | \"red\";\n}\n/** Merge a PR. */\nexport default function mergePr({ docs_only, ci }: Input) {\n  if (docs_only) {\n    return `approved`;\n  }\n  switch (ci) {\n    case \"green\":\n      return `merge it`;\n    case \"red\":\n      return `wait for CI`;\n  }\n}\n"),
     ])
 }
@@ -42,7 +42,7 @@ fn merge_project() -> Project {
 /// `main` asks `article_found` through `answer/faq`, which asks a request, then escalates.
 fn faq_project() -> Project {
     project(&[
-        ("main.rein", "import { answerFaq } from \"./answer/faq\";\n\n/** Entry. */\nexport default function main() {\n  return answerFaq;\n}\n"),
+        ("main.rein", "import { answerFaq } from \"./answer/faq\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return answerFaq;\n}\n"),
         ("answer/faq.rein", "import { escalate } from \"../escalate\";\n\n/** Answer a how-to question. */\nexport default async function answerFaq(\n  /** Did you find an article? */\n  article_found: boolean,\n) {\n  if (!article_found) {\n    return escalate;\n  }\n  /** Did the article solve it? */\n  const solved: boolean = await request(\n    `Send the article and ask if it solved the problem.`,\n  );\n  if (solved) {\n    return `Close the ticket as solved.`;\n  }\n  return escalate;\n}\n"),
         ("escalate.rein", "/** Escalate. */\nexport default function escalate() {\n  return `Assign the ticket to tier 2.`;\n}\n"),
     ])
@@ -241,7 +241,7 @@ fn unknown_key_hint_skips_a_bad_value_for_a_known_key() {
 
 #[test]
 fn unknown_key_hint_names_no_key_while_a_text_input_is_unset() {
-    let main = "/** Entry. */\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default async function main(\n  /** The PR. */\n  pr: string,\n) {\n  /** Is the PR a draft? */\n  const draft: boolean = await request(`check the PR`);\n  if (draft) {\n    return `Wait for ${pr}.`;\n  }\n  return `Merge ${pr}.`;\n}\n";
     let p = project(&[("main.rein", main)]);
     let res = step(&p, &req("main", &[("main.nope", "x")]));
     let StepResponse::Error { message, .. } = res else {
@@ -288,7 +288,7 @@ fn invalid_union_value_lists_the_accepted_values() {
 #[test]
 fn string_parameter_cannot_be_answered() {
     let project = project(&[
-        ("main.rein", "import { greet } from \"./greet\";\n\n/** Entry. */\nexport default function main() {\n  return greet(who=`world`);\n}\n"),
+        ("main.rein", "import { greet } from \"./greet\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return greet(who=`world`);\n}\n"),
         ("greet.rein", "/** Greet. */\nexport default function greet(\n  /** Who? */\n  who: string,\n) {\n  return `Hello ${who}`;\n}\n"),
     ]);
     assert_eq!(
@@ -310,7 +310,7 @@ fn string_parameter_cannot_be_answered() {
 #[test]
 fn same_parameter_name_in_two_functions_gets_separate_keys() {
     let project = project(&[
-        ("main.rein", "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\nexport default function main(\n  /** CI? */\n  ci: \"green\" | \"red\",\n) {\n  if (ci === \"green\") {\n    return mergePr;\n  }\n  return `Wait.`;\n}\n"),
+        ("main.rein", "import { mergePr } from \"./merge_pr\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** CI? */\n  ci: \"green\" | \"red\",\n) {\n  if (ci === \"green\") {\n    return mergePr;\n  }\n  return `Wait.`;\n}\n"),
         ("merge_pr.rein", "/** Merge. */\nexport default function mergePr(\n  /** CI for the merge? */\n  ci: \"green\" | \"red\",\n) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${ci}`;\n    case \"red\":\n      return `Stop.`;\n  }\n}\n"),
     ]);
     // The answer to main.ci does not answer merge_pr.ci.
@@ -335,7 +335,7 @@ fn reference_cycle_hits_the_hop_limit() {
     let project = project(&[
         (
             "main.rein",
-            "import { a } from \"./a\";\n\n/** Entry. */\nexport default function main() {\n  return a;\n}\n",
+            "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n",
         ),
         (
             "a.rein",
@@ -363,7 +363,7 @@ fn reference_cycle_hits_the_hop_limit() {
 #[test]
 fn template_as_entry_is_an_error() {
     let project = project(&[
-        ("main.rein", "/** Entry. */\nexport default function main() {\n  return `x`;\n}\n"),
+        ("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n"),
         ("greet.rein", "/** Greet. */\nexport default function greet(\n  /** Who? */\n  who: string,\n) {\n  return `Hello ${who}`;\n}\n"),
     ]);
     let res = step(&project, &req("greet", &[]));
@@ -376,7 +376,7 @@ fn template_as_entry_is_an_error() {
 #[test]
 fn template_call_adds_no_hop_to_the_trace() {
     let project = project(&[
-        ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\nexport default function main() {\n  return tpl(a=`Hello`);\n}\n"),
+        ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return tpl(a=`Hello`);\n}\n"),
         ("tpl.rein", "/** Template. */\nexport default function tpl(\n  /** Greeting. */\n  a: string,\n) {\n  return `Hi ${a}`;\n}\n"),
     ]);
     let res = step(&project, &req("main", &[]));
@@ -394,7 +394,7 @@ fn template_call_adds_no_hop_to_the_trace() {
 #[test]
 fn nested_template_call_adds_no_hop_to_the_trace() {
     let project = project(&[
-        ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\nexport default function main() {\n  return delegate(model=tpl(a=`x`), task=`task`);\n}\n"),
+        ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return delegate(model=tpl(a=`x`), task=`task`);\n}\n"),
         ("tpl.rein", "/** Template. */\nexport default function tpl(\n  /** Greeting. */\n  a: string,\n) {\n  return `Hi ${a}`;\n}\n"),
     ]);
     let res = step(&project, &req("main", &[]));
@@ -413,7 +413,7 @@ fn nested_template_call_adds_no_hop_to_the_trace() {
 fn project_with_errors_is_refused() {
     let project = project(&[(
         "main.rein",
-        "/** Entry. */\nexport default function main() {\n  return @./missing;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./missing;\n}\n",
     )]);
     let res = step(&project, &req("main", &[]));
     let StepResponse::Error {
@@ -505,7 +505,7 @@ fn project_and_protocol_types_are_send_and_sync() {
 /// `main` takes a link as an input and hands it to `merge`, which asks the agent for `ci`.
 fn pr_project() -> Project {
     project(&[
-        ("main.rein", "import { merge } from \"./merge\";\n\ninterface Input {\n  /** The link. */\n  pr: string;\n  /** Draft? */\n  draft: boolean;\n}\n/** Entry. */\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Stop ${pr}.`;\n  }\n  return merge(pr=pr);\n}\n"),
+        ("main.rein", "import { merge } from \"./merge\";\n\ninterface Input {\n  /** The link. */\n  pr: string;\n  /** Draft? */\n  draft: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Stop ${pr}.`;\n  }\n  return merge(pr=pr);\n}\n"),
         ("merge.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n/** Merge. */\nexport default function merge({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}.`;\n    case \"red\":\n      return `Wait.`;\n  }\n}\n"),
     ])
 }
@@ -544,7 +544,7 @@ fn missing_entry_input_is_an_error() {
 
 #[test]
 fn two_missing_entry_inputs_are_named_in_one_error() {
-    let p = project(&[("main.rein", "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n/** Entry. */\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n")]);
+    let p = project(&[("main.rein", "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n")]);
     let res = step(&p, &req("main", &[]));
     let StepResponse::Error { message, key, .. } = res else {
         panic!("{res:?}")
@@ -641,7 +641,7 @@ fn hand_off_binds_the_input_for_the_target() {
 #[test]
 fn hand_off_arguments_bind_in_declaration_order() {
     let project = project(&[
-        ("main.rein", "import { two } from \"./two\";\n\ninterface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** Entry. */\nexport default function main({ a, b }: Input) {\n  return two(y=a, x=b);\n}\n"),
+        ("main.rein", "import { two } from \"./two\";\n\ninterface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ a, b }: Input) {\n  return two(y=a, x=b);\n}\n"),
         ("two.rein", "interface Input {\n  /** X */\n  x: string;\n  /** Y */\n  y: string;\n  /** Keep order? */\n  ok: boolean;\n}\n/** Two. */\nexport default function two({ x, y, ok }: Input) {\n  if (ok) {\n    return `${x} then ${y}`;\n  }\n  return `${y} then ${x}`;\n}\n"),
     ]);
     let inputs = [("a", "A"), ("b", "B")];
@@ -700,7 +700,7 @@ fn step_follows_a_hand_off_into_another_program() {
     assert_eq!(instruction, "Do merge on https://x/pr/1.");
 }
 
-const PICKER: &str = "interface Pick {\n  /** The PR link. */\n  pr: string;\n  /** Which task. */\n  task: \"review\" | \"merge\";\n}\n/** Entry. */\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  return @pr-handling/main(pr=pick.pr);\n}\n";
+const PICKER: &str = "interface Pick {\n  /** The PR link. */\n  pr: string;\n  /** Which task. */\n  task: \"review\" | \"merge\";\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  return @pr-handling/main(pr=pick.pr);\n}\n";
 
 #[test]
 fn struct_answer_asks_for_a_json_object_with_the_fields_of_the_struct() {
@@ -752,7 +752,7 @@ fn struct_answer_union_field_has_no_schema() {
 
 #[test]
 fn struct_answer_field_of_a_schema_type_carries_the_user_schema() {
-    let picker = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let picker = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let p = project(&[("main.rein", picker), ("ticket.schema.json", TICKET_SCHEMA)]);
     let StepResponse::Request { response, .. } = step(&p, &req("main", &[])) else { panic!("not a request") };
     let fields = response.fields.unwrap();
@@ -764,7 +764,7 @@ fn struct_answer_field_of_a_schema_type_carries_the_user_schema() {
 #[test]
 fn struct_file_schema_field_carries_the_schema_its_own_file_imports() {
     // The schema import sits in `pick.struct.rein`, not in the file that uses the struct.
-    let main = "import { Pick } from \"./pick.struct\";\n\n/** Entry. */\nexport default async function main() {\n  /** The pick. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let main = "import { Pick } from \"./pick.struct\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The pick. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let shared = "import { Ticket } from \"./ticket.schema\";\n\n/** A picked ticket. */\nexport default interface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n}\n";
     let p = project(&[("main.rein", main), ("pick.struct.rein", shared), ("ticket.schema.json", TICKET_SCHEMA)]);
     let StepResponse::Request { response, .. } = step(&p, &req("main", &[])) else { panic!("not a request: {:?}", step(&p, &req("main", &[]))) };
@@ -799,7 +799,7 @@ fn struct_answer_is_validated_field_by_field() {
 fn empty_format_field_is_rejected_like_an_empty_string_field() {
     for ty in ["Regex", "JsonPointer"] {
         let source = format!(
-            "interface Pick {{\n  /** The value. */\n  value: {ty};\n  /** The name. */\n  name: string;\n}}\n/** Entry. */\nexport default async function main() {{\n  /** The pick. */\n  const pick: Pick = await request(`pick`);\n  return `done`;\n}}\n"
+            "interface Pick {{\n  /** The value. */\n  value: {ty};\n  /** The name. */\n  name: string;\n}}\n/** Entry. */\n@timeout(0)\nexport default async function main() {{\n  /** The pick. */\n  const pick: Pick = await request(`pick`);\n  return `done`;\n}}\n"
         );
         let p = crate::program_fixture::with_main(source);
         let raw = "{\"value\":\"\",\"name\":\"x\"}";
@@ -813,7 +813,7 @@ fn template_with_an_iri_parameter_behaves_like_a_string_one() {
     let template = |ty: &str| {
         let tpl = format!("/** Template. */\nexport default function tpl(\n  /** Greeting. */\n  a: {ty},\n) {{\n  return `Hi ${{a}}`;\n}}\n");
         project(&[
-            ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\nexport default function main() {\n  return tpl(a=`https://example.com/a`);\n}\n"),
+            ("main.rein", "import { tpl } from \"./tpl\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return tpl(a=`https://example.com/a`);\n}\n"),
             ("tpl.rein", tpl.as_str()),
         ])
     };
@@ -831,7 +831,7 @@ fn template_with_an_iri_parameter_behaves_like_a_string_one() {
     assert_eq!(as_iri, as_string);
 }
 
-const LINK_PICKER: &str = "interface Pick {\n  /** The PR link. */\n  pr: Iri;\n}\n/** Entry. */\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  return `Open ${pick.pr}.`;\n}\n";
+const LINK_PICKER: &str = "interface Pick {\n  /** The PR link. */\n  pr: Iri;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  return `Open ${pick.pr}.`;\n}\n";
 
 #[test]
 fn struct_answer_field_of_iri_must_match_its_format() {
@@ -850,7 +850,7 @@ fn struct_answer_field_of_iri_must_match_its_format() {
     assert_eq!(instruction, "Open https://example.com/pr/1.");
 }
 
-const IRI_ENTRY: &str = "interface Input {\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\nexport default function main({ link }: Input) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+const IRI_ENTRY: &str = "interface Input {\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ link }: Input) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
 
 #[test]
 fn iri_entry_input_must_match_its_format() {
@@ -866,7 +866,7 @@ fn iri_entry_input_must_match_its_format() {
 #[test]
 fn hand_off_to_an_iri_parameter_checks_the_value() {
     let files = [
-        ("main.rein", "import { other } from \"./other\";\n\ninterface Pick {\n  /** The link. */\n  link: string;\n}\n/** Entry. */\nexport default async function main() {\n  /** The link to open. */\n  const pick: Pick = await request(`pick a link`);\n  return other(link=pick.link);\n}\n"),
+        ("main.rein", "import { other } from \"./other\";\n\ninterface Pick {\n  /** The link. */\n  link: string;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The link to open. */\n  const pick: Pick = await request(`pick a link`);\n  return other(link=pick.link);\n}\n"),
         ("other.rein", "/** Open a link. */\nexport default function other(\n  /** The link. */ link: Iri,\n) {\n  return `Open ${link}.`;\n}\n"),
     ];
     let p = project(&files);
@@ -880,7 +880,7 @@ fn hand_off_to_an_iri_parameter_checks_the_value() {
 
 /// `main` has a `string` input `s` and passes it with `call`, its return statement, to a function in `target`.
 fn text_to_iri(import: &str, call: &str, target: &str) -> Project {
-    let main = format!("{import}\n/** Entry. */\nexport default function main(\n  /** The link. */\n  s: string,\n) {{\n  return {call};\n}}\n");
+    let main = format!("{import}\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  s: string,\n) {{\n  return {call};\n}}\n");
     project(&[("main.rein", main.as_str()), ("target.rein", target)])
 }
 
@@ -938,7 +938,7 @@ fn struct_answer_field_reaches_the_hand_off() {
 
 #[test]
 fn shared_struct_answer_field_decides_a_branch() {
-    let main = "import { Pick } from \"./pick.struct\";\n\n/** Entry. */\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  if (pick.urgent) {\n    return `Hurry ${pick.pr}.`;\n  }\n  return `Handle ${pick.pr}.`;\n}\n";
+    let main = "import { Pick } from \"./pick.struct\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`pick a PR`);\n  if (pick.urgent) {\n    return `Hurry ${pick.pr}.`;\n  }\n  return `Handle ${pick.pr}.`;\n}\n";
     let shared = "/** A picked PR. */\nexport default interface Pick {\n  /** The PR link. */\n  pr: string;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n";
     let p = project(&[("main.rein", main), ("pick.struct.rein", shared)]);
     let res = step(&p, &req("main", &[("main.pick", "{\"pr\":\"u/1\",\"urgent\":true}")]));
@@ -973,7 +973,7 @@ fn built_in_format_field_serializes_its_schema_in_the_step_json() {
 #[test]
 fn double_equals_and_not_equal_branch_like_triple_forms() {
     let make = |op: &str| {
-        project(&[("main.rein", &format!("/** Entry. */\nexport default function main(\n  /** CI? */\n  ci: \"green\" | \"red\",\n) {{\n  if (ci {op} \"green\") {{ return `a` }}\n  return `b`;\n}}\n"))])
+        project(&[("main.rein", &format!("/** Entry. */\n@timeout(0)\nexport default function main(\n  /** CI? */\n  ci: \"green\" | \"red\",\n) {{\n  if (ci {op} \"green\") {{ return `a` }}\n  return `b`;\n}}\n"))])
     };
     let done = |p: &Project, ci: &str| match step(p, &req("main", &[("main.ci", ci)])) {
         StepResponse::Done { instruction, .. } => instruction,
@@ -990,7 +990,7 @@ fn double_equals_and_not_equal_branch_like_triple_forms() {
 /// `main` awaits `find`. `find` asks `ready`, then ends in text, or hands off to `find/build_list`.
 fn await_project() -> Project {
     project(&[
-        ("main.rein", "import { find } from \"./find\";\n\ninterface Found {\n  /** The repositories, comma-separated. */\n  repos: string;\n  /** Did the search find none? */\n  none: boolean;\n}\n/** Entry. */\nexport default async function main() {\n  /** The projects. */\n  const found: Found = await find(scope=`all`);\n\n  if (found.none) {\n    return `Nothing to do.`;\n  }\n\n  return `Work on ${found.repos}.`;\n}\n"),
+        ("main.rein", "import { find } from \"./find\";\n\ninterface Found {\n  /** The repositories, comma-separated. */\n  repos: string;\n  /** Did the search find none? */\n  none: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The projects. */\n  const found: Found = await find(scope=`all`);\n\n  if (found.none) {\n    return `Nothing to do.`;\n  }\n\n  return `Work on ${found.repos}.`;\n}\n"),
         ("find.rein", "import { buildList } from \"./find/build_list\";\n\ninterface Input {\n  /** Where to search. */\n  scope: string;\n  /** Is the list ready? */\n  ready: boolean;\n}\n/** Find projects. */\nexport default function find({ scope, ready }: Input) {\n  if (!ready) {\n    return buildList;\n  }\n\n  return `List the projects in ${scope}.`;\n}\n"),
         ("find/build_list.rein", "/** Build the list. */\nexport default function buildList() {\n  return `Build the list, then list the projects.`;\n}\n"),
     ])
@@ -1043,7 +1043,7 @@ fn a_given_caller_answer_replays_without_the_callee() {
 #[test]
 fn an_await_inside_the_callee_asks_the_inner_caller_first() {
     let p = project(&[
-        ("main.rein", "import { outer } from \"./outer\";\n\n/** Entry. */\nexport default async function main() {\n  /** Is it done? */\n  const done: boolean = await outer;\n\n  if (done) {\n    return `Close it.`;\n  }\n\n  return `Keep it open.`;\n}\n"),
+        ("main.rein", "import { outer } from \"./outer\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Is it done? */\n  const done: boolean = await outer;\n\n  if (done) {\n    return `Close it.`;\n  }\n\n  return `Keep it open.`;\n}\n"),
         ("outer.rein", "import { inner } from \"./outer/inner\";\n\n/** Outer. */\nexport default async function outer() {\n  /** Is it ready? */\n  const ready: boolean = await inner;\n\n  if (ready) {\n    return `Ship it.`;\n  }\n\n  return `Fix it.`;\n}\n"),
         ("outer/inner.rein", "/** Inner. */\nexport default function inner() {\n  return `Check it.`;\n}\n"),
     ]);
@@ -1065,7 +1065,7 @@ fn an_await_inside_the_callee_asks_the_inner_caller_first() {
 
 #[test]
 fn await_of_another_program_walks_it_with_its_own_keys() {
-    let main = "/** Handler. */\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Was the PR merged? */\n  const merged: boolean = await @pr-handling(pr=pr);\n\n  if (merged) {\n    return `Report ${pr} as merged.`;\n  }\n\n  return `Report ${pr} as open.`;\n}\n";
+    let main = "/** Handler. */\n@timeout(0)\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Was the PR merged? */\n  const merged: boolean = await @pr-handling(pr=pr);\n\n  if (merged) {\n    return `Report ${pr} as merged.`;\n  }\n\n  return `Report ${pr} as open.`;\n}\n";
     let p = crate::program_fixture::with_main(main.to_string());
     let pr = [("pr", "u/1")];
     let r = step(&p, &req_with("main", &[], &pr));
@@ -1086,7 +1086,7 @@ fn await_of_another_program_walks_it_with_its_own_keys() {
 #[test]
 fn each_await_of_the_same_function_gets_its_own_answers() {
     let p = project(&[
-        ("main.rein", "import { fn } from \"./fn\";\n\n/** Found. */\ninterface Found {\n  /** Any? */\n  any: boolean;\n}\n\n/** Main. */\nexport default async function main() {\n  /** First? */\n  const a: Found = await fn(subject=`first`);\n\n  /** Second? */\n  const b: Found = await fn(subject=`second`);\n\n  if (a.any) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
+        ("main.rein", "import { fn } from \"./fn\";\n\n/** Found. */\ninterface Found {\n  /** Any? */\n  any: boolean;\n}\n\n/** Main. */\n@timeout(0)\nexport default async function main() {\n  /** First? */\n  const a: Found = await fn(subject=`first`);\n\n  /** Second? */\n  const b: Found = await fn(subject=`second`);\n\n  if (a.any) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
         ("fn.rein", "/** Fn. */\nexport default async function fn(\n  /** The subject. */\n  subject: string,\n) {\n  /** Inner? */\n  const ok: boolean = await request(`Check ${subject}.`);\n\n  return `Fn ${subject} ends.`;\n}\n"),
     ]);
     let r = step(&p, &req("main", &[]));
@@ -1151,7 +1151,7 @@ fn a_key_with_a_call_scope_that_is_not_an_answer_is_unknown() {
 #[test]
 fn a_prefixed_key_for_a_call_the_walk_never_makes_is_unknown() {
     let p = project(&[
-        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\nexport default async function main() {\n  /** First? */\n  const a: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
+        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\n@timeout(0)\nexport default async function main() {\n  /** First? */\n  const a: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
         ("fn.rein", "import { leaf } from \"./leaf\";\n\n/** Fn. */\nexport default async function fn() {\n  /** Inner? */\n  const ok: boolean = await leaf;\n\n  return `Fn ends.`;\n}\n"),
         ("leaf.rein", "/** Leaf. */\nexport default function leaf(\n  /** Leaf ok? */\n  ok: boolean,\n) {\n  if (ok) {\n    return `Leaf ok.`;\n  }\n\n  return `Leaf not ok.`;\n}\n"),
     ]);
@@ -1172,7 +1172,7 @@ fn the_first_call_of_a_prefixed_key_must_be_reached_from_the_entry() {
     // The review's p1: `main` awaits `fn` as `a`; `fn` awaits `leaf` as `ok`.
     let leaf = "/** Leaf. */\nexport default function leaf(\n  /** Leaf ok? */\n  ok: boolean,\n) {\n  if (ok) {\n    return `Leaf ok.`;\n  }\n\n  return `Leaf not ok.`;\n}\n";
     let p1 = project(&[
-        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\nexport default async function main() {\n  /** First? */\n  const a: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
+        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\n@timeout(0)\nexport default async function main() {\n  /** First? */\n  const a: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
         ("fn.rein", "import { leaf } from \"./leaf\";\n\n/** Fn. */\nexport default async function fn() {\n  /** Inner? */\n  const ok: boolean = await leaf;\n\n  return `Fn ends.`;\n}\n"),
         ("leaf.rein", leaf),
     ]);
@@ -1183,7 +1183,7 @@ fn the_first_call_of_a_prefixed_key_must_be_reached_from_the_entry() {
 
     // The review's p2: `fn` hands off to `other`, which awaits `leaf`. `other` runs only inside the call `main.a`.
     let p2 = project(&[
-        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\nexport default async function main() {\n  /** A? */\n  const a: boolean = await fn;\n\n  /** B? */\n  const b: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
+        ("main.rein", "import { fn } from \"./fn\";\n\n/** Main. */\n@timeout(0)\nexport default async function main() {\n  /** A? */\n  const a: boolean = await fn;\n\n  /** B? */\n  const b: boolean = await fn;\n\n  if (a) {\n    return `a`;\n  }\n\n  return `b`;\n}\n"),
         ("fn.rein", "import { other } from \"./other\";\n\n/** Fn. */\nexport default function fn() {\n  return other;\n}\n"),
         ("other.rein", "import { leaf } from \"./leaf\";\n\n/** Other. */\nexport default async function other() {\n  /** Other ok? */\n  const ok: boolean = await leaf;\n\n  return `Other ends.`;\n}\n"),
         ("leaf.rein", leaf),
@@ -1205,7 +1205,7 @@ fn the_first_call_of_a_prefixed_key_must_be_reached_from_the_entry() {
 fn self_await_without_a_question_fails_at_the_hop_limit() {
     // Matches the checker warning for `a -> a` with no question before the await.
     let project = project(&[
-        ("main.rein", "import { a } from \"./a\";\n\n/** Entry. */\nexport default function main() {\n  return a;\n}\n"),
+        ("main.rein", "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n"),
         ("a.rein", "import { a as a2 } from \"./a\";\n\n/** d */\nexport default async function a() {\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n"),
     ]);
     let StepResponse::Error { message, .. } = step(&project, &req("main", &[])) else {
@@ -1218,7 +1218,7 @@ fn self_await_without_a_question_fails_at_the_hop_limit() {
 fn self_await_after_a_question_asks_at_each_level() {
     // The question comes before the await, so the first step asks the agent.
     let project = project(&[
-        ("main.rein", "import { a } from \"./a\";\n\n/** Entry. */\nexport default function main() {\n  return a;\n}\n"),
+        ("main.rein", "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n"),
         ("a.rein", "import { a as a2 } from \"./a\";\n\n/** d */\nexport default async function a(\n  /** Keep going? */\n  more: boolean,\n) {\n  if (!more) {\n    return `stopped`;\n  }\n  /** Again? */\n  const again: boolean = await a2;\n  return `done`;\n}\n"),
     ]);
     let StepResponse::Question { key, .. } = step(&project, &req("main", &[])) else {
@@ -1230,7 +1230,7 @@ fn self_await_after_a_question_asks_at_each_level() {
 #[test]
 fn a_passed_boolean_binds_and_the_callee_does_not_ask() {
     let project = project(&[
-        ("main.rein", "import { two } from \"./two\";\n\n/** Entry. */\nexport default function main(\n  /** Keep order? */\n  keep: boolean,\n) {\n  return two(ok=keep);\n}\n"),
+        ("main.rein", "import { two } from \"./two\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Keep order? */\n  keep: boolean,\n) {\n  return two(ok=keep);\n}\n"),
         ("two.rein", "/** Two. */\nexport default function two(\n  /** Keep order? */\n  ok: boolean,\n) {\n  if (ok) {\n    return `kept`;\n  }\n  return `swapped`;\n}\n"),
     ]);
     let res = step(&project, &req("main", &[("main.keep", "yes")]));
@@ -1247,7 +1247,7 @@ fn a_passed_boolean_binds_and_the_callee_does_not_ask() {
 /// `project` with `main.rein` replaced by an entry without parameters whose body is `body`.
 fn project_with_main_body(project: &Project, body: &str) -> Project {
     let two = project.get("two").unwrap().text.clone();
-    let main = format!("/** Entry. */\nexport default function main() {{\n  {body}\n}}\n");
+    let main = format!("/** Entry. */\n@timeout(0)\nexport default function main() {{\n  {body}\n}}\n");
     self::project(&[("main.rein", &main), ("two.rein", &two)])
 }
 
@@ -1255,7 +1255,7 @@ const MERGE_CI: &str = "/** Merge. */\nexport default function merge(\n  /** CI?
 
 #[test]
 fn a_passed_union_binds_through_an_await() {
-    let main = "import { merge } from \"./merge\";\n\n/** Entry. */\nexport default async function main() {\n  /** CI? */\n  const ci: \"green\" | \"red\" = await request(`Read CI.`);\n  /** Merged? */\n  const merged: boolean = await merge(ci=ci);\n  if (merged) {\n    return `done`;\n  }\n  return `not merged`;\n}\n";
+    let main = "import { merge } from \"./merge\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** CI? */\n  const ci: \"green\" | \"red\" = await request(`Read CI.`);\n  /** Merged? */\n  const merged: boolean = await merge(ci=ci);\n  if (merged) {\n    return `done`;\n  }\n  return `not merged`;\n}\n";
     let project = project(&[("main.rein", main), ("merge.rein", MERGE_CI)]);
     let res = step(&project, &req("main", &[("main.ci", "red")]));
     let StepResponse::Request { key, instruction, .. } = res else { panic!("{res:?}") };
@@ -1265,7 +1265,7 @@ fn a_passed_union_binds_through_an_await() {
 
 #[test]
 fn struct_fields_pass_to_another_program_through_step() {
-    let main = "interface Pick {\n  /** The PR link. */\n  pr: string;\n  /** Which task. */\n  task: \"review\" | \"merge\";\n}\n/** Entry. */\nexport default async function main() {\n  /** The next PR. */\n  const pick: Pick = await request(`pick a PR`);\n  return @pr-handling/main(pr=pick.pr, draft=false, task=pick.task);\n}\n";
+    let main = "interface Pick {\n  /** The PR link. */\n  pr: string;\n  /** Which task. */\n  task: \"review\" | \"merge\";\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The next PR. */\n  const pick: Pick = await request(`pick a PR`);\n  return @pr-handling/main(pr=pick.pr, draft=false, task=pick.task);\n}\n";
     let p = crate::program_fixture::with_main(main.to_string());
     let res = step(&p, &req("main", &[("main.pick", r#"{"pr":"L","task":"merge"}"#)]));
     let StepResponse::Done { instruction, trace, .. } = res else { panic!("{res:?}") };
@@ -1277,7 +1277,7 @@ fn struct_fields_pass_to_another_program_through_step() {
 /// the stored answer `main.ready`.
 #[test]
 fn a_hand_off_back_passes_the_value_and_it_beats_the_stored_answer() {
-    let main = "import { fix } from \"./fix\";\n\n/** Entry. */\nexport default function main(\n  /** Ready? */\n  ready: boolean,\n) {\n  if (ready) {\n    return `done`;\n  }\n  return fix;\n}\n";
+    let main = "import { fix } from \"./fix\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Ready? */\n  ready: boolean,\n) {\n  if (ready) {\n    return `done`;\n  }\n  return fix;\n}\n";
     let fix = |back: &str| format!("/** Fix. */\nexport default async function fix() {{\n  /** Ready now? */\n  const ready: boolean = await request(`Fix it.`);\n  if (ready) {{\n    return {back};\n  }}\n  return `give up`;\n}}\n");
     let passing = project(&[("main.rein", main), ("fix.rein", &fix("@./main(ready=ready)"))]);
     assert!(passing.check().values().flatten().all(|d| d.severity != crate::diagnostic::Severity::Error && !d.message.contains("missing")));
@@ -1294,7 +1294,7 @@ fn a_hand_off_back_passes_the_value_and_it_beats_the_stored_answer() {
 /// ask for it; a union it was not passed is still a question.
 #[test]
 fn a_passed_union_is_not_a_question_and_an_unpassed_one_is() {
-    let main = "import { go } from \"./go\";\n\n/** Entry. */\nexport default function main(\n  /** Which account? */\n  account: \"work\" | \"home\",\n) {\n  return go(account=account);\n}\n";
+    let main = "import { go } from \"./go\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Which account? */\n  account: \"work\" | \"home\",\n) {\n  return go(account=account);\n}\n";
     let go = "import { merge } from \"./merge\";\n\ninterface Job {\n  /** Which account? */\n  account: \"work\" | \"home\" | \"shared\";\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n/** Go. */\nexport default function go({ account, ci }: Job) {\n  switch (account) {\n    case \"work\":\n      return `work`;\n    case \"home\":\n    case \"shared\":\n      return merge(ci=ci);\n  }\n}\n";
     let project = project(&[("main.rein", main), ("go.rein", go), ("merge.rein", MERGE_CI)]);
     let res = step(&project, &req("main", &[("main.account", "work")]));
@@ -1305,7 +1305,7 @@ fn a_passed_union_is_not_a_question_and_an_unpassed_one_is() {
     assert_eq!(key, "go.ci");
 }
 
-const TICKET_ENTRY: &str = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\nexport default function main({ ticket }: Input) {\n  return delegate(model=`x`, task=`Fix ${ticket}.`);\n}\n";
+const TICKET_ENTRY: &str = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket }: Input) {\n  return delegate(model=`x`, task=`Fix ${ticket}.`);\n}\n";
 
 #[test]
 fn schema_entry_input_must_match_the_schema() {
@@ -1320,7 +1320,7 @@ fn schema_entry_input_must_match_the_schema() {
 
 #[test]
 fn struct_answer_field_of_a_schema_type_must_match_the_schema() {
-    let picker = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let picker = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let p = project(&[("main.rein", picker), ("ticket.schema.json", TICKET_SCHEMA)]);
     let StepResponse::Error { message, key, .. } = step(&p, &req("main", &[("main.pick", "{\"ticket\":\"abc\"}")])) else {
         panic!("not an error")
@@ -1336,7 +1336,7 @@ fn struct_answer_field_of_a_schema_type_must_match_the_schema() {
 #[test]
 fn schema_type_field_of_a_shared_struct_checks_the_value() {
     let struct_file = "import { Ticket } from \"./ticket.schema\";\n\n/** The input. */\nexport default interface Input {\n  /** The ticket. */\n  ticket: Ticket;\n}\n";
-    let main = "import { Input } from \"./input.struct\";\n\n/** Entry. */\nexport default function main({ ticket }: Input) {\n  return delegate(model=`x`, task=`Fix ${ticket}.`);\n}\n";
+    let main = "import { Input } from \"./input.struct\";\n\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket }: Input) {\n  return delegate(model=`x`, task=`Fix ${ticket}.`);\n}\n";
     let p = project(&[
         ("main.rein", main),
         ("input.struct.rein", struct_file),
@@ -1353,7 +1353,7 @@ fn schema_type_field_of_a_shared_struct_checks_the_value() {
 #[test]
 fn hand_off_to_a_schema_parameter_checks_the_value() {
     // `main` passes its string input to `target`, which takes a `Ticket`. The hand-off checks the passed value.
-    let main = "import { target } from \"./target\";\n\n/** Entry. */\nexport default function main(\n  /** The ticket. */\n  s: string,\n) {\n  return target(ticket=s);\n}\n";
+    let main = "import { target } from \"./target\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The ticket. */\n  s: string,\n) {\n  return target(ticket=s);\n}\n";
     let target = "import { Ticket } from \"./ticket.schema\";\n\n/** Fix a ticket. */\nexport default function target(\n  /** The ticket. */\n  ticket: Ticket,\n) {\n  return delegate(model=`x`, task=`Fix ${ticket}.`);\n}\n";
     let p = project(&[
         ("main.rein", main),
@@ -1368,7 +1368,7 @@ fn hand_off_to_a_schema_parameter_checks_the_value() {
     assert!(message.contains("does not match `Ticket`"), "{message}");
 }
 
-const DATE_ANSWER: &str = "interface Date {\n  /** The day. */\n  day: string;\n}\n/** Entry. */\nexport default async function main() {\n  /** The day to plan. */\n  const d: Date = await request(`pick a day`);\n  return `Plan ${d.day}.`;\n}\n";
+const DATE_ANSWER: &str = "interface Date {\n  /** The day. */\n  day: string;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The day to plan. */\n  const d: Date = await request(`pick a day`);\n  return `Plan ${d.day}.`;\n}\n";
 
 #[test]
 fn local_interface_named_like_a_format_shadows_the_format() {
@@ -1379,7 +1379,7 @@ fn local_interface_named_like_a_format_shadows_the_format() {
 
 #[test]
 fn imported_struct_named_like_a_format_is_a_struct() {
-    let main = "import { Email } from \"./email.struct\";\n\n/** Entry. */\nexport default async function main() {\n  /** The address to write to. */\n  const e: Email = await request(`pick an address`);\n  return `Write ${e.address}.`;\n}\n";
+    let main = "import { Email } from \"./email.struct\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The address to write to. */\n  const e: Email = await request(`pick an address`);\n  return `Write ${e.address}.`;\n}\n";
     let shared = "/** A mail address. */\nexport default interface Email {\n  /** The address. */\n  address: string;\n}\n";
     let p = project(&[("main.rein", main), ("email.struct.rein", shared)]);
     let StepResponse::Done { instruction, .. } = step(&p, &req("main", &[("main.e", "{\"address\":\"a@b.c\"}")])) else { panic!("not done") };
@@ -1388,7 +1388,7 @@ fn imported_struct_named_like_a_format_is_a_struct() {
 
 #[test]
 fn format_without_a_local_declaration_still_checks_its_value() {
-    let src = "interface Input {\n  /** The day. */\n  day: Date;\n}\n/** Entry. */\nexport default function main({ day }: Input) {\n  return delegate(model=`x`, task=`Plan ${day}.`);\n}\n";
+    let src = "interface Input {\n  /** The day. */\n  day: Date;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ day }: Input) {\n  return delegate(model=`x`, task=`Plan ${day}.`);\n}\n";
     let p = project(&[("main.rein", src)]);
     let StepResponse::Error { message, .. } = step(&p, &req_with("main", &[], &[("day", "2026-13-45")])) else { panic!("not an error") };
     assert!(message.contains("`day`"), "{message}");
@@ -1405,7 +1405,7 @@ fn request_rejects_unknown_key_and_names_the_expected_keys() {
 
 #[test]
 fn const_decides_the_step_and_its_warning_does_not_block() {
-    let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
+    let src = "interface Input {\n  /** A? */\n  a: boolean;\n  /** B? */\n  b: boolean;\n  /** C? */\n  c: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ a, b, c }: Input) {\n  /** Both? */\n  const both = (a && b) || c;\n  if (both) {\n    return `go`;\n  }\n  return `stop`;\n}\n";
     let p = project(&[("main.rein", src)]);
     let res = step(
         &p,
@@ -1441,7 +1441,7 @@ fn struct_answer_form_asks_for_one_object_under_its_key() {
 #[test]
 fn an_omitted_string_parameter_takes_its_default() {
     let p = project(&[
-        ("main.rein", "import { report } from \"./report\";\n\n/** Entry. */\nexport default function main(\n  /** Note? */\n  note: string = \"none\",\n) {\n  return report(pr=note);\n}\n"),
+        ("main.rein", "import { report } from \"./report\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Note? */\n  note: string = \"none\",\n) {\n  return report(pr=note);\n}\n"),
         ("report.rein", "/** Report. */\nexport default function report(\n  /** Pr? */\n  pr: string,\n) {\n  return `Report ${pr}.`;\n}\n"),
     ]);
     let run_with = |pairs: &[(&str, &str)]| {
@@ -1460,7 +1460,7 @@ fn an_omitted_string_parameter_takes_its_default() {
 #[test]
 fn an_omitted_template_parameter_takes_its_default() {
     let p = project(&[
-        ("main.rein", "import { line } from \"./line\";\n\n/** Entry. */\nexport default function main() {\n  return line(name=`Ana`);\n}\n"),
+        ("main.rein", "import { line } from \"./line\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return line(name=`Ana`);\n}\n"),
         ("line.rein", "interface Input {\n  /** Who? */\n  name: string;\n  /** Mark? */\n  mark: string = \"!\";\n}\n/** Line. */\nexport default function line({ name, mark }: Input) {\n  return `Hello ${name}${mark}`;\n}\n"),
     ]);
     match step(&p, &req("main", &[])) {
@@ -1473,7 +1473,7 @@ fn an_omitted_template_parameter_takes_its_default() {
 fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_key() {
     // `checks` runs only inside the await of `main.done`, so its answer key is `main.done>checks.local`, not `checks.local`.
     let p = project(&[
-        ("main.rein", "import { checks } from \"./checks\";\n\n/** Entry. */\nexport default async function main() {\n  /** Done? */\n  const done: boolean = await checks;\n  if (done) {\n    return `Yes.`;\n  }\n  return `No.`;\n}\n"),
+        ("main.rein", "import { checks } from \"./checks\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Done? */\n  const done: boolean = await checks;\n  if (done) {\n    return `Yes.`;\n  }\n  return `No.`;\n}\n"),
         ("checks.rein", "/** Checks. */\nexport default async function checks() {\n  /** Local? */\n  const local: boolean = await request(`Is it local?`);\n  if (local) {\n    return `Local.`;\n  }\n  return `None.`;\n}\n"),
     ]);
     let res = step(&p, &req("main", &[("checks.local", "true")]));
@@ -1486,7 +1486,7 @@ fn an_unprefixed_key_for_an_awaited_function_is_unknown_and_names_the_expected_k
 
 #[test]
 fn unknown_key_hint_still_names_the_key_when_the_text_input_has_a_default() {
-    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
+    let p = project(&[("main.rein", "interface Input {\n  /** The link. */\n  pr: string = \"x\";\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n")]);
     let res = step(&p, &req("main", &[("main.okk", "true")]));
     let StepResponse::Error { message, .. } = res else {
         panic!("{res:?}")

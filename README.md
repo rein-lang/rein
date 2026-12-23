@@ -110,7 +110,7 @@ A program sets how long its `main` may run, from start to finish. Put `@timeout`
 export default function main() { ... }
 ```
 
-`@timeout(0)` means no limit. `rein check` warns when `main` has no `@timeout`, and `rein migrate timeouts` adds `@timeout(0)` to each program that has none. A function may carry its own `@timeout`. A wait takes one too: ``await request(`...`, { timeout: "3m" })``. Durations read as `30s`, `10m`, `1h30m`, `2d` or `1w`.
+`@timeout(0)` means no limit. `rein check` fails when `main` has no `@timeout`, and so do `rein step`, `rein start`, `rein run` and `rein answer`, which refuse to step such a program until `main` has one. `rein migrate timeouts` adds `@timeout(0)` to each program that has none. A function may carry its own `@timeout`. A wait takes one too: ``await request(`...`, { timeout: "3m" })``. Durations read as `30s`, `10m`, `1h30m`, `2d` or `1w`.
 
 The clock is wall time. It never pauses, so agent work, CI waits and owner answers all count, and no call extends it. `--timeout DURATION` on `rein start`, `rein step` and `rein run`, or `REIN_TIMEOUT`, replaces the `@timeout` of `main` for one run. A run past its budget ends with exit code 124 and an error step with `"reason":"timeout"`. Each later call of that run gives the same timeout. A run saved before budgets has no limit.
 
