@@ -1,6 +1,7 @@
 //! Command bodies for `check`, `eval`, `step` and `describe`. The live `rein run` is in `live_run`. `rein graph` is in `graph`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -43,7 +44,7 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     }
     let programs = match installed_programs(given) {
         Ok(programs) => programs,
-        Err(e) => return fail(false, &format!("cannot read {}: {e}", given.display())),
+        Err(e) => return fail(false, &e.to_string()),
     };
     if programs.is_empty() {
         return check_one(given, deny_deprecated);
@@ -59,20 +60,39 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     code
 }
 
+/// A folder that `check` could not read. Its `Display` is the one text the user sees for it.
+#[derive(Debug)]
+struct ReadFailure {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cannot read {}: {}", self.path.display(), self.source)
+    }
+}
+
+/// The entries of `dir`. An error names the folder it failed on.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let failed = |source| ReadFailure { path: dir.to_path_buf(), source };
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        out.push(entry.map_err(failed)?.path());
+    }
+    Ok(out)
+}
+
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
 /// A folder that cannot be read is an error, not an empty list.
-fn installed_programs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
     let has_main = |d: &Path| d.join("main.rein").is_file();
     if !dir.is_dir() || has_main(dir) {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if !path.is_dir() {
-            continue;
-        }
+    for path in entries(dir)?.into_iter().filter(|p| p.is_dir()) {
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
             if has_main(&path) {
@@ -80,12 +100,7 @@ fn installed_programs(dir: &Path) -> io::Result<Vec<PathBuf>> {
             }
             continue;
         }
-        for inner in fs::read_dir(&path)? {
-            let inner = inner?.path();
-            if has_main(&inner) {
-                out.push(inner);
-            }
-        }
+        out.extend(entries(&path)?.into_iter().filter(|p| has_main(p)));
     }
     out.sort();
     Ok(out)
