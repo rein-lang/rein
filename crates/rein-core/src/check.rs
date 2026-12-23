@@ -6,7 +6,7 @@ use crate::ast::{
     walk_stmts, Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue,
     Spanned, Stmt, Struct, StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
 };
-use crate::diagnostic::{line_col, Diagnostic, Severity, Span};
+use crate::diagnostic::{line_col, Diagnostic, FallbackError, Severity, Span};
 use crate::duration;
 use crate::lexer::{KEYWORDS, RESERVED};
 use crate::stdlib;
@@ -714,12 +714,10 @@ impl<'a> Checker<'a> {
             Stmt::Request { response, awaited, fallback, .. } => {
                 let name = response.name.value.as_str();
                 if let Some(v) = fallback {
-                    if let Err(message) = crate::eval::check_value(self.f, response, &v.value) {
-                        // The struct messages are written for a sent answer; here the author wrote the fallback.
-                        let message = message.replace(&format!("the answer `{name}`"), "it");
-                        self.error(v.span, format!("the fallback does not fit `{name}`: {message}"));
+                    if let Err(reason) = crate::eval::check_value(self.f, response, &v.value) {
+                        self.out.push(FallbackError::DoesNotFit { name, reason: &reason }.at(v.span));
                     }
-                    self.warning(v.span, "`??` is checked but not applied at run time yet: a failed or timed-out call still fails the run");
+                    self.out.push(FallbackError::NotApplied.at(v.span));
                 }
                 if !self.f.is_async {
                     self.error(s.span(), "`await` needs `export default async function`");
