@@ -647,3 +647,22 @@ fn check_reports_an_unreadable_scope_folder() {
     assert_eq!(code(&out), 1, "{stderr}");
     assert!(stderr.contains("cannot read"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn check_reports_an_unreadable_program_folder() {
+    // An unreadable program folder must fail the check, even when a sibling program is fine.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("rein-check-unreadable-child-{}", std::process::id()));
+    let (ok, locked) = (dir.join("ok"), dir.join("locked"));
+    fs::create_dir_all(&ok).unwrap();
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(ok.join("main.rein"), "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 1, "{stderr}");
+    assert!(stderr.contains("cannot read"), "{stderr}");
+}

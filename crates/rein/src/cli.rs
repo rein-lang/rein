@@ -83,24 +83,37 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
     Ok(out)
 }
 
+/// Whether `d` holds a `main.rein`. A stat error is an error, not "no".
+fn has_main(d: &Path) -> Result<bool, ReadFailure> {
+    let main = d.join("main.rein");
+    match fs::metadata(&main) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: main, source }),
+    }
+}
+
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
 /// A folder that cannot be read is an error, not an empty list.
 fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
-    let has_main = |d: &Path| d.join("main.rein").is_file();
-    if !dir.is_dir() || has_main(dir) {
+    if !dir.is_dir() || has_main(dir)? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for path in entries(dir)?.into_iter().filter(|p| p.is_dir()) {
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
-            if has_main(&path) {
+            if has_main(&path)? {
                 out.push(path);
             }
             continue;
         }
-        out.extend(entries(&path)?.into_iter().filter(|p| has_main(p)));
+        for inner in entries(&path)? {
+            if has_main(&inner)? {
+                out.push(inner);
+            }
+        }
     }
     out.sort();
     Ok(out)
