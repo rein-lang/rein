@@ -2,7 +2,7 @@
 //! and its boolean consts. Paths are snake_case, so names are too, and an answer key such as `ci/fix.next_step` has one style.
 
 use crate::ast::{walk_stmts, Function, Param, Stmt};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, NAMING_CODE};
 
 /// A warning for each declared name that holds an uppercase letter, with the snake_case name to use.
 pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
@@ -27,7 +27,7 @@ pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
         .filter(|n| n.value.chars().any(|c| c.is_ascii_uppercase()))
         .map(|n| {
             let msg = format!("`{}` is camelCase; names are snake_case: write `{}`", n.value, snake_case(&n.value));
-            Diagnostic::warning(n.span, msg)
+            Diagnostic::warning(NAMING_CODE, n.span, msg)
         })
         .collect()
 }

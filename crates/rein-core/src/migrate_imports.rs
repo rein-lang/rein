@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Import, STRUCT_SUFFIX};
 use crate::deprecation::program_or_path;
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, MIGRATE_CODE};
 use crate::imports;
 use crate::lexer::{lex, Tok};
 use crate::parser;
@@ -77,7 +77,7 @@ fn migrate_selected(project: &Project, from: &str, src: &str, only: Option<Span>
             Ok(target) => target,
             Err(reason) => {
                 let message = format!("`{}` is not migrated: {reason}", import.path.value);
-                warnings.push(Diagnostic::warning(import.path.span, message));
+                warnings.push(Diagnostic::warning(MIGRATE_CODE, import.path.span, message));
                 continue;
             }
         };
@@ -88,7 +88,7 @@ fn migrate_selected(project: &Project, from: &str, src: &str, only: Option<Span>
                 "`{}` is not migrated: `{old}` is also a parameter, field, const or struct of this file",
                 import.path.value
             );
-            warnings.push(Diagnostic::warning(import.path.span, message));
+            warnings.push(Diagnostic::warning(MIGRATE_CODE, import.path.span, message));
             continue;
         }
         if let Some(local) = chosen.get(&target.key).cloned() {
@@ -128,6 +128,7 @@ fn migrate_selected(project: &Project, from: &str, src: &str, only: Option<Span>
             Ok(target) => target,
             Err(reason) => {
                 warnings.push(Diagnostic::warning(
+                    MIGRATE_CODE,
                     *span,
                     format!("`@{path}` is not migrated: {reason}"),
                 ));
