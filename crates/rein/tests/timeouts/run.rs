@@ -110,6 +110,35 @@ fn a_request_budget_passes_from_the_moment_the_request_is_returned() {
     fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
+/// `main` with no limit awaits `wait`, which has a 1s budget, with `?? false`.
+const CALLS_WITH_FALLBACK: &str = "import { wait } from \"./wait\";\n/** Start. */\n@timeout(0)\nexport default async function main() {\n  /** Did wait finish? */\n  const a: boolean = await wait ?? false;\n  if (a) {\n    return `done`;\n  }\n  return `skipped`;\n}\n";
+
+/// A callee with a 1s budget that asks one request.
+const WAIT_ONE_SECOND: &str = "/** Ask. */\n@timeout(\"1s\")\nexport default async function wait() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+
+#[test]
+fn a_call_in_time_gives_its_answer_and_a_call_past_its_budget_gives_the_fallback() {
+    let file = program("fallback", CALLS_WITH_FALLBACK);
+    fs::write(file.with_file_name("wait.rein"), WAIT_ONE_SECOND).unwrap();
+    let saved = saved_dir("fallback");
+
+    // In time: the callee's own answers decide.
+    let (run, first) = start(&saved, &file);
+    assert_eq!(first["key"], "main.a>wait.ok", "{first}");
+    let (code, result) = rein(&saved, &["answer", &run, "main.a>wait.ok=true"]);
+    assert_eq!((code, result["key"].as_str()), (3, Some("main.a")), "{result}");
+    let (code, finished) = rein(&saved, &["answer", &run, "main.a=true"]);
+    assert_eq!((code, finished["instruction"].as_str()), (0, Some("done")), "{finished}");
+
+    // Past the callee's budget: the fallback answers `main.a`, and the walk goes on, with no timeout.
+    let (run, _) = start(&saved, &file);
+    sleep(Duration::from_millis(1_200));
+    let (code, caught) = rein(&saved, &["status", &run]);
+    assert_eq!((code, caught["instruction"].as_str()), (0, Some("skipped")), "{caught}");
+    let _ = fs::remove_dir_all(saved);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn a_run_with_no_limit_keeps_waiting() {
     let file = program("nolimit", NO_LIMIT);

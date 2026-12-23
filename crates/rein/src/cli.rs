@@ -242,12 +242,15 @@ fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, fl
         None => Clock::default(),
     };
     let label = format!("program {}", request.entry);
-    // An answer that comes after the run budget passed is not taken, as a saved run does not take it.
-    let response = match clock::late_answer(&clock, &request.answers, &label, now) {
-        Some(late) => late,
-        None => step_flow(project, request),
-    };
-    let response = clock::enforce(project, &request.entry, &request.answers, &response, &mut clock, &label, now).unwrap_or(response);
+    let mut request = request.clone();
+    // An answer that comes after a budget passed is not taken, as a saved run does not take it. The step without it
+    // asks for it again, so a `?? value` around it can still answer.
+    let late = clock::late_answer(&clock, &request.answers, &label, now);
+    if let (Some(_), Some(key)) = (&late, &clock.asked) {
+        _ = request.answers.remove(key);
+    }
+    let stepped = step_flow(project, &request);
+    let response = clock::enforce(project, &mut request, &stepped, &mut clock, &label, now).or(late).unwrap_or(stepped);
     // The key the run waits on, kept across a timeout or a failed call, so a late answer for it is refused next time.
     match &response {
         StepResponse::Done { .. } => {

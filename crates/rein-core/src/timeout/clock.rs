@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::duration;
 use crate::project::Project;
-use crate::step::{owners, Answers, StepResponse, CALL, PROTOCOL_VERSION, TIMEOUT_REASON};
+use crate::step::{key_parts, owners, step, Answers, StepRequest, StepResponse, CALL, PROTOCOL_VERSION, TIMEOUT_REASON};
 
 /// The clock of one run. The stateless `rein step` sends it back the way it sends `answers`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -62,25 +62,43 @@ pub fn run_limit(project: &Project, entry: &str, flag: Option<&str>, env: Option
     }
 }
 
-/// Checks the budgets that bind `step`, the step the run returned for `answers`, at time `now`. It starts each budget
+/// Checks the budgets that bind `last`, the step the run returned for `req`, at time `now`. It starts each budget
 /// that begins now, in `clock`. Returns the timeout step when a deadline has passed, else `None`.
 ///
+/// A budget that passed inside an `await` with a `?? value` does not end the run: the value becomes the answer of that
+/// `await`, in `req.answers`, and the run steps on. Then the new step is returned, and its budgets are checked too.
+///
 /// Only a step that waits for an answer can time out. `label` names the run in the message, such as `run pr-ab12`.
-pub fn enforce(
-    project: &Project,
-    entry: &str,
-    answers: &Answers,
-    step: &StepResponse,
-    clock: &mut Clock,
-    label: &str,
-    now: u64,
-) -> Option<StepResponse> {
-    let key = step.asked()?.to_string();
-    let (budget, start, limit) = ask_budget(project, entry, answers, step, clock, now)?;
-    if now < start + limit {
-        return None;
+pub fn enforce(project: &Project, req: &mut StepRequest, last: &StepResponse, clock: &mut Clock, label: &str, now: u64) -> Option<StepResponse> {
+    let mut caught: Option<StepResponse> = None;
+    loop {
+        let current = caught.as_ref().unwrap_or(last);
+        let Some(key) = current.asked().map(str::to_string) else { return caught };
+        let first = binding(project, &req.entry, &req.answers, current, clock, now).into_iter().min_by_key(|(_, s, l, _)| s + l);
+        let Some((budget, start, limit, scope)) = first else { return caught };
+        if now < start + limit {
+            return caught;
+        }
+        let Some((call, value)) = fallback(project, &req.answers, &scope) else {
+            return Some(timeout_step(key, &req.answers, budget, start, limit, now, label));
+        };
+        _ = req.answers.insert(call, value);
+        caught = Some(step(project, req));
     }
-    Some(timeout_step(key, answers, budget, start, limit, now, label))
+}
+
+/// The unanswered `await` around `scope` that has a `?? value`, innermost first, with that value. `scope` is where a
+/// budget lives: a request key such as `main.b>fn.ok`, or a function owner such as `main.b>fn`, inside the call
+/// `main.b`. The run budget has an empty scope, so no fallback catches it: nothing extends the run.
+fn fallback(project: &Project, answers: &Answers, scope: &str) -> Option<(String, String)> {
+    let mut ends: Vec<usize> = scope.match_indices(CALL).map(|(i, _)| i).collect();
+    ends.push(scope.len());
+    ends.into_iter().rev().find_map(|end| {
+        let call = &scope[..end];
+        let (function, name) = key_parts(call).filter(|_| !answers.contains_key(call))?;
+        let value = project.get(function)?.function.fallback(name)?;
+        Some((call.to_string(), value.value.clone()))
+    })
 }
 
 /// The earliest budget that binds `step`, the step that asks for an answer, as (name, start, limit). Starts each budget
@@ -93,7 +111,8 @@ pub fn ask_budget(
     clock: &mut Clock,
     now: u64,
 ) -> Option<(String, u64, u64)> {
-    binding(project, entry, answers, step, clock, now).into_iter().min_by_key(|(_, s, l)| s + l)
+    let first = binding(project, entry, answers, step, clock, now).into_iter().min_by_key(|(_, s, l, _)| s + l);
+    first.map(|(name, start, limit, _)| (name, start, limit))
 }
 
 /// Refuses an answer that comes after a budget that bound the step which asked for it. The answer is for the key in
@@ -140,16 +159,17 @@ fn timeout_step(key: String, answers: &Answers, budget: String, start: u64, limi
 /// the wait for an answer has no end. Starts the budgets that begin at `now`, as [`enforce`] does.
 pub fn next_deadline(project: &Project, entry: &str, answers: &Answers, step: &StepResponse, clock: &mut Clock, now: u64) -> Option<u64> {
     step.asked()?;
-    binding(project, entry, answers, step, clock, now).iter().map(|(_, s, l)| s + l).min()
+    binding(project, entry, answers, step, clock, now).iter().map(|(_, s, l, _)| s + l).min()
 }
 
-/// The budgets that bind `step`, each as (name, start, limit in milliseconds). A budget that begins now starts at `now`.
-/// Empty when the run has no clock start, so an old run has no budget.
-fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepResponse, clock: &mut Clock, now: u64) -> Vec<(String, u64, u64)> {
+/// The budgets that bind `step`, each as (name, start, limit in milliseconds, scope). A budget that begins now starts
+/// at `now`. The scope is the function owner or the request key of the budget, and empty for the run. Empty when the
+/// run has no clock start, so an old run has no budget.
+fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepResponse, clock: &mut Clock, now: u64) -> Vec<(String, u64, u64, String)> {
     let Some(started) = clock.started_at else { return Vec::new() };
     let mut budgets = Vec::new();
     if let Some(limit) = clock.limit_ms {
-        budgets.push(("run".to_string(), started, limit));
+        budgets.push(("run".to_string(), started, limit, String::new()));
     }
     // The owner of the key the run waits on, such as `main.b>wait` for `main.b>wait.ok`.
     let waiting = step.asked().and_then(|key| key.rsplit_once('.')).map_or("", |(owner, _)| owner);
@@ -163,13 +183,13 @@ fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepRespons
             continue;
         };
         let start = *clock.starts.entry(format!("fn:{owner}")).or_insert(now);
-        budgets.push((format!("function {function}"), start, limit));
+        budgets.push((format!("function {function}"), start, limit, owner.clone()));
     }
     if let StepResponse::Request { key, function, response, .. } = step {
         let limit = project.get(function).and_then(|sf| sf.function.request_timeout(&response.name)).and_then(budget_ms);
         if let Some(limit) = limit {
             let start = *clock.starts.entry(format!("req:{key}")).or_insert(now);
-            budgets.push((format!("request {key}"), start, limit));
+            budgets.push((format!("request {key}"), start, limit, key.clone()));
         }
     }
     budgets
