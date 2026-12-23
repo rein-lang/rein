@@ -378,12 +378,19 @@ impl Project {
     fn import_schema(&self, p: &Project, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
         let Some((program, rest)) = program_type_path(path) else { return load_schema(&p.root, from, path) };
         let owner = self.type_owner(p, program)?;
+        let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
+        if !owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
+            return Err(missing_program_type(program, path));
+        }
         load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
     }
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
     fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), String> {
         let owner = self.type_owner(p, program)?;
+        if !owner.files.contains_key(&format!("{rest}{STRUCT_SUFFIX}")) {
+            return Err(missing_program_type(program, &format!("{program}/{rest}{STRUCT_SUFFIX}")));
+        }
         owner.struct_for(ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
     }
 
@@ -1083,6 +1090,11 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 /// The schema type that the import path `path` of function `from` names. The path has no `.schema.json` extension in
 /// the import, so its file is `<same path>.schema.json` in the project. Errors when the file is missing or invalid,
 /// and the error names the file.
+/// The error for a type import, such as `review-handler/gone.schema`, whose program has no such type file.
+fn missing_program_type(program: &str, path: &str) -> String {
+    format!("program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it")
+}
+
 fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
     check_relative(path)?;
     let resolved = resolve(from, path)?;

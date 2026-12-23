@@ -96,6 +96,6 @@ fn a_missing_type_file_names_the_program() {
     let home = sandbox("gone", imports, DEPENDS);
     let out = rein(&home, &["check", home.join("ux-review").to_str().unwrap()]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("program `review-handler`: cannot find schema `./gone.schema`"), "{}", text(&out));
+    assert!(text(&out).contains("program `review-handler` has no type `review-handler/gone.schema`"), "{}", text(&out));
     fs::remove_dir_all(&home).unwrap();
 }

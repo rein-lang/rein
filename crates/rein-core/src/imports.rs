@@ -257,6 +257,12 @@ pub fn path_error(path: &str) -> Option<String> {
             if program_name_ok(program) && type_path_ok(rest) {
                 return None;
             }
+            if rest.ends_with(STRUCT_SUFFIX) || rest.ends_with(SCHEMA_SUFFIX) {
+                return Some(format!(
+                    "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
+                     and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
+                ));
+            }
             return Some(format!(
                 "`\"{path}\"` names a function inside a program; import the program, such as `\"{program}\"`, \
                  and call its entry: https://rein-lang.com/docs/call-programs-by-entry"
