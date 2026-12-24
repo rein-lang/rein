@@ -803,7 +803,8 @@ impl<'a> Checker<'a> {
             ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
         };
         if let Ok(Kind::Template { .. }) = (self.resolve)(key) {
-            self.error(span, format!("`@{key}` is a template; only a function can be awaited"));
+            let written = self.f.written(key);
+            self.error(span, format!("`{written}` is a template; only a function can be awaited"));
             return;
         }
         match target {
@@ -821,7 +822,7 @@ impl<'a> Checker<'a> {
             Err(msg) => self.error(reference.span, msg),
             Ok(Kind::Template { .. }) => self.error(
                 reference.span,
-                format!("`@{path}` is a template; import it, then call it with arguments, like `{}(...)`", path.rsplit('/').next().unwrap_or(path)),
+                format!("`{}` is a template; import it, then call it with arguments, like `{}(...)`", self.f.written(path), path.rsplit('/').next().unwrap_or(path)),
             ),
             Ok(Kind::Function { params, optional }) if !params.is_empty() => {
                 let required: Vec<(String, InputType)> = params.into_iter().filter(|(n, _)| !optional.contains(n)).collect();
