@@ -104,8 +104,9 @@ fn page_keeps_the_state_in_the_url_and_has_a_copy_button() {
         "id=\"copy\"",
         "Copy link",
         "navigator.clipboard",
-        "known.has(k.slice(2))",
-        "inputs: { ...start.inputs }, answers: { ...start.answers }",
+        "known.has(baseKey(k.slice(2)))",
+        "k.lastIndexOf(\">\") + 1).replace(/#\\d+\\./",
+        "entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }",
     ];
     for part in parts {
         assert!(html.contains(part), "{part}");

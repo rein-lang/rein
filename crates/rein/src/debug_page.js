@@ -11,9 +11,12 @@ import htm from "htm";
 
 const html = htm.bind(React.createElement);
 
+// The schema lists plain keys. A key in a call (`main.b>fn.ok`) or a later visit (`fn#2.ok`) is checked by its plain form.
+const baseKey = (k) => k.slice(k.lastIndexOf(">") + 1).replace(/#\d+\./, ".");
+
 // The query string holds the whole state: `entry`, `in.<name>` per input, `a.<key>` per answer. A link that
 // carries any of them wins over the starting values; otherwise the starting values are the state.
-// An `a.<key>` that the schema does not know (a stale link) is dropped.
+// A link's `a.<key>` that the schema does not know (a stale link) is dropped.
 function readUrl(start, known) {
   const q = new URLSearchParams(location.search);
   if (![...q.keys()].some((k) => k === "entry" || k.startsWith("in.") || k.startsWith("a."))) {
@@ -22,7 +25,7 @@ function readUrl(start, known) {
   const s = { entry: q.get("entry") || start.entry, inputs: {}, answers: {}, order: [] };
   for (const [k, v] of q) {
     if (v && k.startsWith("in.")) s.inputs[k.slice(3)] = v;
-    else if (v && k.startsWith("a.") && known.has(k.slice(2))) { s.answers[k.slice(2)] = v; s.order.push(k.slice(2)); }
+    else if (v && k.startsWith("a.") && known.has(baseKey(k.slice(2)))) { s.answers[k.slice(2)] = v; s.order.push(k.slice(2)); }
   }
   return s;
 }
@@ -310,7 +313,7 @@ function App({ schema }) {
     return { ...s, inputs };
   });
   const back = () => { const key = state.order.at(-1); if (key) setAnswer(key, ""); };
-  const reset = () => setState((s) => ({ ...s, inputs: { ...start.inputs }, answers: { ...start.answers }, order: [...start.order] }));
+  const reset = () => setState((s) => ({ ...s, entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }, order: [...start.order] }));
   const pickEntry = (entry) => setState((s) => ({ ...s, entry, inputs: {} }));
 
   // Copy the address of this page, which holds the state. The fallback selects the link in a field for a manual copy.
