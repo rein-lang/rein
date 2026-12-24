@@ -312,7 +312,7 @@ pub fn string_in_condition(name: &str, ty: &InputType) -> String {
         InputType::Format(f) => format!("an input of type `{}`", f.name()),
         _ => "a string input".to_string(),
     };
-    format!("`{name}` is {kind}; a condition cannot read it")
+    format!("`{name}` is {kind}; a condition cannot read it; use a `boolean` or a union instead")
 }
 
 /// The most operands a condition may hold before it is a warning.
