@@ -11,4 +11,5 @@ homepage = "https://rein-lang.com"
 readme = "README.md"
 
 [workspace.lints.clippy]
+implicit_clone = "deny"
 redundant_clone = "deny"
