@@ -104,6 +104,9 @@ fn page_keeps_the_state_in_the_url_and_has_a_copy_button() {
         "id=\"copy\"",
         "Copy link",
         "navigator.clipboard",
+        "known.has(baseKey(k.slice(2)))",
+        "k.lastIndexOf(\">\") + 1).replace(/#\\d+\\./",
+        "entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }",
     ];
     for part in parts {
         assert!(html.contains(part), "{part}");
@@ -136,7 +139,7 @@ fn start_url_carries_the_starting_state_as_its_query() {
 #[test]
 fn page_has_the_zoom_and_the_pan() {
     let html = page(&first(&[]));
-    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter"] {
+    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter", "zoom: flow.getZoom()"] {
         assert!(html.contains(part), "{part}");
     }
 }
@@ -190,7 +193,7 @@ fn unset_input_shows_as_a_placeholder_and_a_set_one_fills_the_text() {
 fn iri_entry_project() -> Project {
     let root = std::env::temp_dir().join(format!("rein-debug-iri-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let source = "/** Entry. */\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    let source = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     std::fs::write(root.join("main.rein"), source).unwrap();
     let project = Project::load(&root).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
@@ -209,7 +212,7 @@ fn walk_with_an_unset_iri_input_passes_the_stand_in_without_a_format_check() {
 fn walk_of_an_unset_string_input_handed_to_an_iri_has_no_error() {
     let root = std::env::temp_dir().join(format!("rein-debug-text-iri-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  s: string,\n) {\n  return @./other(link=s);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  s: string,\n) {\n  return @./other(link=s);\n}\n";
     let other = "/** Open a link. */\nexport default function other(\n  /** The link. */ link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     std::fs::write(root.join("main.rein"), main).unwrap();
     std::fs::write(root.join("other.rein"), other).unwrap();
@@ -233,4 +236,13 @@ fn full_walk_with_the_input_unset_ends_with_the_placeholder() {
     let out = walk(&pr_handling(), "main", &json!({"answers": answers}).to_string());
     assert_eq!(out["step"]["kind"], "done", "{out}");
     assert_eq!(out["step"]["instruction"], "Merge the pull request <pr>. Then delete its branch.");
+}
+
+#[test]
+fn page_checks_a_scoped_key_by_its_plain_form() {
+    // The page's `baseKey` strips a call prefix and a visit suffix as `key_parts` does.
+    for (key, plain) in [("main.b>fn.ok", "fn.ok"), ("fn#2.ok", "fn.ok"), ("a>b>fn#3.x", "fn.x"), ("fn.ok", "fn.ok")] {
+        let (function, name) = rein_core::step::key_parts(key).unwrap();
+        assert_eq!(format!("{function}.{name}"), plain, "{key}");
+    }
 }
