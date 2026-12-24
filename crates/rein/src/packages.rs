@@ -25,8 +25,11 @@ const PROJECT_MANIFEST: &str = "{\n  \"name\": \"rein-programs\",\n  \"private\"
 /// `.pnpm` folder. So a program's path is the same after every upgrade.
 const NPM_RC: &str = "node-linker=hoisted\n";
 
+/// The same setting for pnpm 11, which reads `nodeLinker` only from this file, not from `.npmrc`.
+const PNPM_WORKSPACE: &str = "nodeLinker: hoisted\n";
+
 /// The files a new npm folder starts with, and a staged store copies: the manifest and the settings.
-const SETTINGS: [&str; 2] = [PACKAGE, ".npmrc"];
+const SETTINGS: [&str; 3] = [PACKAGE, ".npmrc", "pnpm-workspace.yaml"];
 
 /// Runs `pnpm <verb> <args>` in the npm folder of the scope the arguments name. `verb` is `add`, `remove` or
 /// `update`. `add` and `update` get `--ignore-scripts` first, unless the arguments already set it (for example
@@ -120,9 +123,14 @@ fn npm_dir(global: bool) -> Result<PathBuf, String> {
 }
 
 /// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays.
-/// shortcut: an existing `.npmrc` without `node-linker` keeps the hashed layout, add the line to fix it.
+/// shortcut: an existing settings file without the linker line keeps the hashed layout, add the line to fix it.
 fn write_settings(dir: &Path) -> Result<(), String> {
-    for (name, text) in [(PACKAGE, PROJECT_MANIFEST), (".npmrc", NPM_RC)] {
+    let files = [
+        (PACKAGE, PROJECT_MANIFEST),
+        (".npmrc", NPM_RC),
+        ("pnpm-workspace.yaml", PNPM_WORKSPACE),
+    ];
+    for (name, text) in files {
         let path = dir.join(name);
         if !path.exists() {
             fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -156,10 +164,12 @@ mod tests {
         fs::create_dir_all(live.join("node_modules")).unwrap();
         fs::write(live.join(PACKAGE), "{}").unwrap();
         fs::write(live.join(".npmrc"), NPM_RC).unwrap();
+        fs::write(live.join("pnpm-workspace.yaml"), PNPM_WORKSPACE).unwrap();
         fs::write(live.join(LOCK_FILE), "lock").unwrap();
         let staging = stage(&live).unwrap();
         assert_eq!(fs::read_to_string(staging.join(LOCK_FILE)).unwrap(), "lock");
         assert_eq!(fs::read_to_string(staging.join(".npmrc")).unwrap(), NPM_RC);
+        assert_eq!(fs::read_to_string(staging.join("pnpm-workspace.yaml")).unwrap(), PNPM_WORKSPACE);
         assert!(staging.join(PACKAGE).is_file());
         assert!(!staging.join("node_modules").exists());
         let _ = fs::remove_dir_all(&base);
@@ -170,10 +180,13 @@ mod tests {
         let base = temp("settings");
         write_settings(&base).unwrap();
         assert_eq!(fs::read_to_string(base.join(".npmrc")).unwrap(), "node-linker=hoisted\n");
+        assert_eq!(fs::read_to_string(base.join("pnpm-workspace.yaml")).unwrap(), "nodeLinker: hoisted\n");
         assert_eq!(fs::read_to_string(base.join(PACKAGE)).unwrap(), PROJECT_MANIFEST);
         fs::write(base.join(".npmrc"), "registry=x\n").unwrap();
+        fs::write(base.join("pnpm-workspace.yaml"), "packages: []\n").unwrap();
         write_settings(&base).unwrap();
         assert_eq!(fs::read_to_string(base.join(".npmrc")).unwrap(), "registry=x\n");
+        assert_eq!(fs::read_to_string(base.join("pnpm-workspace.yaml")).unwrap(), "packages: []\n");
         let _ = fs::remove_dir_all(&base);
     }
 

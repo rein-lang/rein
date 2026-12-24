@@ -269,7 +269,7 @@ fn a_folder_program_shows_the_folder_name_from_the_agent_cwd() {
     // The program folder has a main.rein, so it is the program the run used.
     let program = dir.join("rein-dependabot-handler");
     fs::create_dir_all(&program).unwrap();
-    fs::write(program.join("main.rein"), "export default function main() {\n  return `done`;\n}\n").unwrap();
+    fs::write(program.join("main.rein"), "@timeout(0)\nexport default function main() {\n  return `done`;\n}\n").unwrap();
     write(
         &dir,
         "step-f1.jsonl",
@@ -355,7 +355,7 @@ fn a_program_path_loads_only_a_folder_with_a_main_rein_from_the_agent_cwd() {
     // `./x.rein` in a folder with no main.rein loads nothing.
     let bare = dir.join("bare");
     fs::create_dir_all(&bare).unwrap();
-    fs::write(bare.join("x.rein"), "export default function main() {\n  return `done`;\n}\n").unwrap();
+    fs::write(bare.join("x.rein"), "@timeout(0)\nexport default function main() {\n  return `done`;\n}\n").unwrap();
     folder_program_log(&dir, bare.to_str().unwrap(), &[("main", 1001)]);
     let mut lines = vec![json!({"ts": 1000, "event": "agent", "transport": "step", "pid": null,
         "cwd": bare.to_str().unwrap(), "session": "g1"})];
@@ -369,7 +369,7 @@ fn a_program_path_loads_only_a_folder_with_a_main_rein_from_the_agent_cwd() {
     // `./prog` with a main.rein resolves against the agent cwd, not the process cwd, which has no `prog`.
     let project = dir.join("prog");
     fs::create_dir_all(&project).unwrap();
-    fs::write(project.join("main.rein"), "export default function main() {\n  return `done`;\n}\n").unwrap();
+    fs::write(project.join("main.rein"), "@timeout(0)\nexport default function main() {\n  return `done`;\n}\n").unwrap();
     let lines = vec![
         json!({"ts": 1000, "event": "agent", "transport": "step", "pid": null, "cwd": dir.to_str().unwrap(), "session": "g2"}),
         json!({"ts": 1001, "event": "step", "program": "./prog",

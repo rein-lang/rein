@@ -187,7 +187,7 @@ fn a_reinstalled_schema_program_still_reads_its_schema() {
     let saved = scratch("reinstall-schema");
     let install = scratch("reinstall-schema-program");
     std::fs::create_dir_all(&install).unwrap();
-    let main = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    let main = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
     let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
     std::fs::write(install.join("main.rein"), main).unwrap();
     std::fs::write(install.join("ticket.schema.json"), schema).unwrap();
@@ -228,11 +228,11 @@ fn rein_in(home: &Path, saved: &Path, args: &[&str]) -> (i32, Value) {
 fn a_linked_program_reinstalled_mid_run_keeps_the_version_the_run_started_with() {
     let home = scratch("reinstall-home");
     let saved = scratch("reinstall-saved");
-    let caller = "import { main as prHandling } from \"pr-handling\";\n\n/** Handler. */\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {\n  return prHandling(pr=pr);\n}\n";
+    let caller = "import { main as prHandling } from \"pr-handling\";\n\n/** Handler. */\n@timeout(0)\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {\n  return prHandling(pr=pr);\n}\n";
     std::fs::create_dir_all(home.join("handler")).unwrap();
     std::fs::write(home.join("handler/main.rein"), caller).unwrap();
     std::fs::write(home.join("handler/rein.json"), r#"{"entry":"main.rein"}"#).unwrap();
-    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Handle ${pr}.`;\n}\n");
+    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Handle ${pr}.`;\n}\n");
 
     let (code, start) = rein_in(&home, &saved, &["start", "handler", "--input", "pr=u/1"]);
     assert_eq!(code, 2, "{start}");
@@ -241,7 +241,7 @@ fn a_linked_program_reinstalled_mid_run_keeps_the_version_the_run_started_with()
     assert!(key.starts_with("@pr-handling/"), "{start}");
 
     // The program is reinstalled between the two steps.
-    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Changed ${pr}.`;\n}\n");
+    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Changed ${pr}.`;\n}\n");
 
     let (_, next) = rein_in(&home, &saved, &["answer", &run, &format!("{key}=false")]);
     assert_eq!(next["kind"], "done", "{next}");
@@ -254,8 +254,8 @@ fn a_schema_in_a_skipped_folder_is_copied_with_the_run() {
     let saved = scratch("skipped-schema");
     let install = scratch("skipped-schema-program");
     std::fs::create_dir_all(install.join("sub")).unwrap();
-    std::fs::write(install.join("sub/main.rein"), "export default function main() {\n  return \"sub\";\n}\n").unwrap();
-    let main = "import { Ticket } from \"./sub/ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    std::fs::write(install.join("sub/main.rein"), "@timeout(0)\nexport default function main() {\n  return \"sub\";\n}\n").unwrap();
+    let main = "import { Ticket } from \"./sub/ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
     let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
     std::fs::write(install.join("main.rein"), main).unwrap();
     std::fs::write(install.join("sub/ticket.schema.json"), schema).unwrap();
@@ -267,4 +267,19 @@ fn a_schema_in_a_skipped_folder_is_copied_with_the_run() {
     std::fs::remove_dir_all(&install).unwrap();
     let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
     assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
+}
+
+// A run saved before budgets has a copy with no `@timeout` on its entry. It still answers, with no limit.
+#[test]
+fn a_run_saved_before_budgets_still_answers() {
+    let saved = scratch("before-budgets");
+    let (code, start) = rein(&saved, &["start", "rein/support-ticket/main.rein", "--input", "category=billing"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    let copy = saved.join(format!("{run}.program/main.rein"));
+    let text = std::fs::read_to_string(&copy).unwrap();
+    std::fs::write(&copy, text.replace("@timeout(\"10m\")\n", "")).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.vip=false"]);
+    assert_eq!((code, next["kind"].as_str()), (2, Some("question")), "{next}");
 }
