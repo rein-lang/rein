@@ -912,7 +912,13 @@ impl<'a> Checker<'a> {
                 return self.error(s.span, msg);
             }
             (Value::Name(name), _) => name,
-            _ => return self.error(v.span(), wrong),
+            _ => {
+                // The wrong-type error covers a quoted string here, so it gets no second `TEXT_QUOTES` error.
+                if let Value::Str(s) = v {
+                    self.literals.push(s.span);
+                }
+                return self.error(v.span(), wrong);
+            }
         };
         self.used.insert(name.value.clone());
         let have = match (self.lookup(&name.value), ty) {
