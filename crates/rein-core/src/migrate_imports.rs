@@ -115,7 +115,7 @@ fn migrate_selected(project: &Project, from: &str, src: &str, only: Option<Span>
     let mut new_lines = Vec::new();
     for (i, (tok, span)) in toks.iter().enumerate().skip(body) {
         let Tok::Ref(path) = tok else { continue };
-        if !selected(only, *span) {
+        if crate::lexer::is_timeout_annotation(&toks, i) || !selected(only, *span) {
             continue;
         }
         let is_struct = i > 0 && toks[i - 1].0 == Tok::Colon;
