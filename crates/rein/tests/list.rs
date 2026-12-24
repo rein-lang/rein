@@ -94,7 +94,7 @@ fn age(path: &Path, offset: u64) {
 }
 
 fn flow_text(desc: &str) -> String {
-    format!("/** {desc} */\nexport default function main() {{\n  return \"ok\";\n}}\n")
+    format!("/** {desc} */\n@timeout(0)\nexport default function main() {{\n  return \"ok\";\n}}\n")
 }
 
 /// Stdout as text, after checking that the command exited 0.

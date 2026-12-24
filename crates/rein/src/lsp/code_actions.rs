@@ -86,6 +86,13 @@ fn fix(text: &str, f: &Function, d: &Diagnostic) -> Option<(String, TextEdit)> {
     if msg.starts_with("a tag uses quotes: ") {
         return swap("\"", "\"").map(|e| ("Use quotes for a tag".to_string(), e));
     }
+    // The program has no budget: add `@timeout(0)` above its export, at the indent of that line.
+    if msg.starts_with("`main` has no `@timeout`") {
+        let (_, export) = lex(text).ok()?.into_iter().find(|(t, _)| *t == Tok::Export)?;
+        let line = text[..export.start].rfind('\n').map_or(0, |i| i + 1);
+        let indent: String = text[line..export.start].chars().take_while(|c| c.is_whitespace()).collect();
+        return Some(("Add `@timeout(0)` above main".to_string(), insert(line, &format!("{indent}@timeout(0)\n"))));
+    }
     if msg.starts_with("missing doc comment on ") {
         let (_, export) = lex(text).ok()?.into_iter().find(|(t, _)| *t == Tok::Export)?;
         let doc = "/**\n * TODO: say what this function decides.\n */\n";

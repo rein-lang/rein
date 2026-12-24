@@ -22,13 +22,13 @@ fn program(home: &Path, name: &str, main: &str) {
     fs::write(dir.join("rein.json"), r#"{"entry":"main.rein"}"#).unwrap();
 }
 
-const TARGET: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Handle ${pr}.`;\n}\n";
+const TARGET: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Handle ${pr}.`;\n}\n";
 
 /// The named import of the `pr-handling` program's entry.
 const IMPORT_PR: &str = "import { main as prHandling } from \"pr-handling\";\n\n";
 
 fn caller(import: &str, call: &str) -> String {
-    format!("{import}/** Handler. */\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {{\n  return {call};\n}}\n")
+    format!("{import}/** Handler. */\n@timeout(0)\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {{\n  return {call};\n}}\n")
 }
 
 fn sandbox(tag: &str, import: &str, call: &str) -> PathBuf {
@@ -75,7 +75,7 @@ fn step_carries_a_struct_answer_field_into_a_program_hand_off() {
     let home = std::env::temp_dir().join(format!("rein-handoff-struct-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     program(&home, "pr-handling", TARGET);
-    program(&home, "picker", "import { main as prHandling } from \"pr-handling\";\n\ninterface Pick {\n  /** The link of the pull request. */\n  pr: string;\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a PR. */\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`Pick the next pull request notification.`);\n  return prHandling(pr=pick.pr);\n}\n");
+    program(&home, "picker", "import { main as prHandling } from \"pr-handling\";\n\ninterface Pick {\n  /** The link of the pull request. */\n  pr: string;\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a PR. */\n@timeout(0)\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`Pick the next pull request notification.`);\n  return prHandling(pr=pick.pr);\n}\n");
     let out = rein(&home, &["check", home.join("picker").to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 
@@ -122,11 +122,11 @@ fn chain_with(tag: &str, b_imports: &str, b_call: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("rein-handoff-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let ask = |name: &str, call: &str| {
-        format!("/** {name}. */\nexport default function main(\n  /** Go on? */\n  go: boolean,\n) {{\n  if (go) {{\n    return {call};\n  }}\n  return `stop`;\n}}\n")
+        format!("/** {name}. */\n@timeout(0)\nexport default function main(\n  /** Go on? */\n  go: boolean,\n) {{\n  if (go) {{\n    return {call};\n  }}\n  return `stop`;\n}}\n")
     };
     program(&home, "a", &ask("A", "@b/main"));
     program(&home, "b", &format!("{b_imports}{}", ask("B", b_call)));
-    program(&home, "c", "/** C. */\nexport default function main() {\n  return `done c`;\n}\n");
+    program(&home, "c", "/** C. */\n@timeout(0)\nexport default function main() {\n  return `done c`;\n}\n");
     home
 }
 
@@ -223,7 +223,7 @@ fn a_package_reaches_only_the_programs_its_package_json_declares() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
-const AWAITER: &str = "import { main as prHandling } from \"pr-handling\";\n\n/** Handler. */\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Was the PR handled? */\n  const handled: boolean = await prHandling(pr=pr);\n\n  if (handled) {\n    return `Report ${pr} as handled.`;\n  }\n\n  return `Report ${pr} as open.`;\n}\n";
+const AWAITER: &str = "import { main as prHandling } from \"pr-handling\";\n\n/** Handler. */\n@timeout(0)\nexport default async function main(\n  /** The PR link. */\n  pr: string,\n) {\n  /** Was the PR handled? */\n  const handled: boolean = await prHandling(pr=pr);\n\n  if (handled) {\n    return `Report ${pr} as handled.`;\n  }\n\n  return `Report ${pr} as open.`;\n}\n";
 
 #[test]
 fn await_of_a_program_follows_the_dependency_rule_and_returns_its_result() {

@@ -13,6 +13,7 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rein_core::clock::{self, Clock};
 use rein_core::flows::{Flow, Scope, MANIFEST, PACKAGE};
 use rein_core::schema_types::SCHEMA_FILE_EXT;
 use rein_core::project::Project;
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::cli::{exit_code, load_flow};
+use crate::run_log::Log;
 use crate::scopes;
 
 const ENDED: &str = "the run has ended; start a new one";
@@ -40,6 +42,12 @@ struct Saved {
     /// The linked programs the run takes from its copies, by name. A name missing here loads from the install.
     #[serde(default)]
     linked: BTreeMap<String, Pinned>,
+    /// The run's clock. A run saved before clocks existed has none, so it has no limit and never times out.
+    #[serde(default)]
+    clock: Clock,
+    /// The timeout step, once a budget passed. The run has ended, so every later call gives this step again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timed_out: Option<StepResponse>,
 }
 
 /// A linked program's copy in the run's folder, and the entry a hand-off to it starts at.
@@ -49,9 +57,10 @@ struct Pinned {
     entry: String,
 }
 
-/// Starts a run with its inputs. Returns the run id (none when the start fails), the entry, and the first step.
+/// Starts a run with its inputs and its run budget. `timeout` is the budget text of `--timeout`, or `None` for the
+/// `@timeout` of `main`. Returns the run id (none when the start fails), the entry, and the first step.
 // ponytail: an error step saves nothing, so a failed start has no run id to retry with.
-pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>, String, StepResponse) {
+pub fn start(program: &str, inputs: BTreeMap<String, String>, timeout: Option<&str>) -> (Option<String>, String, StepResponse) {
     let (root, entry) = match scopes::locate(program) {
         Ok(found) => found,
         Err(message) => return (None, String::new(), invalid_request(message)),
@@ -60,7 +69,13 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
         Ok(loaded) => loaded,
         Err(message) => return (None, entry, invalid_request(message)),
     };
+    let env = env::var("REIN_TIMEOUT").ok();
+    let limit = match clock::run_limit(&project, &entry, timeout, env.as_deref()) {
+        Ok(limit) => limit,
+        Err(message) => return (None, entry, invalid_request(message)),
+    };
     let run = new_id();
+    let now = now_ms();
     let mut saved = Saved {
         run,
         program: program.to_string(),
@@ -69,8 +84,10 @@ pub fn start(program: &str, inputs: BTreeMap<String, String>) -> (Option<String>
         inputs,
         answers: Answers::new(),
         linked: BTreeMap::new(),
+        clock: Clock::start(now, limit),
+        timed_out: None,
     };
-    let first = evaluate(&project, &saved);
+    let first = evaluate(&project, &mut saved, now);
     if matches!(first, StepResponse::Error { .. }) {
         return (None, entry, first);
     }
@@ -164,10 +181,21 @@ fn program_files(dir: &Path, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf
     }
 }
 
-/// The step a run waits on, computed now from the saved inputs and answers.
+/// The step a run waits on, computed now from the saved inputs and answers. A call may start a budget, or end the run
+/// with a timeout; either is saved.
 pub fn status(run: &str) -> StepResponse {
+    // The lock keeps a status from saving over an answer that another call writes at the same time.
+    let _lock = match Lock::take(run) {
+        Ok(lock) => lock,
+        Err(message) => return invalid_request(message),
+    };
     match open(run) {
-        Ok((saved, project)) => evaluate(&project, &saved),
+        Ok((mut saved, project)) => {
+            let before = saved_text(&saved);
+            let newly = saved.timed_out.is_none();
+            let next = evaluate(&project, &mut saved, now_ms());
+            settle(&before, &saved, next, newly)
+        }
         Err(message) => invalid_request(message),
     }
 }
@@ -183,19 +211,44 @@ pub fn answer(run: &str, given: BTreeMap<String, String>) -> StepResponse {
         Ok(found) => found,
         Err(message) => return invalid_request(message),
     };
-    if evaluate(&project, &saved).asked().is_none() {
+    let before = saved_text(&saved);
+    let now = now_ms();
+    // A budget that passed before this answer ends the run: the answer is not taken.
+    let newly = saved.timed_out.is_none();
+    let current = evaluate(&project, &mut saved, now);
+    if current.is_timeout() {
+        return settle(&before, &saved, current, newly);
+    }
+    if current.asked().is_none() {
         return invalid_request(ENDED);
     }
     if let Some(key) = given.keys().find(|key| saved.answers.contains_key(*key)) {
         return invalid_request(format!("answer `{key}` given twice"));
     }
     saved.answers.extend(given);
-    let next = evaluate(&project, &saved);
-    if matches!(next, StepResponse::Error { .. }) {
+    let next = evaluate(&project, &mut saved, now);
+    if matches!(next, StepResponse::Error { .. }) && !next.is_timeout() {
         return next;
     }
-    match write(&saved) {
-        Ok(()) => next,
+    settle(&before, &saved, next, newly)
+}
+
+/// The run's file text as it is now. Two texts that differ mean a call changed the run.
+fn saved_text(saved: &Saved) -> String {
+    serde_json::to_string(saved).unwrap_or_default()
+}
+
+/// Ends a call on a run: saves the run when the call changed it, and logs a timeout that this call found first.
+/// Returns `step`, or the error of the save.
+fn settle(before: &str, saved: &Saved, step: StepResponse, newly: bool) -> StepResponse {
+    if newly && step.is_timeout() {
+        Log::process("run").timeout(&saved.run, &step);
+    }
+    if saved_text(saved) == before {
+        return step;
+    }
+    match write(saved) {
+        Ok(()) => step,
         Err(message) => invalid_request(message),
     }
 }
@@ -236,9 +289,11 @@ pub fn list() -> Vec<Value> {
     runs.sort();
     runs.iter()
         .filter_map(|run| {
-            let (saved, project) = open(run).ok()?;
-            let mut v = value(Some(run), &evaluate(&project, &saved), false);
-            v["program"] = saved.program.into();
+            let (mut saved, project) = open(run).ok()?;
+            let next = evaluate(&project, &mut saved, now_ms());
+            let mut v = value(Some(run), &next, false);
+            v["program"] = saved.program.clone().into();
+            v["clock"] = deadline_json(&saved, now_ms());
             Some(v)
         })
         .collect()
@@ -261,11 +316,11 @@ pub fn value(run: Option<&str>, step: &StepResponse, verbose: bool) -> Value {
 
 /// `rein start PROGRAM --input name=value ...`: prints the run id and the first step as JSON. An input is a string,
 /// format or schema value, or a member of a string-literal union.
-pub fn start_cli(program: &str, inputs: &[String], verbose: bool) -> u8 {
+pub fn start_cli(program: &str, inputs: &[String], timeout: Option<&str>, verbose: bool) -> u8 {
     match pairs(inputs, "--input", "name=value") {
         Err(message) => print(None, &invalid_request(message), verbose),
         Ok(inputs) => {
-            let (run, _, first) = start(program, inputs);
+            let (run, _, first) = start(program, inputs, timeout);
             print(run.as_deref(), &first, verbose)
         }
     }
@@ -303,9 +358,31 @@ pub fn stop_cli(run: &str) -> u8 {
     }
 }
 
+/// Prints a step of a run, with the run's clock, and returns its exit code. A step with no saved run has an empty clock.
 fn print(run: Option<&str>, step: &StepResponse, verbose: bool) -> u8 {
-    println!("{}", value(run, step, verbose));
+    let mut v = value(run, step, verbose);
+    v["clock"] = run.and_then(|r| read(r).ok()).map_or_else(|| json!({}), |saved| deadline_json(&saved, now_ms()));
+    println!("{v}");
     exit_code(step)
+}
+
+/// The run's deadline as JSON: its limit, the time spent and the time left, in whole seconds. `{}` when the run has
+/// no limit or no start, such as a run saved before clocks existed.
+fn deadline_json(saved: &Saved, now: u64) -> Value {
+    let (Some(started), Some(limit)) = (saved.clock.started_at, saved.clock.limit_ms) else {
+        return json!({});
+    };
+    let elapsed = now.saturating_sub(started);
+    json!({
+        "limit_s": limit / 1000,
+        "elapsed_s": elapsed / 1000,
+        "remaining_s": limit.saturating_sub(elapsed) / 1000,
+    })
+}
+
+/// The wall-clock time in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// `name=value` items, one per flag. A name that repeats is an error.
@@ -320,7 +397,12 @@ fn pairs(items: &[String], flag: &str, shape: &str) -> Result<BTreeMap<String, S
     Ok(map)
 }
 
-fn evaluate(project: &Project, saved: &Saved) -> StepResponse {
+/// The step a run waits on at `now`. A budget that passed ends the run: the timeout step is kept, and every later call
+/// gives that step again. Starts each budget that begins now, in the clock of `saved`.
+fn evaluate(project: &Project, saved: &mut Saved, now: u64) -> StepResponse {
+    if let Some(timed_out) = &saved.timed_out {
+        return timed_out.clone();
+    }
     let request = StepRequest {
         version: PROTOCOL_VERSION,
         entry: saved.entry.clone(),
@@ -329,7 +411,15 @@ fn evaluate(project: &Project, saved: &Saved) -> StepResponse {
         inputs: saved.inputs.clone(),
         walk: false,
     };
-    step(project, &request)
+    let next = step(project, &request);
+    let label = format!("run {}", saved.run);
+    match clock::enforce(project, &saved.entry, &saved.answers, &next, &mut saved.clock, &label, now) {
+        Some(timeout) => {
+            saved.timed_out = Some(timeout.clone());
+            timeout
+        }
+        None => next,
+    }
 }
 
 /// The saved run and its project, loaded from the copies the run made at start.
@@ -342,6 +432,15 @@ fn open(run: &str) -> Result<(Saved, Project), String> {
 /// The project of a run: its copy, with each linked program from its copy. Only the root and entry of a copy are read.
 fn load_run(saved: &Saved) -> Result<Project, String> {
     let mut project = Project::load(&saved.root).map_err(|e| format!("cannot read {}: {e}", saved.root.display()))?;
+    // A run saved before budgets has an entry with no `@timeout`. Its copy keeps no limit, as the README says, so
+    // the missing-`@timeout` error does not stop it. `shortcut: copies saved before budgets only, drop when none are left`.
+    let entry = project.entry().to_string();
+    if let Some(sf) = project.files.get_mut(&entry) {
+        if sf.function.timeout.is_none() {
+            let span = sf.function.header;
+            sf.function.timeout = Some(rein_core::ast::Spanned { value: "0".to_string(), span });
+        }
+    }
     let linked = saved.linked.clone();
     project.link_programs(&move |name: &str| match linked.get(name) {
         Some(pinned) => Ok(Flow {
