@@ -109,11 +109,22 @@ fn an_optional_string_parameter_may_be_left_out() {
 #[test]
 fn a_bare_reference_must_pass_every_parameter() {
     let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
-    expect_diag(src, Severity::Error, "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
+    expect_diag(src, Severity::Error, "`review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
     let typed_only = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
-    expect_diag(typed_only, MISSING_TYPED_ARG, "`@./typed` takes 1 argument, got 0; pass `ok`");
+    expect_diag(typed_only, MISSING_TYPED_ARG, "`typed` takes 1 argument, got 0; pass `ok`");
     let awaited = "import { review } from \"./review\";\n\n/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await review;\n  if (ok) {\n    return `a`;\n  }\n  return `b`;\n}\n";
-    expect_diag(awaited, Severity::Error, "`@./review` takes 3 arguments, got 0");
+    expect_diag(awaited, Severity::Error, "`review` takes 3 arguments, got 0");
+}
+
+#[test]
+fn a_named_import_is_named_by_its_local_name_in_a_bare_reference() {
+    let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
+    let diags = check_src(src);
+    assert!(
+        diags.iter().any(|d| d.message == "`review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`"),
+        "{diags:?}"
+    );
+    assert!(diags.iter().all(|d| !d.message.contains("@./review")), "{diags:?}");
 }
 
 #[test]
@@ -1487,7 +1498,7 @@ fn a_bare_hand_off_back_to_a_function_with_a_boolean_is_a_missing_typed_argument
     let src = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
     let diags = check_src(src);
     assert!(
-        diags.iter().any(|d| d.severity == MISSING_TYPED_ARG && d.message.contains("`@./typed` takes 1 argument, got 0; pass `ok`")),
+        diags.iter().any(|d| d.severity == MISSING_TYPED_ARG && d.message.contains("`typed` takes 1 argument, got 0; pass `ok`")),
         "{diags:?}"
     );
 }

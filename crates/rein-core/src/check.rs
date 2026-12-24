@@ -830,7 +830,8 @@ impl<'a> Checker<'a> {
                 }
                 let strings = required.iter().any(|(_, t)| t.is_passed());
                 let names: Vec<String> = required.into_iter().map(|(n, _)| n).collect();
-                let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
+                let written = self.f.written(path);
+                let message = format!("`{written}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
                 self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
             }
