@@ -110,7 +110,7 @@ impl Function {
         self.inputs.iter().find(|i| i.name.value == name)
     }
 
-    /// The local name the source wrote for `path`, else `@path`. The first match wins when one path has two names.
+    /// The local name of the import for `path`, else `@path`. The first match wins when one path has two names.
     pub fn written(&self, path: &str) -> String {
         self.imports
             .iter()
