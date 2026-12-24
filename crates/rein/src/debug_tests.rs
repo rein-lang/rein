@@ -104,6 +104,8 @@ fn page_keeps_the_state_in_the_url_and_has_a_copy_button() {
         "id=\"copy\"",
         "Copy link",
         "navigator.clipboard",
+        "known.has(k.slice(2))",
+        "inputs: { ...start.inputs }, answers: { ...start.answers }",
     ];
     for part in parts {
         assert!(html.contains(part), "{part}");
@@ -136,7 +138,7 @@ fn start_url_carries_the_starting_state_as_its_query() {
 #[test]
 fn page_has_the_zoom_and_the_pan() {
     let html = page(&first(&[]));
-    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter"] {
+    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter", "zoom: flow.getZoom()"] {
         assert!(html.contains(part), "{part}");
     }
 }

@@ -13,7 +13,8 @@ const html = htm.bind(React.createElement);
 
 // The query string holds the whole state: `entry`, `in.<name>` per input, `a.<key>` per answer. A link that
 // carries any of them wins over the starting values; otherwise the starting values are the state.
-function readUrl(start) {
+// An `a.<key>` that the schema does not know (a stale link) is dropped.
+function readUrl(start, known) {
   const q = new URLSearchParams(location.search);
   if (![...q.keys()].some((k) => k === "entry" || k.startsWith("in.") || k.startsWith("a."))) {
     return { entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }, order: Object.keys(start.answers) };
@@ -21,7 +22,7 @@ function readUrl(start) {
   const s = { entry: q.get("entry") || start.entry, inputs: {}, answers: {}, order: [] };
   for (const [k, v] of q) {
     if (v && k.startsWith("in.")) s.inputs[k.slice(3)] = v;
-    else if (v && k.startsWith("a.")) { s.answers[k.slice(2)] = v; s.order.push(k.slice(2)); }
+    else if (v && k.startsWith("a.") && known.has(k.slice(2))) { s.answers[k.slice(2)] = v; s.order.push(k.slice(2)); }
   }
   return s;
 }
@@ -161,7 +162,7 @@ function Graph({ graph, keys, entries, theme, onPick, onEntry }) {
 
   const center = useCallback(() => {
     const c = current && centers.current[current];
-    if (c) flow.setCenter(c.x, c.y, { zoom: 1, duration: 300 });
+    if (c) flow.setCenter(c.x, c.y, { zoom: flow.getZoom(), duration: 300 });
     else flow.fitView({ duration: 300 });
   }, [current, flow]);
 
@@ -262,7 +263,8 @@ function Step({ step, schema, placeholders, onAnswer }) {
 // ---- App ----
 
 function App({ schema }) {
-  const [state, setState] = useState(() => readUrl(initial));
+  const [state, setState] = useState(() => readUrl(initial, new Set(schema.answers.map((a) => a.key))));
+  const start = useRef(state).current;
   const [out, setOut] = useState(null);
   const [theme, setTheme] = useState(savedTheme);
   const [focus, setFocus] = useState(null);
@@ -308,7 +310,7 @@ function App({ schema }) {
     return { ...s, inputs };
   });
   const back = () => { const key = state.order.at(-1); if (key) setAnswer(key, ""); };
-  const reset = () => setState((s) => ({ ...s, inputs: { ...initial.inputs }, answers: {}, order: [] }));
+  const reset = () => setState((s) => ({ ...s, inputs: { ...start.inputs }, answers: { ...start.answers }, order: [...start.order] }));
   const pickEntry = (entry) => setState((s) => ({ ...s, entry, inputs: {} }));
 
   // Copy the address of this page, which holds the state. The fallback selects the link in a field for a manual copy.
