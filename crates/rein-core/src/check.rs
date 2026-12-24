@@ -312,7 +312,7 @@ pub fn string_in_condition(name: &str, ty: &InputType) -> String {
         InputType::Format(f) => format!("an input of type `{}`", f.name()),
         _ => "a string input".to_string(),
     };
-    format!("`{name}` is {kind}; a condition cannot read it")
+    format!("`{name}` is {kind}; a condition cannot read it; use a `boolean` or a union instead")
 }
 
 /// The most operands a condition may hold before it is a warning.
@@ -803,7 +803,8 @@ impl<'a> Checker<'a> {
             ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
         };
         if let Ok(Kind::Template { .. }) = (self.resolve)(key) {
-            self.error(span, format!("`@{key}` is a template; only a function can be awaited"));
+            let written = self.f.written(key);
+            self.error(span, format!("`{written}` is a template; only a function can be awaited"));
             return;
         }
         match target {
@@ -819,10 +820,12 @@ impl<'a> Checker<'a> {
         let path = reference.value.as_str();
         match (self.resolve)(path) {
             Err(msg) => self.error(reference.span, msg),
-            Ok(Kind::Template { .. }) => self.error(
-                reference.span,
-                format!("`@{path}` is a template; import it, then call it with arguments, like `{}(...)`", path.rsplit('/').next().unwrap_or(path)),
-            ),
+            Ok(Kind::Template { .. }) => {
+                let written = self.f.written(path);
+                // A named import is called by its local name; an `@` reference by the last segment of its path.
+                let call = if written.starts_with('@') { path.rsplit('/').next().unwrap_or(path) } else { &written };
+                self.error(reference.span, format!("`{written}` is a template; import it, then call it with arguments, like `{call}(...)`"));
+            }
             Ok(Kind::Function { params, optional }) if !params.is_empty() => {
                 let required: Vec<(String, InputType)> = params.into_iter().filter(|(n, _)| !optional.contains(n)).collect();
                 if required.is_empty() {
@@ -830,7 +833,8 @@ impl<'a> Checker<'a> {
                 }
                 let strings = required.iter().any(|(_, t)| t.is_passed());
                 let names: Vec<String> = required.into_iter().map(|(n, _)| n).collect();
-                let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
+                let written = self.f.written(path);
+                let message = format!("`{written}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
                 self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
             }
@@ -849,14 +853,14 @@ impl<'a> Checker<'a> {
                     self.error(path.span, "A hand-off cannot be an argument of a call.");
                 }
                 Ok(Kind::Function { params, .. }) if params.is_empty() => {
-                    self.error(call.span, format!("`@{}` takes no arguments; return it without a call", path.value));
+                    self.error(call.span, format!("`{}` takes no arguments; return it without a call", self.f.written(&path.value)));
                 }
                 Ok(Kind::Function { params, optional }) => {
-                    self.arguments(call, &params, &optional, &format!("@{}", path.value));
+                    self.arguments(call, &params, &optional, &self.f.written(&path.value));
                     typed = params;
                 }
                 Ok(Kind::Template { params, optional }) => {
-                    self.arguments(call, &texts(params), &optional, &format!("@{}", path.value));
+                    self.arguments(call, &texts(params), &optional, &self.f.written(&path.value));
                 }
                 Ok(Kind::Request) => {}
             },
@@ -877,7 +881,7 @@ impl<'a> Checker<'a> {
             let param = arg.name.as_ref().and_then(|n| typed.iter().find(|(p, _)| *p == n.value));
             match param {
                 Some((p, InputType::Callback)) => self.callback_arg(&arg.value, p),
-                Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, call.callee.key()),
+                Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, &self.f.written(call.callee.key())),
                 _ => self.value(&arg.value),
             }
         }
@@ -891,20 +895,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The argument for the `boolean` or union parameter `param` of `@target`: a bare name of a parameter or an
+    /// The argument for the `boolean` or union parameter `param` of `target`: a bare name of a parameter or an
     /// answer of the caller, of the same type, or a literal: `true` or `false`, or a quoted member of the union.
     /// A union name fits when each of its members is a member of `ty`.
     fn typed_arg(&mut self, v: &Value, param: &str, ty: &InputType, target: &str) {
         let want = ty.ts_type();
         let members = |m: &[Spanned<String>], value: &str| m.iter().any(|w| w.value == value);
         let wrong = format!(
-            "`{param}` of `@{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
+            "`{param}` of `{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
         );
         let name = match (v, ty) {
             (Value::Str(s), InputType::Choice(m)) if members(m, &s.value) => return self.literals.push(s.span),
             (Value::Str(s), InputType::Choice(m)) => {
                 self.literals.push(s.span);
-                let msg = format!("`{}` is not a member of `{param}` of `@{target}`; members are {}", s.value, members_text(m));
+                let msg = format!("`{}` is not a member of `{param}` of `{target}`; members are {}", s.value, members_text(m));
                 return self.error(s.span, msg);
             }
             (Value::Name(name), _) => name,
@@ -929,7 +933,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let msg = format!(
-                    "`{}` can be {}, which `{param}` of `@{target}` does not have; its members are {}",
+                    "`{}` can be {}, which `{param}` of `{target}` does not have; its members are {}",
                     name.value,
                     members_text(&extra),
                     members_text(m)
@@ -938,7 +942,7 @@ impl<'a> Checker<'a> {
             }
             (Some(have), _) => have.ts_type(),
         };
-        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `@{target}` is `{want}`", name.value));
+        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `{target}` is `{want}`", name.value));
     }
 
     /// The arguments of a call bind by name. Each one is `name=value`, its name is a parameter, and no name

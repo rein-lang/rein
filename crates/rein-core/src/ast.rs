@@ -110,6 +110,14 @@ impl Function {
         self.inputs.iter().find(|i| i.name.value == name)
     }
 
+    /// The local name of the import for `path`, else `@path`. The first match wins when one path has two names.
+    pub fn written(&self, path: &str) -> String {
+        self.imports
+            .iter()
+            .find(|i| i.reference() == path)
+            .map_or_else(|| format!("@{path}"), |i| i.local.value.clone())
+    }
+
     /// The boolean `const` named `name`, anywhere in the body.
     pub fn constant(&self, name: &str) -> Option<&Input> {
         let mut found = None;

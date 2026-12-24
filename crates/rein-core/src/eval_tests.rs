@@ -420,7 +420,7 @@ fn string_input_in_a_condition_is_an_error() {
     let f = func("/** d */\nexport default function f(\n  /** Link */ pr: string,\n) {\n  if (pr) { return `a` }\n  return `b`\n}");
     assert_eq!(
         run_plain(&f, &[("pr", "x")]),
-        Err("`pr` is a string input; a condition cannot read it".into())
+        Err("`pr` is a string input; a condition cannot read it; use a `boolean` or a union instead".into())
     );
 }
 
