@@ -190,7 +190,7 @@ fn unset_input_shows_as_a_placeholder_and_a_set_one_fills_the_text() {
 fn iri_entry_project() -> Project {
     let root = std::env::temp_dir().join(format!("rein-debug-iri-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let source = "/** Entry. */\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    let source = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     std::fs::write(root.join("main.rein"), source).unwrap();
     let project = Project::load(&root).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
@@ -209,7 +209,7 @@ fn walk_with_an_unset_iri_input_passes_the_stand_in_without_a_format_check() {
 fn walk_of_an_unset_string_input_handed_to_an_iri_has_no_error() {
     let root = std::env::temp_dir().join(format!("rein-debug-text-iri-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  s: string,\n) {\n  return @./other(link=s);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  s: string,\n) {\n  return @./other(link=s);\n}\n";
     let other = "/** Open a link. */\nexport default function other(\n  /** The link. */ link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     std::fs::write(root.join("main.rein"), main).unwrap();
     std::fs::write(root.join("other.rein"), other).unwrap();

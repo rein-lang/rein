@@ -101,6 +101,21 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to --answer f
 
 A call follows each reference in the same call. The `trace` lists the functions it visited. For a `question` or a `request`, the agent asks the user or does the step, adds the key to its answers, and steps again. Without `--json`, `rein step` prints plain text. `rein eval` evaluates one function, for debugging. The protocol and exit codes are in [spec.md section 11](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec/stepping.md#11-stepping-agent-interface).
 
+## Time budgets
+
+A program sets how long its `main` may run, from start to finish. Put `@timeout` above `export default function`:
+
+```ts
+@timeout("10m")
+export default function main() { ... }
+```
+
+`@timeout(0)` means no limit. `rein check` fails when `main` has no `@timeout`, and so do `rein step`, `rein start`, `rein run` and `rein answer`, which refuse to step such a program until `main` has one. `rein migrate timeouts` adds `@timeout(0)` to each program that has none. A function may carry its own `@timeout`. A wait takes one too: ``await request(`...`, { timeout: "3m" })``. Durations read as `30s`, `10m`, `1h30m`, `2d` or `1w`.
+
+The clock is wall time. It never pauses, so agent work, CI waits and owner answers all count, and no call extends it. `--timeout DURATION` on `rein start`, `rein step` and `rein run`, or `REIN_TIMEOUT`, replaces the `@timeout` of `main` for one run. A run past its budget ends with exit code 124 and an error step with `"reason":"timeout"`. Each later call of that run gives the same timeout. A run saved before budgets has no limit.
+
+A stateless `rein step` keeps its clock only when the caller sends it back. Each reply has a `clock` (JSON, and a `clock:` line in text). Pass it with `--clock '<json>'` (or in the `--stdin` request). An answer sent after the budget passed is not taken. A call without the clock has no run budget.
+
 ## Homebrew
 
 ```sh
@@ -115,7 +130,7 @@ Homebrew asks you to trust third-party taps before it installs from them. The fo
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.36 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.40 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin
