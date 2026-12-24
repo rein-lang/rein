@@ -237,3 +237,12 @@ fn full_walk_with_the_input_unset_ends_with_the_placeholder() {
     assert_eq!(out["step"]["kind"], "done", "{out}");
     assert_eq!(out["step"]["instruction"], "Merge the pull request <pr>. Then delete its branch.");
 }
+
+#[test]
+fn page_checks_a_scoped_key_by_its_plain_form() {
+    // The page's `baseKey` strips a call prefix and a visit suffix as `key_parts` does.
+    for (key, plain) in [("main.b>fn.ok", "fn.ok"), ("fn#2.ok", "fn.ok"), ("a>b>fn#3.x", "fn.x"), ("fn.ok", "fn.ok")] {
+        let (function, name) = rein_core::step::key_parts(key).unwrap();
+        assert_eq!(format!("{function}.{name}"), plain, "{key}");
+    }
+}

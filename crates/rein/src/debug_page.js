@@ -12,6 +12,7 @@ import htm from "htm";
 const html = htm.bind(React.createElement);
 
 // The schema lists plain keys. A key in a call (`main.b>fn.ok`) or a later visit (`fn#2.ok`) is checked by its plain form.
+// This is `key_parts` of rein-core step.rs; the test `page_checks_a_scoped_key_by_its_plain_form` pins both to the same keys.
 const baseKey = (k) => k.slice(k.lastIndexOf(">") + 1).replace(/#\d+\./, ".");
 
 // The query string holds the whole state: `entry`, `in.<name>` per input, `a.<key>` per answer. A link that
