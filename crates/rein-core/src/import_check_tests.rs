@@ -25,7 +25,7 @@ fn project_of(files: &[(&str, &str)]) -> Project {
 }
 
 fn main_with(imports: &str, body: &str) -> String {
-    format!("{imports}\n/** Entry. */\nexport default function main() {{\n  {body}\n}}\n")
+    format!("{imports}\n/** Entry. */\n@timeout(0)\nexport default function main() {{\n  {body}\n}}\n")
 }
 
 const FIX: &str = "/** Fix CI. */\nexport default function fix() {\n  return `Fix the CI.`;\n}\n";
@@ -81,7 +81,7 @@ fn struct_import_must_name_the_declared_struct() {
         ("message.struct", "/** A message. */\nexport default interface Msg {\n  /** Opening? */\n  opening: string;\n}\n"),
         (
             "main",
-            "import { Message } from \"./message.struct\";\n/** Entry. */\nexport default function main({ opening }: Message) {\n  return `${opening}`;\n}\n",
+            "import { Message } from \"./message.struct\";\n/** Entry. */\n@timeout(0)\nexport default function main({ opening }: Message) {\n  return `${opening}`;\n}\n",
         ),
     ]);
     let diags = project.check();
@@ -102,7 +102,7 @@ fn struct_import_with_the_declared_name_is_clean() {
         ("message.struct", "/** A message. */\nexport default interface Message {\n  /** Opening? */\n  opening: string;\n}\n"),
         (
             "main",
-            "import { Message } from \"./message.struct\";\n/** Entry. */\nexport default function main({ opening }: Message) {\n  return `${opening}`;\n}\n",
+            "import { Message } from \"./message.struct\";\n/** Entry. */\n@timeout(0)\nexport default function main({ opening }: Message) {\n  return `${opening}`;\n}\n",
         ),
     ]);
     let diags = project.check();
@@ -223,7 +223,7 @@ fn by_reference() -> Vec<(&'static str, String)> {
     vec![
         (
             "main",
-            "/** Entry. */\nexport default function main(\n  /** Which path? */\n  path: \"fix\" | \"tpl\" | \"wait\",\n) {\n  switch (path) {\n    case \"fix\":\n      return @./ci/fix;\n    case \"tpl\":\n      return @./tpl(a=`x`);\n    case \"wait\":\n      return @./wait;\n  }\n}\n".into(),
+            "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Which path? */\n  path: \"fix\" | \"tpl\" | \"wait\",\n) {\n  switch (path) {\n    case \"fix\":\n      return @./ci/fix;\n    case \"tpl\":\n      return @./tpl(a=`x`);\n    case \"wait\":\n      return @./wait;\n  }\n}\n".into(),
         ),
         ("ci/fix", FIX.into()),
         ("tpl", "/** Template. */\nexport default function tpl(\n  /** A? */\n  a: string,\n) {\n  return `Result ${a}`;\n}\n".into()),
@@ -242,7 +242,7 @@ fn by_import() -> Vec<(&'static str, String)> {
     vec![
         (
             "main",
-            "import { fix } from \"./ci/fix\";\nimport { tpl } from \"./tpl\";\nimport { wait } from \"./wait\";\n\n/** Entry. */\nexport default function main(\n  /** Which path? */\n  path: \"fix\" | \"tpl\" | \"wait\",\n) {\n  switch (path) {\n    case \"fix\":\n      return fix;\n    case \"tpl\":\n      return tpl(a=`x`);\n    case \"wait\":\n      return wait;\n  }\n}\n".into(),
+            "import { fix } from \"./ci/fix\";\nimport { tpl } from \"./tpl\";\nimport { wait } from \"./wait\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** Which path? */\n  path: \"fix\" | \"tpl\" | \"wait\",\n) {\n  switch (path) {\n    case \"fix\":\n      return fix;\n    case \"tpl\":\n      return tpl(a=`x`);\n    case \"wait\":\n      return wait;\n  }\n}\n".into(),
         ),
         ("ci/fix", FIX.into()),
         ("tpl", "/** Template. */\nexport default function tpl(\n  /** A? */\n  a: string,\n) {\n  return `Result ${a}`;\n}\n".into()),
@@ -386,7 +386,7 @@ fn program_import_runs_the_same_steps_as_the_program_reference() {
 
 /// A handler `main(pr)` with the given imports before it.
 fn program_main(imports: &str, body: &str) -> String {
-    format!("{imports}\n/** Handler. */\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {{\n  {body}\n}}\n")
+    format!("{imports}\n/** Handler. */\n@timeout(0)\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {{\n  {body}\n}}\n")
 }
 
 #[test]
@@ -409,7 +409,7 @@ const INPUT: &str = "interface Input {\n  /** Review? */\n  review: string;\n}\n
 #[test]
 fn import_named_like_a_destructured_field_is_an_error() {
     let main = format!(
-        "import {{ review }} from \"./review\";\n{INPUT}\n/** Entry. */\nexport default function main({{ review }}: Input) {{\n  return review;\n}}\n"
+        "import {{ review }} from \"./review\";\n{INPUT}\n/** Entry. */\n@timeout(0)\nexport default function main({{ review }}: Input) {{\n  return review;\n}}\n"
     );
     let project = project_of(&[("review", REVIEW), ("main", &main)]);
     let diags = project.check();
@@ -427,7 +427,7 @@ fn import_named_like_a_destructured_field_is_an_error() {
 
 #[test]
 fn import_named_like_a_scalar_parameter_is_an_error() {
-    let main = "import { review } from \"./review\";\n\n/** Entry. */\nexport default function main(/** Review? */ review: string) {\n  return review;\n}\n";
+    let main = "import { review } from \"./review\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(/** Review? */ review: string) {\n  return review;\n}\n";
     let project = project_of(&[("review", REVIEW), ("main", main)]);
     let diags = project.check();
     assert!(
@@ -439,7 +439,7 @@ fn import_named_like_a_scalar_parameter_is_an_error() {
 
 #[test]
 fn import_named_like_a_const_is_an_error() {
-    let main = "import { review } from \"./review\";\n\n/** Entry. */\nexport default async function main() {\n  /** Review? */\n  const review: boolean = await request(\"Review it.\");\n  if (review) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let main = "import { review } from \"./review\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Review? */\n  const review: boolean = await request(\"Review it.\");\n  if (review) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
     let project = project_of(&[("review", REVIEW), ("main", main)]);
     let diags = project.check();
     assert!(
@@ -451,7 +451,7 @@ fn import_named_like_a_const_is_an_error() {
 
 #[test]
 fn import_named_like_a_boolean_const_is_an_error() {
-    let main = "import { review } from \"./review\";\n\n/** Entry. */\nexport default function main(/** Ready? */ ready: boolean) {\n  /** Review? */\n  const review = ready;\n  if (review) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+    let main = "import { review } from \"./review\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(/** Ready? */ ready: boolean) {\n  /** Review? */\n  const review = ready;\n  if (review) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
     let project = project_of(&[("review", REVIEW), ("main", main)]);
     let diags = project.check();
     assert!(
@@ -464,7 +464,7 @@ fn import_named_like_a_boolean_const_is_an_error() {
 #[test]
 fn aliased_import_of_a_destructured_field_name_is_clean() {
     let main = format!(
-        "import {{ review as openReview }} from \"./review\";\n{INPUT}\n/** Entry. */\nexport default function main({{ review }}: Input) {{\n  return openReview;\n}}\n"
+        "import {{ review as openReview }} from \"./review\";\n{INPUT}\n/** Entry. */\n@timeout(0)\nexport default function main({{ review }}: Input) {{\n  return openReview;\n}}\n"
     );
     let project = project_of(&[("review", REVIEW), ("main", &main)]);
     let diags = project.check();
@@ -478,7 +478,7 @@ fn aliased_import_of_a_destructured_field_name_is_clean() {
 
 #[test]
 fn schema_import_with_the_declared_title_is_clean() {
-    let main = "import { Ticket } from \"./ticket.schema\";\n\n/** Entry. */\nexport default function main(\n  /** The ticket. */\n  ticket: Ticket,\n) {\n  return `Fix ${ticket}.`;\n}\n";
+    let main = "import { Ticket } from \"./ticket.schema\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The ticket. */\n  ticket: Ticket,\n) {\n  return `Fix ${ticket}.`;\n}\n";
     let project = project(&[("ticket.schema.json", TICKET_SCHEMA), ("main.rein", main)]);
     let diags = project.check();
     assert!(
@@ -527,7 +527,7 @@ fn schema_with_an_invalid_keyword_is_an_error_naming_the_file() {
 
 #[test]
 fn aliased_schema_import_is_used_as_a_type_by_its_local_name() {
-    let main = "import { Ticket as Issue } from \"./ticket.schema\";\n\n/** Entry. */\nexport default function main(\n  /** The ticket. */\n  ticket: Issue,\n) {\n  return `Fix ${ticket}.`;\n}\n";
+    let main = "import { Ticket as Issue } from \"./ticket.schema\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The ticket. */\n  ticket: Issue,\n) {\n  return `Fix ${ticket}.`;\n}\n";
     let project = project(&[("ticket.schema.json", TICKET_SCHEMA), ("main.rein", main)]);
     assert!(
         project.check()["main"].iter().all(|d| d.severity != Severity::Error),

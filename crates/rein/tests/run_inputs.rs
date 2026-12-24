@@ -10,7 +10,7 @@ use serde_json::Value;
 
 const LINK: &str = "https://example.com/pr/1";
 
-const FLOW: &str = "interface Input {\n  /** The link of the pull request. */\n  pr: string;\n}\ninterface Pick {\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a task for a PR. */\nexport default async function main({ pr }: Input) {\n  /** The task of the pull request. */\n  const pick: Pick = await request(`Pick the task for ${pr}.`);\n  return `Do ${pick.task} on ${pr}.`;\n}\n";
+const FLOW: &str = "interface Input {\n  /** The link of the pull request. */\n  pr: string;\n}\ninterface Pick {\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a task for a PR. */\n@timeout(0)\nexport default async function main({ pr }: Input) {\n  /** The task of the pull request. */\n  const pick: Pick = await request(`Pick the task for ${pr}.`);\n  return `Do ${pick.task} on ${pr}.`;\n}\n";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 

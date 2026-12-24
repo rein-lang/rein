@@ -156,7 +156,7 @@ fn schema(project: &Project, entry: &str) -> Value {
         let texts: Vec<Value> =
             f.text_inputs().map(|i| json!({"name": i.name.value, "description": i.description.value})).collect();
         inputs.insert(name.clone(), json!(texts));
-        let mut asked: Vec<&Input> = f.inputs.iter().filter(|i| !i.ty.is_text()).collect();
+        let mut asked: Vec<&Input> = f.inputs.iter().filter(|i| !i.ty.is_passed()).collect();
         walk_stmts(&f.body, &mut |s| {
             if let Stmt::Request { response, .. } = s {
                 asked.push(response);
