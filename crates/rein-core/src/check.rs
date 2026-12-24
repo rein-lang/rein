@@ -820,10 +820,12 @@ impl<'a> Checker<'a> {
         let path = reference.value.as_str();
         match (self.resolve)(path) {
             Err(msg) => self.error(reference.span, msg),
-            Ok(Kind::Template { .. }) => self.error(
-                reference.span,
-                format!("`{}` is a template; import it, then call it with arguments, like `{}(...)`", self.f.written(path), path.rsplit('/').next().unwrap_or(path)),
-            ),
+            Ok(Kind::Template { .. }) => {
+                let written = self.f.written(path);
+                // A named import is called by its local name; an `@` reference by the last segment of its path.
+                let call = if written.starts_with('@') { path.rsplit('/').next().unwrap_or(path) } else { &written };
+                self.error(reference.span, format!("`{written}` is a template; import it, then call it with arguments, like `{call}(...)`"));
+            }
             Ok(Kind::Function { params, optional }) if !params.is_empty() => {
                 let required: Vec<(String, InputType)> = params.into_iter().filter(|(n, _)| !optional.contains(n)).collect();
                 if required.is_empty() {

@@ -684,6 +684,21 @@ export default function f() { return tpl }"#,
 }
 
 #[test]
+fn template_returned_by_an_alias_is_named_by_the_alias() {
+    expect_diag(
+        &with(
+            TPL_IMPORT,
+            r#"import { tpl as t } from "./tpl";
+
+/** d */
+export default function f() { return t }"#,
+        ),
+        Severity::Error,
+        "`t` is a template; import it, then call it with arguments, like `t(...)`",
+    );
+}
+
+#[test]
 fn boolean_parameter_cannot_be_interpolated() {
     expect_diag(
         r#"/** d */
