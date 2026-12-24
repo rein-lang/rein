@@ -104,6 +104,9 @@ fn page_keeps_the_state_in_the_url_and_has_a_copy_button() {
         "id=\"copy\"",
         "Copy link",
         "navigator.clipboard",
+        "known.has(baseKey(k.slice(2)))",
+        "k.lastIndexOf(\">\") + 1).replace(/#\\d+\\./",
+        "entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }",
     ];
     for part in parts {
         assert!(html.contains(part), "{part}");
@@ -136,7 +139,7 @@ fn start_url_carries_the_starting_state_as_its_query() {
 #[test]
 fn page_has_the_zoom_and_the_pan() {
     let html = page(&first(&[]));
-    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter"] {
+    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter", "zoom: flow.getZoom()"] {
         assert!(html.contains(part), "{part}");
     }
 }
@@ -233,4 +236,13 @@ fn full_walk_with_the_input_unset_ends_with_the_placeholder() {
     let out = walk(&pr_handling(), "main", &json!({"answers": answers}).to_string());
     assert_eq!(out["step"]["kind"], "done", "{out}");
     assert_eq!(out["step"]["instruction"], "Merge the pull request <pr>. Then delete its branch.");
+}
+
+#[test]
+fn page_checks_a_scoped_key_by_its_plain_form() {
+    // The page's `baseKey` strips a call prefix and a visit suffix as `key_parts` does.
+    for (key, plain) in [("main.b>fn.ok", "fn.ok"), ("fn#2.ok", "fn.ok"), ("a>b>fn#3.x", "fn.x"), ("fn.ok", "fn.ok")] {
+        let (function, name) = rein_core::step::key_parts(key).unwrap();
+        assert_eq!(format!("{function}.{name}"), plain, "{key}");
+    }
 }
