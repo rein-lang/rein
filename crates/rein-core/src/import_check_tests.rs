@@ -381,7 +381,10 @@ fn program_import_runs_the_same_steps_as_the_program_reference() {
         serde_json::to_string(&graph::flow(&by_ref, "main")).unwrap(),
         serde_json::to_string(&graph::flow(&by_name, "main")).unwrap()
     );
-    assert_eq!(messages(&by_ref), messages(&by_name));
+    // A named import shows its local name; the reference shows `@pr-handling`.
+    let by_name_text: BTreeMap<String, Vec<String>> =
+        messages(&by_name).into_iter().map(|(n, ms)| (n, ms.into_iter().map(|m| m.replace("`handle`", "`@pr-handling`")).collect())).collect();
+    assert_eq!(messages(&by_ref), by_name_text);
 }
 
 /// A handler `main(pr)` with the given imports before it.

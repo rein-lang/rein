@@ -853,14 +853,14 @@ impl<'a> Checker<'a> {
                     self.error(path.span, "A hand-off cannot be an argument of a call.");
                 }
                 Ok(Kind::Function { params, .. }) if params.is_empty() => {
-                    self.error(call.span, format!("`@{}` takes no arguments; return it without a call", path.value));
+                    self.error(call.span, format!("`{}` takes no arguments; return it without a call", self.f.written(&path.value)));
                 }
                 Ok(Kind::Function { params, optional }) => {
-                    self.arguments(call, &params, &optional, &format!("@{}", path.value));
+                    self.arguments(call, &params, &optional, &self.f.written(&path.value));
                     typed = params;
                 }
                 Ok(Kind::Template { params, optional }) => {
-                    self.arguments(call, &texts(params), &optional, &format!("@{}", path.value));
+                    self.arguments(call, &texts(params), &optional, &self.f.written(&path.value));
                 }
                 Ok(Kind::Request) => {}
             },
@@ -881,7 +881,7 @@ impl<'a> Checker<'a> {
             let param = arg.name.as_ref().and_then(|n| typed.iter().find(|(p, _)| *p == n.value));
             match param {
                 Some((p, InputType::Callback)) => self.callback_arg(&arg.value, p),
-                Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, call.callee.key()),
+                Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, &self.f.written(call.callee.key())),
                 _ => self.value(&arg.value),
             }
         }
@@ -895,7 +895,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The argument for the `boolean` or union parameter `param` of `@target`: a bare name of a parameter or an
+    /// The argument for the `boolean` or union parameter `param` of `target`: a bare name of a parameter or an
     /// answer of the caller, of the same type, or a literal: `true` or `false`, or a quoted member of the union.
     /// A union name fits when each of its members is a member of `ty`.
     fn typed_arg(&mut self, v: &Value, param: &str, ty: &InputType, target: &str) {
@@ -905,13 +905,13 @@ impl<'a> Checker<'a> {
             (Value::Str(s), InputType::Choice(m)) if members(m, &s.value) => return self.literals.push(s.span),
             (Value::Str(s), InputType::Choice(m)) => {
                 self.literals.push(s.span);
-                let msg = format!("`{}` is not a member of `{param}` of `@{target}`; members are {}", s.value, members_text(m));
+                let msg = format!("`{}` is not a member of `{param}` of `{target}`; members are {}", s.value, members_text(m));
                 return self.error(s.span, msg);
             }
             (Value::Name(name), _) => name,
             _ => {
                 let msg = format!(
-                    "`{param}` of `@{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
+                    "`{param}` of `{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
                 );
                 return self.error(v.span(), msg);
             }
@@ -927,7 +927,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let msg = format!(
-                    "`{}` can be {}, which `{param}` of `@{target}` does not have; its members are {}",
+                    "`{}` can be {}, which `{param}` of `{target}` does not have; its members are {}",
                     name.value,
                     members_text(&extra),
                     members_text(m)
@@ -936,7 +936,7 @@ impl<'a> Checker<'a> {
             }
             (Some(have), _) => have.ts_type(),
         };
-        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `@{target}` is `{want}`", name.value));
+        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `{target}` is `{want}`", name.value));
     }
 
     /// The arguments of a call bind by name. Each one is `name=value`, its name is a parameter, and no name

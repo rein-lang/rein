@@ -90,10 +90,10 @@ fn review_caller(args: &str) -> String {
 fn a_call_must_pass_every_parameter_of_the_callee() {
     clean(&review_caller("pr=pr, big=big, ci=ci"));
     let missing = MISSING_TYPED_ARG;
-    expect_diag(&review_caller("pr=pr"), missing, "missing argument `big` in call to `@./review`; write `big=value`");
-    expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `@./review`; write `ci=value`");
-    expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `@./review`");
-    expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `@./review`");
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `big` in call to `review`; write `big=value`");
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `review`; write `ci=value`");
+    expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `review`");
+    expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `review`");
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn an_optional_string_parameter_may_be_left_out() {
     };
     clean(&call("pr=pr"));
     clean(&call("pr=pr, comment=`x`"));
-    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `@./opt`; write `pr=value`");
+    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `opt`; write `pr=value`");
 }
 
 #[test]
@@ -126,13 +126,13 @@ fn a_named_import_is_named_by_its_local_name_in_a_bare_reference() {
 
 #[test]
 fn a_typed_argument_is_a_name_of_the_same_type() {
-    let msg = "`big` of `@./review` is `boolean`; pass a parameter or an answer";
+    let msg = "`big` of `review` is `boolean`; pass a parameter or an answer";
     expect_diag(&review_caller("pr=pr, big=`yes`, ci=ci"), Severity::Error, msg);
-    let msg = "`ci` is `\"green\" | \"red\"`, but `big` of `@./review` is `boolean`";
+    let msg = "`ci` is `\"green\" | \"red\"`, but `big` of `review` is `boolean`";
     expect_diag(&review_caller("pr=pr, big=ci, ci=ci"), Severity::Error, msg);
     expect_diag(&review_caller("pr=pr, big=big, ci=nope"), Severity::Error, "unknown parameter `nope`");
     let wider = review_caller("pr=pr, big=big, ci=ci").replace("\"red\" =", "\"red\" | \"pending\" =");
-    let msg = "`ci` can be `pending`, which `ci` of `@./review` does not have; its members are `green`, `red`";
+    let msg = "`ci` can be `pending`, which `ci` of `review` does not have; its members are `green`, `red`";
     expect_diag(&wider, Severity::Error, msg);
 }
 
@@ -587,7 +587,7 @@ fn template_call_missing_argument_is_checked() {
 export default function f() { return tpl(a=`only one`) }"#,
         ),
         Severity::Error,
-        "missing argument `b` in call to `@./tpl`; write `b=value`",
+        "missing argument `b` in call to `tpl`; write `b=value`",
     );
 }
 
@@ -654,7 +654,7 @@ fn call_of_a_function_without_strings_takes_no_arguments() {
 export default function f() { return other("a") }"#,
         ),
         Severity::Error,
-        "`@./other` takes no arguments; return it without a call",
+        "`other` takes no arguments; return it without a call",
     );
 }
 
@@ -1136,7 +1136,7 @@ fn missing_named_argument_is_an_error() {
 export default function f() { return tpl(b=`only two`) }"#,
         ),
         Severity::Error,
-        "missing argument `a` in call to `@./tpl`; write `a=value`",
+        "missing argument `a` in call to `tpl`; write `a=value`",
     );
 }
 
@@ -1498,11 +1498,11 @@ fn await_reports_each_error_of_a_call_with_return() {
 fn a_literal_of_the_right_type_is_a_typed_argument() {
     clean(&review_caller("pr=pr, big=true, ci=\"green\"").replace("  return", "  if (big || ci === \"red\") {\n    return `x`;\n  }\n\n  return"));
     let blue = check_src(&review_caller("pr=pr, big=big, ci=\"blue\""));
-    let msg = "`blue` is not a member of `ci` of `@./review`; members are `green`, `red`";
+    let msg = "`blue` is not a member of `ci` of `review`; members are `green`, `red`";
     assert!(blue.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{blue:?}");
     assert!(!blue.iter().any(|d| d.message.contains("backticks")), "{blue:?}");
     expect_diag(&review_caller("pr=pr, big=big, ci=true"), Severity::Error, "unknown parameter `true`");
-    expect_diag(&review_caller("pr=pr, big=\"green\", ci=ci"), Severity::Error, "`big` of `@./review` is `boolean`");
+    expect_diag(&review_caller("pr=pr, big=\"green\", ci=ci"), Severity::Error, "`big` of `review` is `boolean`");
 }
 
 #[test]
