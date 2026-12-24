@@ -60,7 +60,7 @@ fn at_project(tag: &str) -> PathBuf {
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(
         root.join("main.rein"),
-        "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./fix(pr=pr);\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./fix(pr=pr);\n}\n",
     )
     .unwrap();
     fs::write(
@@ -148,8 +148,12 @@ fn trace(root: &Path, inputs: &[&str], preset: &[(&str, &str)]) -> (Vec<String>,
             .output()
             .unwrap();
         let line = text(&out.stdout);
-        lines.push(line.trim_end().to_string());
-        let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("step output is not JSON ({e}): {line}"));
+        let mut v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("step output is not JSON ({e}): {line}"));
+        // The clock holds the start time of this call, so it differs on every run. The steps must not.
+        if let Some(object) = v.as_object_mut() {
+            object.remove("clock");
+        }
+        lines.push(v.to_string());
         let (key, value) = match v["kind"].as_str() {
             Some("question") => (v["key"].as_str().unwrap(), scripted(&v["options"], v["type"].as_str())),
             Some("request") => (
@@ -179,7 +183,8 @@ fn migrate_removes_every_at_reference_and_check_is_unchanged() {
     assert!(last.ends_with("files changed"), "{last}");
 
     for (path, body) in rein_files(&root) {
-        assert!(!body.contains('@'), "{} still has `@`", path.display());
+        // `@timeout` is not a reference, so it does not count.
+        assert!(!body.replace("@timeout", "").contains('@'), "{} still has `@`", path.display());
     }
     let (after_code, after) = check_summary(&root);
     assert_eq!(after_code, 0, "after: {after}");
@@ -230,7 +235,8 @@ fn migrated_project_runs_the_same_steps() {
 
         assert_eq!(code(&migrate(&root, false)), 0, "{tag}");
         for (path, body) in rein_files(&root) {
-            assert!(!body.contains('@'), "{tag}: {} still has `@`", path.display());
+            // `@timeout` is not a reference, so it does not count.
+            assert!(!body.replace("@timeout", "").contains('@'), "{tag}: {} still has `@`", path.display());
         }
         let (after, after_keys) = trace(&root, &[], preset);
         assert_eq!(after, before, "{tag}: the step trace changed");

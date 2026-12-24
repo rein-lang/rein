@@ -21,6 +21,7 @@ interface Input {
 /**
  * Decide the next step for a pull request: review it, fix it, or merge it.
  */
+@timeout(0)
 export default function main({ pr, draft, task }: Input) {
   if (draft) {
     return `Stop. The pull request ${pr} is a draft. Wait until the author
@@ -227,7 +228,7 @@ fn missing_string_input_is_asked_first() {
 fn missing_format_input_is_asked_with_its_format_name() {
     let root = std::env::temp_dir().join(format!("rein-dap-iri-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     fs::write(root.join("main.rein"), main).unwrap();
     fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
     let mut session = Session::default();
@@ -246,7 +247,7 @@ fn missing_format_input_is_asked_with_its_format_name() {
 fn invalid_format_answer_is_refused_and_asked_again() {
     let root = std::env::temp_dir().join(format!("rein-dap-iri-retry-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
     fs::write(root.join("main.rein"), main).unwrap();
     fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
     let mut session = Session::default();

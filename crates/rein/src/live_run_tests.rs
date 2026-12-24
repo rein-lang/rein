@@ -1,7 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-const PICKER: &str = "interface Pick {\n  /** The link of the pull request. */\n  pr: string;\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a PR. */\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`Pick the next pull request notification.`);\n  return `Do ${pick.task} on ${pick.pr}.`;\n}\n";
+const PICKER: &str = "interface Pick {\n  /** The link of the pull request. */\n  pr: string;\n  /** Which task runs. */\n  task: \"review\" | \"merge\";\n}\n/** Picks a PR. */\n@timeout(0)\nexport default async function main() {\n  /** The pull request of the next notification. */\n  const pick: Pick = await request(`Pick the next pull request notification.`);\n  return `Do ${pick.task} on ${pick.pr}.`;\n}\n";
 
 fn picker() -> Run {
     let project = Project::from_sources(PathBuf::from("/p"), vec![(PathBuf::from("/p/main.rein"), PICKER.to_string())]);
