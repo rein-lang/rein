@@ -121,7 +121,7 @@ impl Host {
         self.reply(Ok(saved_run::value(run.as_deref(), &first, verbose).to_string()))
     }
 
-    #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. The run keeps its inputs and earlier answers, so send only the new answer.")]
+    #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. A timeout error ends the run. The run keeps its inputs and earlier answers, so send only the new answer.")]
     fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> CallToolResult {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
         if key.is_empty() && matches!(next, StepResponse::Error { .. }) && !next.is_timeout() {
