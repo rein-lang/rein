@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::naming::{is_boolean_literal, BooleanLiteralName};
 use crate::ast::{
     walk_stmts, Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue,
     Spanned, Stmt, Struct, StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
@@ -890,8 +891,8 @@ impl<'a> Checker<'a> {
     /// `true` and `false` are the `boolean` literals of an argument, so no parameter, field or answer has them as
     /// its name.
     fn literal_name(&mut self, name: &Spanned<String>) {
-        if matches!(name.value.as_str(), "true" | "false") {
-            self.error(name.span, format!("`{}` is a boolean literal; pick another name", name.value));
+        if is_boolean_literal(&name.value) {
+            self.error(name.span, BooleanLiteralName(&name.value).to_string());
         }
     }
 
@@ -922,9 +923,9 @@ impl<'a> Checker<'a> {
         };
         self.used.insert(name.value.clone());
         let have = match (self.lookup(&name.value), ty) {
-            (None, InputType::Bool) if matches!(name.value.as_str(), "true" | "false") => return,
+            (None, InputType::Bool) if is_boolean_literal(&name.value) => return,
             // A boolean literal for a union is the wrong type, not an unknown name.
-            (None, _) if matches!(name.value.as_str(), "true" | "false") => return self.error(name.span, wrong),
+            (None, _) if is_boolean_literal(&name.value) => return self.error(name.span, wrong),
             (None, _) => return self.unknown(name),
             (Some(InputType::Bool), InputType::Bool) => return,
             (Some(InputType::Choice(have)), InputType::Choice(m)) => {
