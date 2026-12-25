@@ -348,6 +348,15 @@ fn path_error_names_the_valid_forms() {
 }
 
 #[test]
+fn type_path_with_a_dash_names_the_type_rule_not_a_function() {
+    for path in ["review-handler/my-types.schema", "review-handler/my-types.struct"] {
+        let msg = path_error(path).unwrap();
+        assert!(msg.contains("is not a type path"), "{msg}");
+        assert!(!msg.contains("names a function inside a program"), "{msg}");
+    }
+}
+
+#[test]
 fn schema_import_cannot_be_called_or_a_struct_parameter() {
     let msg = error_of(&function_with(
         "import { Ticket } from \"./ticket.schema\";",
