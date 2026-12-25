@@ -77,7 +77,7 @@ impl Host {
     }
 
     fn log(&self) -> MutexGuard<'_, Log> {
-        self.log.lock().unwrap_or_else(|e| e.into_inner())
+        self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Wraps a tool outcome, adding the stale-binary notice as a second content item when the binary was replaced.

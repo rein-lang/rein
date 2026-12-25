@@ -16,3 +16,5 @@ redundant_clone = "deny"
 # Prefer `let PATTERN = expr else { diverge };` over a `match` whose only other arm
 # diverges (return/continue/break). The happy path stays unindented.
 manual_let_else = "deny"
+# Prefer a method path (`map(str::len)`) over a closure that only calls that method.
+redundant_closure_for_method_calls = "deny"

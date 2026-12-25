@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn columns_fill_down_then_across() {
-        let names: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|s| s.to_string()).collect();
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(ToString::to_string).collect();
         // Width 3 per cell, so 80 / 3 = 26 columns fit: one row of five names.
         assert_eq!(column_lines(&names), vec!["a  b  c  d  e"]);
         let long: Vec<String> = (0..60).map(|i| format!("p{i:02}-long-name")).collect();

@@ -195,7 +195,7 @@ fn walk(project: &Project, entry: &str, body: &str) -> Value {
             if let Some(sf) = project.get(&request.entry) {
                 for i in sf.function.text_inputs() {
                     let name = &i.name.value;
-                    if request.inputs.get(name).is_none_or(|v| v.is_empty()) {
+                    if request.inputs.get(name).is_none_or(String::is_empty) {
                         request.inputs.insert(name.clone(), walk_value(i));
                         placeholders.push(name.clone());
                     }
