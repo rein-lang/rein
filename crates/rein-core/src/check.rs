@@ -415,6 +415,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The value of an argument that binds to no parameter: it has no type, so a bare name is only a use.
+    fn unbound_value(&mut self, v: &Value) {
+        match v {
+            Value::Name(name) if is_boolean_literal(&name.value) => {}
+            Value::Ref(_) => {}
+            Value::Name(name) => {
+                self.used.insert(name.value.clone());
+                if self.lookup(&name.value).is_none() {
+                    self.unknown(name);
+                }
+            }
+            other => self.value(other),
+        }
+    }
+
     /// The value of a callback argument: a reference to a function that takes no arguments, or the name of a
     /// callback parameter of this function.
     fn callback_arg(&mut self, v: &Value, param: &str) {
@@ -847,6 +862,7 @@ impl<'a> Checker<'a> {
     /// passes every parameter. Elsewhere, only a template can be called.
     fn call(&mut self, call: &Call, hand_off: bool) {
         let mut typed = Vec::new();
+        let mut function = false;
         match &call.callee {
             Callee::Ref(path) => match (self.resolve)(&path.value) {
                 Err(msg) => self.error(path.span, msg),
@@ -854,9 +870,11 @@ impl<'a> Checker<'a> {
                     self.error(path.span, "A hand-off cannot be an argument of a call.");
                 }
                 Ok(Kind::Function { params, .. }) if params.is_empty() => {
+                    function = true;
                     self.error(call.span, format!("`{}` takes no arguments; return it without a call", self.f.written(&path.value)));
                 }
                 Ok(Kind::Function { params, optional }) => {
+                    function = true;
                     self.arguments(call, &params, &optional, &self.f.written(&path.value));
                     typed = params;
                 }
@@ -878,11 +896,18 @@ impl<'a> Checker<'a> {
                 Ok(Binding::Function(_)) => {}
             },
         }
-        for arg in &call.args {
-            let param = arg.name.as_ref().and_then(|n| typed.iter().find(|(p, _)| *p == n.value));
+        for (i, arg) in call.args.iter().enumerate() {
+            // A positional argument already has its error; check its value against the parameter at its place.
+            let param = match &arg.name {
+                Some(n) => typed.iter().find(|(p, _)| *p == n.value),
+                // After a named argument, a position says nothing about the parameter.
+                None => typed.get(i).filter(|_| call.args[..i].iter().all(|a| a.name.is_none())),
+            };
             match param {
                 Some((p, InputType::Callback)) => self.callback_arg(&arg.value, p),
                 Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, &self.f.written(call.callee.key())),
+                // An unbound argument of a function already has its error.
+                None if function => self.unbound_value(&arg.value),
                 _ => self.value(&arg.value),
             }
         }
