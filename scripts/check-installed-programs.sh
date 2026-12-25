@@ -6,7 +6,8 @@ set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 cargo build -q -p rein
-rein="$root/target/debug/rein"
+# cargo writes to CARGO_TARGET_DIR when set; a relative value is relative to $root.
+rein="${CARGO_TARGET_DIR:-target}/debug/rein"
 
 list="$(mktemp)"
 trap 'rm -f "$list"' EXIT

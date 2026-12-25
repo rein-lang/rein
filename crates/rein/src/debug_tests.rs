@@ -12,6 +12,7 @@ fn first(answers: &[(&str, &str)]) -> StepRequest {
         answers: answers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         flow: None,
         inputs: [("pr".to_string(), "https://x/pr/1".to_string())].into(),
+        walk: false,
     }
 }
 
@@ -27,7 +28,8 @@ fn partial_walk_stops_at_the_next_question() {
     assert_eq!(out["step"]["trace"], json!(["main", "merge"]));
     assert_eq!(out["current"]["key"], "merge.ci");
     assert_eq!(out["path"], json!(["f2", "f2_0", "f2_2", "f3", "f3_0"]));
-    assert!(out["mermaid"].as_str().unwrap().contains("class f3_0 current"));
+    assert_eq!(out["graph"]["current"]["node"], "f3_0");
+    assert!(out["graph"]["nodes"].as_array().unwrap().iter().any(|n| n["id"] == "f3_0" && n["kind"] == "question"));
     assert_eq!(out["keys"]["f3_0"], "merge.ci");
 }
 
@@ -50,10 +52,10 @@ fn full_walk_ends_with_the_instruction() {
 fn invalid_answer_is_the_step_error() {
     let out = walk_with(&[("main.task", "ship")]);
     assert_eq!(out["step"]["kind"], "error");
-    let message = "invalid value `ship` for `task`; expected one of: `review`, `address comments`, `fix ci`, `merge`";
+    let message = "invalid value `ship` for `task`; expected one of: `review`, `address comments`, `fix ci`, `merge`; drop `main.task` from the answers you send";
     assert_eq!(out["step"]["message"], message);
     assert!(out["current"].is_null());
-    assert!(!out["mermaid"].as_str().unwrap().contains("classDef taken"));
+    assert!(out["graph"]["path"].is_null(), "{out}");
 }
 
 #[test]
@@ -78,11 +80,18 @@ fn schema_lists_inputs_and_keys_with_types() {
 }
 
 #[test]
-fn page_has_the_controls_and_the_pinned_mermaid() {
+fn page_has_the_root_and_the_pinned_react_flow() {
     let html = page(&first(&[("main.task", "merge")]));
-    for part in ["id=\"controls\"", "id=\"step\"", "id=\"diagram\"", graph_cmd::MERMAID, "\"main.task\":\"merge\""] {
+    for part in ["id=\"root\"", "<script type=\"importmap\">", "from \"@xyflow/react\"", REACT_FLOW_CSS, "\"main.task\":\"merge\""] {
         assert!(html.contains(part), "{part}");
     }
+    for (name, url) in IMPORTS {
+        assert!(html.contains(url), "{name}");
+    }
+    for placeholder in ["__CSS__", "__SCRIPT__", "__IMPORTS__", "__INITIAL__", "__REACT_FLOW_CSS__"] {
+        assert!(!html.contains(placeholder), "{placeholder}");
+    }
+    assert!(!html.contains("mermaid"));
 }
 
 #[test]
@@ -95,6 +104,9 @@ fn page_keeps_the_state_in_the_url_and_has_a_copy_button() {
         "id=\"copy\"",
         "Copy link",
         "navigator.clipboard",
+        "known.has(baseKey(k.slice(2)))",
+        "k.lastIndexOf(\">\") + 1).replace(/#\\d+\\./",
+        "entry: start.entry, inputs: { ...start.inputs }, answers: { ...start.answers }",
     ];
     for part in parts {
         assert!(html.contains(part), "{part}");
@@ -111,8 +123,8 @@ fn page_has_the_dark_mode_and_the_theme_switch() {
         ":root[data-theme=\"dark\"] { color-scheme: dark; }",
         "id=\"theme\"",
         "localStorage.getItem(\"rein-theme\")",
-        "theme: dark ? \"dark\" : \"default\"",
-        "applyTheme(theme.value)",
+        "colorMode=${colorMode}",
+        "localStorage.setItem(\"rein-theme\", theme)",
     ] {
         assert!(html.contains(part), "{part}");
     }
@@ -129,7 +141,15 @@ fn start_url_carries_the_starting_state_as_its_query() {
 #[test]
 fn page_has_the_zoom_and_the_pan() {
     let html = page(&first(&[]));
-    for part in ["id=\"zoom-in\"", "id=\"zoom-fit\"", "id=\"zoom-100\"", "function centerCurrent()", "addEventListener(\"wheel\""] {
+    for part in ["id=\"zoom-current\"", "id=\"zoom-fit\"", "<${Controls}", "<${MiniMap}", "flow.setCenter", "zoom: flow.getZoom()"] {
+        assert!(html.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn page_lets_a_function_node_switch_the_entry() {
+    let html = page(&first(&[]));
+    for part in ["entries.includes(n.function)", "onEntry(n.data.fn)", "onEntry=${pickEntry}", "entries=${schema.functions}"] {
         assert!(html.contains(part), "{part}");
     }
 }
@@ -171,6 +191,41 @@ fn unset_input_shows_as_a_placeholder_and_a_set_one_fills_the_text() {
     assert_eq!(out["placeholders"], json!([]));
 }
 
+/// A project whose entry takes one `Iri` parameter and asks nothing.
+fn iri_entry_project() -> Project {
+    let root = std::env::temp_dir().join(format!("rein-debug-iri-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let source = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    std::fs::write(root.join("main.rein"), source).unwrap();
+    let project = Project::load(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    project
+}
+
+#[test]
+fn walk_with_an_unset_iri_input_passes_the_stand_in_without_a_format_check() {
+    let out = walk(&iri_entry_project(), "main", "{}");
+    assert_eq!(out["step"]["kind"], "done", "{out}");
+    assert!(out["step"]["instruction"].as_str().unwrap().contains("Task: Open <link>."), "{out}");
+    assert_eq!(out["placeholders"], json!(["link"]));
+}
+
+#[test]
+fn walk_of_an_unset_string_input_handed_to_an_iri_has_no_error() {
+    let root = std::env::temp_dir().join(format!("rein-debug-text-iri-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  s: string,\n) {\n  return @./other(link=s);\n}\n";
+    let other = "/** Open a link. */\nexport default function other(\n  /** The link. */ link: Iri,\n) {\n  return delegate(model=`x`, task=`Open ${link}.`);\n}\n";
+    std::fs::write(root.join("main.rein"), main).unwrap();
+    std::fs::write(root.join("other.rein"), other).unwrap();
+    let project = Project::load(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let out = walk(&project, "main", "{}");
+    assert_eq!(out["step"]["kind"], "done", "{out}");
+    assert!(out["step"]["instruction"].as_str().unwrap().contains("Open <s>."), "{out}");
+    assert_eq!(out["placeholders"], json!(["s"]));
+}
+
 #[test]
 fn full_walk_with_the_input_unset_ends_with_the_placeholder() {
     let answers = json!({
@@ -183,4 +238,13 @@ fn full_walk_with_the_input_unset_ends_with_the_placeholder() {
     let out = walk(&pr_handling(), "main", &json!({"answers": answers}).to_string());
     assert_eq!(out["step"]["kind"], "done", "{out}");
     assert_eq!(out["step"]["instruction"], "Merge the pull request <pr>. Then delete its branch.");
+}
+
+#[test]
+fn page_checks_a_scoped_key_by_its_plain_form() {
+    // The page's `baseKey` strips a call prefix and a visit suffix as `key_parts` does.
+    for (key, plain) in [("main.b>fn.ok", "fn.ok"), ("fn#2.ok", "fn.ok"), ("a>b>fn#3.x", "fn.x"), ("fn.ok", "fn.ok")] {
+        let (function, name) = rein_core::step::key_parts(key).unwrap();
+        assert_eq!(format!("{function}.{name}"), plain, "{key}");
+    }
 }

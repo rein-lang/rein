@@ -1,5 +1,5 @@
-//! The snake_case rule for the names a function declares: its parameter, the fields of its structs, and its
-//! answers. Paths are snake_case, so names are too, and an answer key such as `ci/fix.next_step` has one style.
+//! The snake_case rule for the names a function declares: its parameter, the fields of its structs, its answers,
+//! and its boolean consts. Paths are snake_case, so names are too, and an answer key such as `ci/fix.next_step` has one style.
 
 use crate::ast::{walk_stmts, Function, Param, Stmt};
 use crate::diagnostic::Diagnostic;
@@ -16,8 +16,10 @@ pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
         names.extend(s.fields.iter().map(|field| &field.name));
     }
     walk_stmts(&f.body, &mut |s| {
-        if let Stmt::Request { response, .. } = s {
-            names.push(&response.name);
+        match s {
+            Stmt::Request { response, .. } => names.push(&response.name),
+            Stmt::Const { value, .. } => names.push(&value.name),
+            _ => {}
         }
     });
     names
@@ -28,6 +30,20 @@ pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
             Diagnostic::warning(n.span, msg)
         })
         .collect()
+}
+
+/// `true` and `false` are the `boolean` literals of an argument, never names.
+pub fn is_boolean_literal(name: &str) -> bool {
+    matches!(name, "true" | "false")
+}
+
+/// A boolean literal given as the name of a parameter, field or answer. The checker and rename both report it.
+pub struct BooleanLiteralName<'a>(pub &'a str);
+
+impl std::fmt::Display for BooleanLiteralName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` is a boolean literal; pick another name", self.0)
+    }
 }
 
 /// `isWorkInProgress` becomes `is_work_in_progress`; a run of capitals stays one word: `prURL` becomes `pr_url`.
