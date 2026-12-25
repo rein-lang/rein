@@ -58,6 +58,8 @@ pub enum NodeKind {
     Delegate,
     /// A function of another program (`@program/function`). The graph does not draw that program.
     Program,
+    /// The flow goes on to the callback the caller passed (`return then;`). The label is the parameter name.
+    Callback,
     /// A reference that does not resolve. `rein check` reports it.
     Unresolved,
 }
@@ -239,7 +241,7 @@ impl<'a> Builder<'a> {
                 let mut inputs = inputs_of(owner, answers);
                 inputs.extend(passed.iter().map(|(k, v)| (k.clone(), v.clone())));
                 self.vars = eval::with_struct_fields(&sf.function, &inputs);
-                self.paths.entry(name.to_string()).or_default().push(id.clone());
+                self.paths.entry(name.clone()).or_default().push(id.clone());
             }
             self.block(&sf.function, &sf.function.body, (id, None), walked.is_some());
         }
@@ -268,7 +270,7 @@ impl<'a> Builder<'a> {
 
     fn function_node(&mut self, name: &str, sf: &SourceFile) -> String {
         let id = self.id_of(name);
-        let strings: Vec<&str> = sf.function.text_inputs().map(|i| i.name.value.as_str()).collect();
+        let strings: Vec<&str> = sf.function.passed_inputs().map(|i| i.name.value.as_str()).collect();
         let label = if strings.is_empty() { name.to_string() } else { format!("{name}({})", strings.join(", ")) };
         let entry = name == self.graph.entry;
         let function = name.to_string();
@@ -285,12 +287,14 @@ impl<'a> Builder<'a> {
     }
 
     fn question(&mut self, f: &Function, name: &str) -> String {
-        let input = f.input(name).or_else(|| f.response(name));
+        let input = f.input(name).or_else(|| f.response(name)).or_else(|| f.constant(name));
         let ty = input.map_or_else(String::new, |i| i.ty.ts_type());
         let text = input.map_or("", |i| i.description.value.as_str());
         let label = if text.is_empty() { format!("{name}: {ty}") } else { format!("{text}\n{name}: {ty}") };
         // A parameter that every caller passes is a test on a value, not a question the run asks.
-        let kind = if f.input(name).is_some() && self.passed(name) { NodeKind::Condition } else { NodeKind::Question };
+        // A `const` is computed, so it is a test too.
+        let computed = f.constant(name).is_some() || (f.input(name).is_some() && self.passed(name));
+        let kind = if computed { NodeKind::Condition } else { NodeKind::Question };
         let id = self.node(kind, label);
         if let Some(n) = self.graph.nodes.last_mut() {
             n.name = Some(name.to_string());
@@ -319,7 +323,7 @@ impl<'a> Builder<'a> {
                 let (key, args) = match target {
                     ReturnValue::Ref(r) => (r.value.as_str(), None),
                     ReturnValue::Call(c) => (c.callee.key(), Some(&c.args)),
-                    ReturnValue::Text(_) | ReturnValue::Template(_) => return,
+                    ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
                 };
                 if matches!(project.binding_for(from, key), Ok(Binding::Function(path)) if path == function) {
                     sites += 1;
@@ -385,6 +389,15 @@ impl<'a> Builder<'a> {
                 let answered = on && self.vars.contains_key(&response.name.value);
                 self.block(f, rest, (node, None), answered);
             }
+            Stmt::Const { value, cond, .. } => {
+                // A `const` is no step: its value is kept for the conditions after it.
+                if on {
+                    if let Some(found) = eval::holds(f, cond, &self.vars) {
+                        self.vars.insert(value.name.value.clone(), found.to_string());
+                    }
+                }
+                self.block(f, rest, from, on);
+            }
             Stmt::Return(r) => self.ret(&r.value, from, on),
         }
     }
@@ -429,6 +442,9 @@ impl<'a> Builder<'a> {
                     self.step_to(from, NodeKind::Unresolved, format!("@{}", r.value));
                 }
             },
+            ReturnValue::Callback(name) => {
+                self.step_to(from, NodeKind::Callback, name.value.clone());
+            }
             ReturnValue::Call(call) => match self.project.binding_for(self.function, call.callee.key()) {
                 Ok(Binding::Function(target)) => {
                     let to = self.target_node(&target);
@@ -460,7 +476,7 @@ impl<'a> Builder<'a> {
                 let args = call.args.iter().map(|a| Arg { name: arg_name(a), value: value_text(&a.value) }).collect();
                 (call.callee.key(), args)
             }
-            ReturnValue::Text(_) | ReturnValue::Template(_) => return,
+            ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
         };
         if let Ok(Binding::Function(path)) = self.project.binding_for(self.function, key) {
             let to = self.target_node(&path);
@@ -504,6 +520,7 @@ fn value_text(v: &Value) -> String {
         Value::Template(lit) => format!("`{}`", template_text(&lit.pieces)),
         Value::Name(n) => n.value.clone(),
         Value::Call(c) => call_text(c),
+        Value::Ref(r) => format!("@{}", r.value),
     }
 }
 
@@ -514,6 +531,7 @@ fn return_text(v: &ReturnValue) -> String {
         ReturnValue::Call(c) => format!("@{}", c.callee.key()),
         ReturnValue::Text(t) => t.value.clone(),
         ReturnValue::Template(lit) => template_text(&lit.pieces),
+        ReturnValue::Callback(name) => name.value.clone(),
     }
 }
 
@@ -585,7 +603,7 @@ pub fn mermaid(g: &Graph) -> String {
             NodeKind::Request => format!("{id}[/\"{l}\"/]"),
             NodeKind::Done => format!("{id}(\"{l}\")"),
             NodeKind::Delegate => format!("{id}>\"{l}\"]"),
-            NodeKind::Program => format!("{id}[[\"{l}\"]]:::program"),
+            NodeKind::Program | NodeKind::Callback => format!("{id}[[\"{l}\"]]:::program"),
             NodeKind::Unresolved => format!("{id}[\"{l}\"]:::unresolved"),
         }
     };
@@ -612,7 +630,7 @@ pub fn mermaid(g: &Graph) -> String {
             out.push(format!("    {} {arrow}|\"{}\"| {}", e.from, esc(&lines.join("\n")), e.to));
         }
     }
-    if g.nodes.iter().any(|n| n.kind == NodeKind::Program) {
+    if g.nodes.iter().any(|n| matches!(n.kind, NodeKind::Program | NodeKind::Callback)) {
         out.push("    classDef program stroke-dasharray:4 2".to_string());
     }
     if g.nodes.iter().any(|n| n.kind == NodeKind::Unresolved) {
@@ -651,7 +669,7 @@ pub fn dot(g: &Graph) -> String {
             NodeKind::Request => "shape=parallelogram",
             NodeKind::Done => "shape=box, style=rounded",
             NodeKind::Delegate => "shape=cds",
-            NodeKind::Program => "shape=box, style=dashed",
+            NodeKind::Program | NodeKind::Callback => "shape=box, style=dashed",
             NodeKind::Unresolved => "shape=octagon, color=red",
         };
         let walk = match node_mark(g, &n.id) {

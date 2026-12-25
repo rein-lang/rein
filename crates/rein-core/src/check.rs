@@ -2,11 +2,13 @@
 
 use std::collections::BTreeSet;
 
+use crate::naming::{is_boolean_literal, BooleanLiteralName};
 use crate::ast::{
-    Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue, Spanned, Stmt, Struct,
-    StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
+    walk_stmts, Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue,
+    Spanned, Stmt, Struct, StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
 };
 use crate::diagnostic::{line_col, Diagnostic, Severity, Span};
+use crate::duration;
 use crate::lexer::{KEYWORDS, RESERVED};
 use crate::stdlib;
 
@@ -15,8 +17,9 @@ use crate::stdlib;
 /// A value the function needs during the run comes from `await request(...)` inside it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
-    Function { params: Vec<(String, InputType)> },
-    Template { params: Vec<String> },
+    /// `optional` names the parameters with a default, which a call may leave out.
+    Function { params: Vec<(String, InputType)>, optional: Vec<String> },
+    Template { params: Vec<String>, optional: Vec<String> },
     Request,
 }
 
@@ -58,6 +61,7 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
         literals: Vec::new(),
     };
     c.out.extend(crate::naming::camel_case_names(f));
+    c.out.extend(budget_errors(f));
     if let Some(stem) = name.strip_suffix(STRUCT_SUFFIX) {
         c.struct_file(stem);
         return c.out;
@@ -90,6 +94,7 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
             c.error(span, "every path must return something; end the function with a return");
         }
         c.unused_params();
+        c.unused_consts();
         if f.is_async && !has_request(&f.body) {
             if let Some(span) = f.async_span {
                 c.warning(span, "`async` function has no `await`; drop `async`");
@@ -99,6 +104,20 @@ pub fn check_function<'a>(f: &'a Function, name: &str, resolve: &'a dyn Fn(&str)
     let literals = std::mem::take(&mut c.literals);
     c.out.extend(quoted_text(&f.body).into_iter().filter(|d| !literals.contains(&d.span)));
     c.out
+}
+
+/// The error of each budget that is not one: the `@timeout` of the function, and each `request` timeout.
+fn budget_errors(f: &Function) -> Vec<Diagnostic> {
+    let mut budgets: Vec<&Spanned<String>> = f.timeout.iter().collect();
+    walk_stmts(&f.body, &mut |s| {
+        if let Stmt::Request { awaited: Awaited::Request { timeout: Some(t), .. }, .. } = s {
+            budgets.push(t);
+        }
+    });
+    budgets
+        .into_iter()
+        .filter_map(|t| duration::parse(&t.value).err().map(|message| Diagnostic::error(t.span, message)))
+        .collect()
 }
 
 /// The error on a quoted string where Rein wants text. Text uses backticks, so it can span lines and hold
@@ -113,11 +132,11 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
         Stmt::Return(r) => match &r.value {
             ReturnValue::Text(s) => out.push(Diagnostic::error(s.span, TEXT_QUOTES)),
             ReturnValue::Call(call) => call_quoted_text(call, &mut out),
-            ReturnValue::Ref(_) | ReturnValue::Template(_) => {}
+            ReturnValue::Ref(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => {}
         },
         Stmt::Request { awaited: Awaited::Request { arg, .. }, .. } => value_quoted_text(arg, &mut out),
         Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)), .. } => call_quoted_text(call, &mut out),
-        Stmt::Request { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } | Stmt::Switch { .. } => {}
     });
     out
 }
@@ -126,7 +145,7 @@ fn value_quoted_text(v: &Value, out: &mut Vec<Diagnostic>) {
     match v {
         Value::Str(s) => out.push(Diagnostic::error(s.span, TEXT_QUOTES)),
         Value::Call(call) => call_quoted_text(call, out),
-        Value::Template(_) | Value::Name(_) => {}
+        Value::Template(_) | Value::Name(_) | Value::Ref(_) => {}
     }
 }
 
@@ -195,7 +214,7 @@ fn if_blank_lines_in(stmts: &[Stmt], lines: &[&str], text: &str, out: &mut Vec<D
                     if_blank_lines_in(&case.body, lines, text, out);
                 }
             }
-            Stmt::Request { .. } | Stmt::Return(_) => {}
+            Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => {}
         }
     }
 }
@@ -226,7 +245,7 @@ pub fn check_length(f: &Function, name: &str, text: &str, max: u64) -> Vec<Diagn
     vec![Diagnostic::error(
         f.header,
         format!(
-            "function `{name}` has {lines} lines; the limit is {max}. Move part of it into its own function and call it with `@./name`"
+            "function `{name}` has {lines} lines; the limit is {max}. Move part of it into its own function and import it by name"
         ),
     )]
 }
@@ -237,7 +256,7 @@ fn has_request(stmts: &[Stmt]) -> bool {
     found
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.split('/').all(|seg| {
             let mut chars = seg.chars();
@@ -254,7 +273,7 @@ fn terminates_block(f: &Function, stmts: &[Stmt]) -> bool {
 
 fn stmt_terminates(f: &Function, s: &Stmt) -> bool {
     match s {
-        Stmt::Request { .. } | Stmt::If { .. } => false,
+        Stmt::Request { .. } | Stmt::Const { .. } | Stmt::If { .. } => false,
         Stmt::Return(_) => true,
         Stmt::Switch { subject, cases, .. } => {
             let covers = missing_members(f, &subject.value, cases).is_empty();
@@ -279,9 +298,34 @@ pub fn struct_in_use(name: &str) -> String {
     format!("`{name}` is a struct answer; read one of its fields, like `{name}.field`")
 }
 
-/// A `string` input cannot decide a branch. A condition and a switch subject both give this error.
-pub fn string_in_condition(name: &str) -> String {
-    format!("`{name}` is a string input; a condition cannot read it")
+/// The error for a callback used as a value: in a condition, a switch, a template literal, or a text argument.
+pub fn callback_in_use(name: &str) -> String {
+    format!("`{name}` is a callback; return it (`return {name};`) or pass it to a callback parameter")
+}
+
+/// The error for a callback as a `request` answer, or as a field of one.
+const CALLBACK_ANSWER: &str = "a callback is not an answer; the caller passes it";
+
+/// A `string` or format input cannot decide a branch. A condition and a switch subject both give this error.
+/// The input's kind is `a string input`, or `an input of type` followed by the format type name.
+pub fn string_in_condition(name: &str, ty: &InputType) -> String {
+    let kind = match ty {
+        InputType::Format(f) => format!("an input of type `{}`", f.name()),
+        _ => "a string input".to_string(),
+    };
+    format!("`{name}` is {kind}; a condition cannot read it; use a `boolean` or a union instead")
+}
+
+/// The most operands a condition may hold before it is a warning.
+pub const MAX_OPERANDS: usize = 2;
+
+/// The operands of a condition: each parameter or comparison. `!` adds none, so `!(a || b)` has 2.
+fn operand_count(e: &Expr) -> usize {
+    match e {
+        Expr::Var(_) | Expr::Compare { .. } => 1,
+        Expr::Not(inner, _) => operand_count(inner),
+        Expr::And(a, b) | Expr::Or(a, b) => operand_count(a) + operand_count(b),
+    }
 }
 
 fn members_text(members: &[Spanned<String>]) -> String {
@@ -367,6 +411,24 @@ impl<'a> Checker<'a> {
             Value::Template(lit) => self.template_names(lit),
             Value::Name(name) => self.string_arg(name),
             Value::Call(call) => self.call(call, false),
+            Value::Ref(r) => self.error(r.span, format!("`@{}` is a reference; only a callback (`@`) parameter takes one", r.value)),
+        }
+    }
+
+    /// The value of a callback argument: a reference to a function that takes no arguments, or the name of a
+    /// callback parameter of this function.
+    fn callback_arg(&mut self, v: &Value, param: &str) {
+        match v {
+            Value::Ref(r) => self.returned_ref(r),
+            Value::Name(name) => {
+                self.used.insert(name.value.clone());
+                match self.lookup(&name.value) {
+                    Some(InputType::Callback) => {}
+                    None => self.unknown(name),
+                    _ => self.error(name.span, format!("`{}` is not a callback; `{param}` takes a reference like `@./name`", name.value)),
+                }
+            }
+            other => self.error(other.span(), format!("`{param}` is a callback; pass a reference like `{param}=@./name`")),
         }
     }
 
@@ -374,7 +436,8 @@ impl<'a> Checker<'a> {
     fn string_arg(&mut self, name: &Spanned<String>) {
         self.used.insert(name.value.clone());
         match self.lookup(&name.value) {
-            Some(InputType::Text) => {}
+            Some(InputType::Text | InputType::Format(_)) => {}
+            Some(InputType::Callback) => self.error(name.span, callback_in_use(&name.value)),
             None if name.value.contains('.') => self.unknown(name),
             _ => self.error(name.span, format!("`{}` is not a string input", name.value)),
         }
@@ -421,7 +484,7 @@ impl<'a> Checker<'a> {
             .params
             .iter()
             .filter_map(|p| match p {
-                Param::Scalar(i) => Some(i),
+                Param::Scalar(i) => Some(i.as_ref()),
                 Param::Struct(_) => None,
             })
             .collect();
@@ -506,7 +569,20 @@ impl<'a> Checker<'a> {
                 StructRef::Ref(_) => None,
             })
             .collect();
+        let answer_structs: Vec<String> = f
+            .answer_struct_refs()
+            .into_iter()
+            .filter_map(|(_, r)| match r {
+                StructRef::Local(n) => Some(n.value),
+                StructRef::Ref(_) => None,
+            })
+            .collect();
         for s in &f.structs {
+            if answer_structs.contains(&s.name.value) {
+                for field in s.fields.iter().filter(|field| field.default.is_some()) {
+                    self.error(field.name.span, format!("`{}` is a field of an answer, which has no default; only a function input does", field.name.value));
+                }
+            }
             if s.export.is_some() {
                 self.error(
                     s.name.span,
@@ -588,11 +664,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A `const` that no later condition uses is a warning.
+    fn unused_consts(&mut self) {
+        let mut unused = Vec::new();
+        crate::ast::walk_stmts(&self.f.body, &mut |s| {
+            if let Stmt::Const { value, .. } = s {
+                if !self.used.contains(&value.name.value) {
+                    unused.push((value.name.span, value.name.value.clone()));
+                }
+            }
+        });
+        for (span, name) in unused {
+            self.warning(span, format!("unused const `{name}`"));
+        }
+    }
+
     /// A block has no code after a terminating statement, such as a `return` or an exhaustive `switch`.
     fn block(&mut self, stmts: &[Stmt]) {
         let (answers_mark, pending_mark) = (self.answers.len(), self.pending.len());
         self.pending.extend(stmts.iter().filter_map(|s| match s {
             Stmt::Request { response, .. } => Some(response.name.value.clone()),
+            Stmt::Const { value, .. } => Some(value.name.value.clone()),
             _ => None,
         }));
         if let Some(i) = stmts.iter().position(|s| stmt_terminates(self.f, s)) {
@@ -610,6 +702,7 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::If { cond, then, .. } => {
+                self.operands(cond);
                 self.expr(cond);
                 self.block(then);
                 if !terminates_block(self.f, then) {
@@ -635,11 +728,21 @@ impl<'a> Checker<'a> {
                         response.name.span,
                         "a `string` answer is not allowed; answer a struct with a `string` field",
                     ),
-                    InputType::Struct(r) => {
-                        if let Some(Err(msg)) = self.f.answer_struct(name) {
-                            self.error(r.name().span, msg.clone());
+                    InputType::Struct(r) => match self.f.answer_struct(name) {
+                        Some(Err(msg)) => self.error(r.name().span, msg.clone()),
+                        Some(Ok(st)) if st.fields.iter().any(|f| f.ty == InputType::Callback) => {
+                            self.error(r.name().span, CALLBACK_ANSWER);
                         }
-                    }
+                        _ => {}
+                    },
+                    InputType::Callback => self.error(response.name.span, CALLBACK_ANSWER),
+                    InputType::Format(f) => self.error(
+                        response.name.span,
+                        format!(
+                            "a value of type `{name}` is not allowed as an answer; answer a struct with a field of type `{name}`",
+                            name = f.name(),
+                        ),
+                    ),
                     InputType::Bool | InputType::Choice(_) => {}
                 }
                 if self.f.input(name).is_some() || self.names.contains(name) {
@@ -653,11 +756,41 @@ impl<'a> Checker<'a> {
                 }
                 self.answers.push((**response).clone());
             }
+            Stmt::Const { value, cond, .. } => {
+                let name = value.name.value.as_str();
+                if self.f.input(name).is_some() {
+                    self.error(
+                        value.name.span,
+                        format!("`{name}` shadows a parameter; pick another name"),
+                    );
+                } else if self.names.contains(name) {
+                    self.error(value.name.span, format!("duplicate name `{name}`"));
+                }
+                self.literal_name(&value.name);
+                self.names.insert(name.to_string());
+                if let Some(doc) = &value.doc {
+                    self.tags(doc);
+                }
+                self.operands(cond);
+                self.expr(cond);
+                self.answers.push((**value).clone());
+            }
             Stmt::Return(r) => match &r.value {
                 ReturnValue::Text(_) => {}
                 ReturnValue::Ref(reference) => self.returned_ref(reference),
                 ReturnValue::Template(lit) => self.template_names(lit),
                 ReturnValue::Call(call) => self.call(call, true),
+                ReturnValue::Callback(name) => {
+                    self.used.insert(name.value.clone());
+                    match self.lookup(&name.value) {
+                        Some(InputType::Callback) => {}
+                        None => self.unknown(name),
+                        Some(_) => self.error(
+                            name.span,
+                            format!("`{}` is not a callback; only a callback (`@`) parameter is returned by name", name.value),
+                        ),
+                    }
+                }
             },
         }
     }
@@ -668,16 +801,17 @@ impl<'a> Checker<'a> {
         let (key, span) = match target {
             ReturnValue::Ref(r) => (r.value.as_str(), r.span),
             ReturnValue::Call(call) => (call.callee.key(), call.callee.span()),
-            ReturnValue::Text(_) | ReturnValue::Template(_) => return,
+            ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => return,
         };
         if let Ok(Kind::Template { .. }) = (self.resolve)(key) {
-            self.error(span, format!("`@{key}` is a template; only a function can be awaited"));
+            let written = self.f.written(key);
+            self.error(span, format!("`{written}` is a template; only a function can be awaited"));
             return;
         }
         match target {
             ReturnValue::Ref(r) => self.returned_ref(r),
             ReturnValue::Call(call) => self.call(call, true),
-            ReturnValue::Text(_) | ReturnValue::Template(_) => {}
+            ReturnValue::Text(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => {}
         }
     }
 
@@ -687,16 +821,23 @@ impl<'a> Checker<'a> {
         let path = reference.value.as_str();
         match (self.resolve)(path) {
             Err(msg) => self.error(reference.span, msg),
-            Ok(Kind::Template { .. }) => self.error(
-                reference.span,
-                format!("`@{path}` is a template; call it with arguments, like `@{path}(...)`"),
-            ),
-            Ok(Kind::Function { params }) if !params.is_empty() => {
-                let strings = params.iter().any(|(_, t)| *t == InputType::Text);
-                let names: Vec<String> = params.into_iter().map(|(n, _)| n).collect();
-                let message = format!("`@{path}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
+            Ok(Kind::Template { .. }) => {
+                let written = self.f.written(path);
+                // A named import is called by its local name; an `@` reference by the last segment of its path.
+                let call = if written.starts_with('@') { path.rsplit('/').next().unwrap_or(path) } else { &written };
+                self.error(reference.span, format!("`{written}` is a template; import it, then call it with arguments, like `{call}(...)`"));
+            }
+            Ok(Kind::Function { params, optional }) if !params.is_empty() => {
+                let required: Vec<(String, InputType)> = params.into_iter().filter(|(n, _)| !optional.contains(n)).collect();
+                if required.is_empty() {
+                    return;
+                }
+                let strings = required.iter().any(|(_, t)| t.is_passed());
+                let names: Vec<String> = required.into_iter().map(|(n, _)| n).collect();
+                let written = self.f.written(path);
+                let message = format!("`{written}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
-                self.out.push(Diagnostic { severity, span: reference.span, message });
+                self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
             }
             Ok(Kind::Function { .. } | Kind::Request) => {}
         }
@@ -712,14 +853,16 @@ impl<'a> Checker<'a> {
                 Ok(Kind::Function { .. }) if !hand_off => {
                     self.error(path.span, "A hand-off cannot be an argument of a call.");
                 }
-                Ok(Kind::Function { params }) if params.is_empty() => {
-                    self.error(call.span, format!("`@{}` takes no arguments; return it without a call", path.value));
+                Ok(Kind::Function { params, .. }) if params.is_empty() => {
+                    self.error(call.span, format!("`{}` takes no arguments; return it without a call", self.f.written(&path.value)));
                 }
-                Ok(Kind::Function { params }) => {
-                    self.arguments(call, &params, &format!("@{}", path.value));
+                Ok(Kind::Function { params, optional }) => {
+                    self.arguments(call, &params, &optional, &self.f.written(&path.value));
                     typed = params;
                 }
-                Ok(Kind::Template { params }) => self.arguments(call, &texts(params), &format!("@{}", path.value)),
+                Ok(Kind::Template { params, optional }) => {
+                    self.arguments(call, &texts(params), &optional, &self.f.written(&path.value));
+                }
                 Ok(Kind::Request) => {}
             },
             Callee::Std(name) => match stdlib::item(&name.value) {
@@ -729,7 +872,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Binding::Template { function, .. }) => {
                     let params: Vec<String> = function.inputs.iter().map(|i| i.name.value.clone()).collect();
-                    self.arguments(call, &texts(params), &name.value);
+                    self.arguments(call, &texts(params), &[], &name.value);
                 }
                 // Std names are templates or `request`, never functions.
                 Ok(Binding::Function(_)) => {}
@@ -742,7 +885,8 @@ impl<'a> Checker<'a> {
                 None => typed.get(i),
             };
             match param {
-                Some((p, ty)) if *ty != InputType::Text => self.typed_arg(&arg.value, p, ty, call.callee.key()),
+                Some((p, InputType::Callback)) => self.callback_arg(&arg.value, p),
+                Some((p, ty)) if !ty.is_text() => self.typed_arg(&arg.value, p, ty, &self.f.written(call.callee.key())),
                 // An unknown name already has its error, and its value has no type to check against.
                 None if arg.name.is_some() && !typed.is_empty() => {}
                 _ => self.value(&arg.value),
@@ -753,35 +897,41 @@ impl<'a> Checker<'a> {
     /// `true` and `false` are the `boolean` literals of an argument, so no parameter, field or answer has them as
     /// its name.
     fn literal_name(&mut self, name: &Spanned<String>) {
-        if matches!(name.value.as_str(), "true" | "false") {
-            self.error(name.span, format!("`{}` is a boolean literal; pick another name", name.value));
+        if is_boolean_literal(&name.value) {
+            self.error(name.span, BooleanLiteralName(&name.value).to_string());
         }
     }
 
-    /// The argument for the `boolean` or union parameter `param` of `@target`: a bare name of a parameter or an
+    /// The argument for the `boolean` or union parameter `param` of `target`: a bare name of a parameter or an
     /// answer of the caller, of the same type, or a literal: `true` or `false`, or a quoted member of the union.
     /// A union name fits when each of its members is a member of `ty`.
     fn typed_arg(&mut self, v: &Value, param: &str, ty: &InputType, target: &str) {
         let want = ty.ts_type();
         let members = |m: &[Spanned<String>], value: &str| m.iter().any(|w| w.value == value);
+        let wrong = format!(
+            "`{param}` of `{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
+        );
         let name = match (v, ty) {
             (Value::Str(s), InputType::Choice(m)) if members(m, &s.value) => return self.literals.push(s.span),
             (Value::Str(s), InputType::Choice(m)) => {
                 self.literals.push(s.span);
-                let msg = format!("`{}` is not a member of `{param}` of `@{target}`; members are {}", s.value, members_text(m));
+                let msg = format!("`{}` is not a member of `{param}` of `{target}`; members are {}", s.value, members_text(m));
                 return self.error(s.span, msg);
             }
             (Value::Name(name), _) => name,
             _ => {
-                let msg = format!(
-                    "`{param}` of `@{target}` is `{want}`; pass a parameter or an answer of that type, like `{param}={param}`, or a literal: `true`/`false` for a boolean, a quoted member for a union"
-                );
-                return self.error(v.span(), msg);
+                // The wrong-type error covers a quoted string here, so it gets no second `TEXT_QUOTES` error.
+                if let Value::Str(s) = v {
+                    self.literals.push(s.span);
+                }
+                return self.error(v.span(), wrong);
             }
         };
         self.used.insert(name.value.clone());
         let have = match (self.lookup(&name.value), ty) {
-            (None, InputType::Bool) if matches!(name.value.as_str(), "true" | "false") => return,
+            (None, InputType::Bool) if is_boolean_literal(&name.value) => return,
+            // A boolean literal for a union is the wrong type, not an unknown name.
+            (None, _) if is_boolean_literal(&name.value) => return self.error(name.span, wrong),
             (None, _) => return self.unknown(name),
             (Some(InputType::Bool), InputType::Bool) => return,
             (Some(InputType::Choice(have)), InputType::Choice(m)) => {
@@ -790,7 +940,7 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 let msg = format!(
-                    "`{}` can be {}, which `{param}` of `@{target}` does not have; its members are {}",
+                    "`{}` can be {}, which `{param}` of `{target}` does not have; its members are {}",
                     name.value,
                     members_text(&extra),
                     members_text(m)
@@ -799,13 +949,13 @@ impl<'a> Checker<'a> {
             }
             (Some(have), _) => have.ts_type(),
         };
-        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `@{target}` is `{want}`", name.value));
+        self.error(name.span, format!("`{}` is `{have}`, but `{param}` of `{target}` is `{want}`", name.value));
     }
 
     /// The arguments of a call bind by name. Each one is `name=value`, its name is a parameter, and no name
     /// repeats. Every parameter is given, by name or by its place in a positional argument. `params` holds each
     /// parameter with its type; a missing `boolean` or union one is a [`MISSING_TYPED_ARG`].
-    fn arguments(&mut self, call: &Call, params: &[(String, InputType)], target: &str) {
+    fn arguments(&mut self, call: &Call, params: &[(String, InputType)], optional: &[String], target: &str) {
         let list = params.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ");
         let mut given: BTreeSet<&str> = BTreeSet::new();
         for (i, arg) in call.args.iter().enumerate() {
@@ -824,10 +974,10 @@ impl<'a> Checker<'a> {
         }
         for (i, (p, ty)) in params.iter().enumerate() {
             let positional = call.args.get(i).is_some_and(|a| a.name.is_none());
-            if !given.contains(p.as_str()) && !positional {
-                let severity = if *ty == InputType::Text { Severity::Error } else { MISSING_TYPED_ARG };
+            if !given.contains(p.as_str()) && !positional && !optional.contains(p) {
+                let severity = if ty.is_passed() { Severity::Error } else { MISSING_TYPED_ARG };
                 let message = format!("missing argument `{p}` in call to `{target}`; write `{p}=value`");
-                self.out.push(Diagnostic { severity, span: call.span, message });
+                self.out.push(Diagnostic { severity, span: call.span, message, code: None });
             }
         }
     }
@@ -844,9 +994,23 @@ impl<'a> Checker<'a> {
                         format!("boolean parameter `{}` cannot be interpolated; only union parameters can go in a template", n.value),
                     ),
                     Some(InputType::Struct(_)) => self.error(n.span, struct_in_use(&n.value)),
+                    Some(InputType::Callback) => self.error(n.span, callback_in_use(&n.value)),
                     Some(_) => {}
                 }
             }
+        }
+    }
+
+    /// A condition with more than 2 operands is a warning. An operand is a parameter or a comparison; `!` adds none.
+    fn operands(&mut self, cond: &Expr) {
+        let n = operand_count(cond);
+        if n > MAX_OPERANDS {
+            self.warning(
+                cond.span(),
+                format!(
+                    "this condition has {n} operands; the limit is {MAX_OPERANDS}. Name a part of it with a const, like `const can_start = ready && !blocked;`"
+                ),
+            );
         }
     }
 
@@ -863,8 +1027,9 @@ impl<'a> Checker<'a> {
                             format!("union parameter `{n}` needs a comparison, like `{n} === \"...\"`"),
                         );
                     }
-                    Some(InputType::Text) => self.error(v.span, string_in_condition(&v.value)),
+                    Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(v.span, string_in_condition(&v.value, &ty)),
                     Some(InputType::Struct(_)) => self.error(v.span, struct_in_use(&v.value)),
+                    Some(InputType::Callback) => self.error(v.span, callback_in_use(&v.value)),
                     Some(InputType::Bool) => {}
                 }
             }
@@ -878,8 +1043,9 @@ impl<'a> Checker<'a> {
                         format!("boolean parameter `{n}` cannot be compared; use `if ({n})` or `if (!{n})`"),
                     ),
                     Some(InputType::Choice(members)) => self.check_member(n, value, &members),
-                    Some(InputType::Text) => self.error(var.span, string_in_condition(n)),
+                    Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(var.span, string_in_condition(n, &ty)),
                     Some(InputType::Struct(_)) => self.error(var.span, struct_in_use(n)),
+                    Some(InputType::Callback) => self.error(var.span, callback_in_use(n)),
                 }
             }
             Expr::Not(inner, _) => self.expr(inner),
@@ -909,8 +1075,9 @@ impl<'a> Checker<'a> {
                 subject.span,
                 format!("boolean parameter `{n}` cannot be used in a switch; use `if ({n})` or `if (!{n})`"),
             ),
-            Some(InputType::Text) => self.error(subject.span, string_in_condition(n)),
+            Some(ty @ (InputType::Text | InputType::Format(_))) => self.error(subject.span, string_in_condition(n, &ty)),
             Some(InputType::Struct(_)) => self.error(subject.span, struct_in_use(n)),
+            Some(InputType::Callback) => self.error(subject.span, callback_in_use(n)),
             Some(InputType::Choice(members)) => {
                 let mut seen: Vec<&str> = Vec::new();
                 for c in cases {
