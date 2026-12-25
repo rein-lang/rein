@@ -20,7 +20,7 @@ fn req(entry: &str, pairs: &[(&str, &str)]) -> StepRequest {
 }
 
 fn trace(names: &[&str]) -> Vec<String> {
-    names.iter().map(|s| s.to_string()).collect()
+    names.iter().map(ToString::to_string).collect()
 }
 
 /// `main` asks for `vip`, then hands off to `escalate` or returns text.

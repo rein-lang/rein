@@ -208,7 +208,7 @@ fn canon(path: &Path) -> String {
 /// Shorthand for one expected pnpm call: its cwd, then its arguments.
 #[cfg(unix)]
 fn call(cwd: &Path, args: &[&str]) -> Vec<String> {
-    std::iter::once(canon(cwd)).chain(args.iter().map(|a| a.to_string())).collect()
+    std::iter::once(canon(cwd)).chain(args.iter().map(ToString::to_string)).collect()
 }
 
 #[cfg(unix)]

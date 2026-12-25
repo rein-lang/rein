@@ -387,7 +387,7 @@ fn closing_a_deleted_file_clears_its_diagnostics() {
     // The file goes away while its buffer is still open, then the editor closes the buffer.
     fs::remove_file(root.join("caller.rein")).unwrap();
     server.notify("textDocument/didClose", json!({"textDocument": {"uri": caller}}));
-    let cleared = server.wait_diagnostics(&caller, |d| d.is_empty());
+    let cleared = server.wait_diagnostics(&caller, Vec::is_empty);
     assert!(cleared.is_empty());
 
     server.shutdown();
@@ -475,7 +475,7 @@ fn a_skipped_hint_clears_when_its_file_closes() {
 
     // The buffer closes, so the file is no longer open. Its hint goes with it, as an empty publish.
     server.notify("textDocument/didClose", json!({"textDocument": {"uri": y}}));
-    let cleared = server.wait_diagnostics(&y, |d| d.is_empty());
+    let cleared = server.wait_diagnostics(&y, Vec::is_empty);
     assert!(cleared.is_empty());
 
     // Opening another file does not publish the closed file again.

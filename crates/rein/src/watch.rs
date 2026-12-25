@@ -264,7 +264,7 @@ impl Run {
         let trace: Vec<&str> = trace.iter().filter_map(Value::as_str).collect();
         let names: Vec<String> = loaded.unwrap_or_else(|| {
             let mut names: Vec<String> = Vec::new();
-            let seen = trace.iter().map(|t| t.to_string());
+            let seen = trace.iter().map(ToString::to_string);
             let answered = self
                 .answers
                 .keys()

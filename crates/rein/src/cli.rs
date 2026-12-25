@@ -458,7 +458,7 @@ pub(crate) fn flow_json(f: &rein_core::flows::Flow) -> Value {
         "version": f.version,
         "entry": f.entry,
         "shadowed": f.shadowed_by.is_some(),
-        "shadowed_by": f.shadowed_by.map(|s| s.label()),
+        "shadowed_by": f.shadowed_by.map(rein_core::flows::Scope::label),
     })
 }
 

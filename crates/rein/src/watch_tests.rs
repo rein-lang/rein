@@ -10,7 +10,7 @@ fn folder(test: &str) -> PathBuf {
 }
 
 fn write(dir: &Path, file: &str, lines: &[Value]) {
-    let text: Vec<String> = lines.iter().map(|v| v.to_string()).collect();
+    let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
     fs::write(dir.join(file), text.join("\n") + "\n").unwrap();
 }
 
