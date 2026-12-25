@@ -1364,8 +1364,8 @@ fn a_bad_timeout_is_an_error() {
 }
 
 /// `copier` answers with the `Note` struct of `owner`, whose `findings` field takes its type from `types`. Returns
-/// whether that field's schema is bound in the copier's answer.
-fn chain_binds(copier: &str, owner: &str, types: &str) -> bool {
+/// the schema that field loads in the copier's answer, or the error it holds.
+fn chain_binds(copier: &str, owner: &str, types: &str) -> Result<(), String> {
     let home = std::env::temp_dir().join(format!("rein-core-chain-{copier}-{owner}-{types}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     let write = |rel: &str, text: &str| {
@@ -1399,9 +1399,9 @@ fn chain_binds(copier: &str, owner: &str, types: &str) -> bool {
     let note = asker.files["main"].function.answer_struct("n").expect("n has a struct").as_ref().expect("Note binds");
     let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
     let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
-    let bound = r.loaded.is_some();
+    let loaded = r.loaded.clone().expect("findings has a schema");
     fs::remove_dir_all(&home).unwrap();
-    bound
+    loaded.map(|_| ())
 }
 
 #[test]
@@ -1414,7 +1414,8 @@ fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
         ("zz-asker", "mm-notes", "aa-types"),
         ("mm-asker", "zz-notes", "aa-types"),
     ] {
-        assert!(chain_binds(copier, owner, types), "{copier} copies {owner}'s Note, typed by {types}");
+        let loaded = chain_binds(copier, owner, types);
+        assert!(loaded.is_ok(), "{copier} copies {owner}'s Note, typed by {types}: {loaded:?}");
     }
 }
 

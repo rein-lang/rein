@@ -441,12 +441,28 @@ impl Project {
                     Some(a) => f.answer_struct(a),
                 };
                 if !matches!(bound, Some(Ok(_))) {
-                    let found = self.type_struct(p, program, rest).map(|(_, s)| s.clone());
+                    let found = self.type_owner(p, program).and_then(|owner| {
+                        self.type_struct(p, program, rest).map(|(_, s)| self.copy_of(owner, s))
+                    });
                     structs.push((name.clone(), answer, found));
                 }
             }
         }
         (schemas, structs)
+    }
+
+    /// A copy of struct `s` of project `owner`. The owner may not have bound its schema fields that name another
+    /// program yet, so each of them loads again through the root here.
+    fn copy_of(&self, owner: &Project, s: &Struct) -> Struct {
+        let mut copy = s.clone();
+        for input in &mut copy.fields {
+            if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
+                if program_type_path(&r.path).is_some() {
+                    r.loaded = Some(self.import_schema(owner, ENTRY, &r.path));
+                }
+            }
+        }
+        copy
     }
 
     /// Records what [`Project::program_types`] found. Only a schema type whose path names another program changes,
