@@ -5,7 +5,10 @@ dir="$(dirname "$0")"
 gate="$dir/release-gate.sh"
 . "$dir/fail.sh"
 fail=0
-set -- $(cat "$dir/required-checks"); a=$1; b=$2 # the cases need two required names
+set -- $(cat "$dir/required-checks")
+[ $# -ge 2 ] || fail "release-gate-test.sh needs two names in required-checks. Add a second name."
+a=$1; b=$2
+all="$(for n in "$@"; do echo "$n completed success"; done)" # every required name, green
 
 # Each required name must be a job id under jobs: with no name: override, as the check run carries the job id.
 # A renamed job then fails here, not at release time.
@@ -24,8 +27,7 @@ expect() { # expect <0|1> <label> <runs>
   if [ "$got" -eq "$1" ]; then echo "ok   $2"; else fail_line "FAIL: $2 (exit $got). Fix release-gate.sh."; fail=1; fi
 }
 
-expect 0 "all required green" "$a completed success
-$b completed success
+expect 0 "all required green" "$all
 "
 expect 1 "$a missing (tag right after merge)" "$b completed success
 "
