@@ -40,8 +40,7 @@ jobs:
 
       - run: |
           . .github/scripts/fail.sh
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
-            || fail "could not install Rust $RUSTUP_TOOLCHAIN. Re-run this job."
+          install_rust
 
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth

@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Exercises release-gate.sh with fake check lists, with the names in required-checks (test, check). Run: sh .github/scripts/release-gate-test.sh
+# Exercises release-gate.sh with fake check lists. The cases assume the names in required-checks. Run: sh .github/scripts/release-gate-test.sh
 set -u
 dir="$(dirname "$0")"
 gate="$dir/release-gate.sh"

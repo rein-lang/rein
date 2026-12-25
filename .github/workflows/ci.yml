@@ -31,8 +31,7 @@ jobs:
 
       - run: |
           . .github/scripts/fail.sh
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy \
-            || fail "could not install Rust $RUSTUP_TOOLCHAIN. Re-run this job."
+          install_rust --component clippy
 
       - run: rustc -V && cargo clippy -V
 
