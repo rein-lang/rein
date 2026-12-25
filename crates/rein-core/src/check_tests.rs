@@ -1672,3 +1672,18 @@ fn a_bad_request_budget_is_an_error() {
     let src = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
     expect_diag(src, Severity::Error, "Units: s, m (or min), h, d, w");
 }
+
+#[test]
+fn check_function_warns_on_camel_case_names() {
+    // The hookup in check_function, not only naming::camel_case_names, must emit the warning.
+    let src = "/** Ask. */\nexport default function ask(\n  /** Draft? */\n  isDraft: boolean,\n) {\n  if (isDraft) {\n    return `a`;\n  }\n  return `b`;\n}\n";
+    expect_diag(src, Severity::Warning, "`isDraft` is camelCase; names are snake_case: write `is_draft`");
+    // A `.struct.rein` file returns early, after the hookup.
+    let ticket = "/** A ticket. */\nexport default interface Ticket {\n  /** Title. */\n  ticketTitle: string;\n}\n";
+    let diags = check_struct_file(ticket);
+    assert!(
+        diags.iter().any(|d| d.severity == Severity::Warning
+            && d.message == "`ticketTitle` is camelCase; names are snake_case: write `ticket_title`"),
+        "{diags:?}"
+    );
+}
