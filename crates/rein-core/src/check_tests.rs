@@ -1520,6 +1520,10 @@ fn an_unbound_argument_gets_no_wrong_string_error() {
     let unknown = check_src(&review_caller("pr=pr, big=big, ci=ci, nope=big"));
     assert!(unknown.iter().any(|d| d.severity == Severity::Error), "{unknown:?}");
     assert!(!unknown.iter().any(|d| d.message.contains("is not a string input")), "{unknown:?}");
+    assert!(!unknown.iter().any(|d| d.message.contains("unused")), "{unknown:?}");
+    // So does an extra positional argument.
+    let extra = check_src(&review_caller("pr, big, ci, big"));
+    assert!(!extra.iter().any(|d| d.message.contains("is not a string input")), "{extra:?}");
 }
 
 #[test]
