@@ -92,12 +92,37 @@ fn eval_red_ci_returns_ref_to_the_project_path() {
 }
 
 #[test]
+fn eval_request_prints_its_exact_answer_key() {
+    let out = rein(&["eval", "faq", "--root", "examples/rein/support-ticket", "--set", "article_found=yes"]);
+    assert_eq!(code(&out), 3);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("then answer: faq.solved: boolean"), "{stdout}");
+    assert!(stdout.contains("answer `faq.solved` with a bare value: true or false"), "{stdout}");
+
+    let out = rein(&["eval", "faq", "--root", "examples/rein/support-ticket", "--set", "article_found=yes", "--json"]);
+    assert_eq!(json(&out)["key"], "faq.solved");
+    assert_eq!(json(&out)["answer"], "answer `faq.solved` with a bare value: true or false");
+}
+
+#[test]
 fn describe_defaults_to_main() {
     let out = rein(&["describe", "--root", "examples/rein/merge-pr"]);
     assert_eq!(code(&out), 0);
     let v = json(&out);
     assert_eq!(v["name"], "main");
     assert_eq!(v["inputs"][0]["name"], "task");
+}
+
+#[test]
+fn describe_shows_a_string_default() {
+    let root = temp_dir("describe-default");
+    fs::write(root.join("main.rein"), "interface Input {\n  /** Note? */\n  note: string = \"-\";\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ note }: Input) {\n  return `Note ${note}.`;\n}\n").unwrap();
+
+    let out = rein(&["describe", "--root", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(json(&out)["inputs"][0]["default"], "-");
+
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -114,7 +139,7 @@ fn describe_prints_schema() {
 #[test]
 fn check_reports_errors_in_broken_project() {
     let root = temp_dir("broken");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./bad;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./bad;\n}\n").unwrap();
     fs::write(root.join("bad.rein"), "/** x */\nexport default function bad() {\n  return @./gone;\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
@@ -132,7 +157,7 @@ fn check_reports_errors_in_broken_project() {
 fn check_applies_the_function_line_limit() {
     // 41 lines: the header, 38 comment lines, the return and the closing brace.
     let root = temp_dir("lines");
-    let text = format!("/** Entry. */\nexport default function main() {{\n{}  return `done`;\n}}\n", "  // a step\n".repeat(38));
+    let text = format!("/** Entry. */\n@timeout(0)\nexport default function main() {{\n{}  return `done`;\n}}\n", "  // a step\n".repeat(38));
     fs::write(root.join("main.rein"), &text).unwrap();
     let main = root.join("main.rein");
 
@@ -140,7 +165,7 @@ fn check_applies_the_function_line_limit() {
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("main.rein:2:1: error: function `main` has 41 lines; the limit is 40."),
+        stdout.contains("main.rein:3:1: error: function `main` has 41 lines; the limit is 40."),
         "{stdout}"
     );
     assert_eq!(code(&rein(&["check", main.to_str().unwrap()])), 1);
@@ -160,15 +185,15 @@ fn check_applies_the_function_line_limit() {
 
 #[test]
 fn check_applies_the_line_length_limit() {
-    // Line 3 is `  return "` + 69 letters + `";`: 81 characters.
+    // Line 4 is `  return "` + 69 letters + `";`: 81 characters.
     let root = temp_dir("width");
-    let text = format!("/** Entry. */\nexport default function main() {{\n  return `{}`;\n}}\n", "a".repeat(69));
+    let text = format!("/** Entry. */\n@timeout(0)\nexport default function main() {{\n  return `{}`;\n}}\n", "a".repeat(69));
     fs::write(root.join("main.rein"), &text).unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("main.rein:3:81: error: line has 81 characters; the limit is 80."), "{stdout}");
+    assert!(stdout.contains("main.rein:4:81: error: line has 81 characters; the limit is 80."), "{stdout}");
 
     fs::write(root.join("rein.json"), r#"{"maxLineLength": 120}"#).unwrap();
     assert_eq!(code(&rein(&["check", root.to_str().unwrap()])), 0);
@@ -179,7 +204,7 @@ fn check_applies_the_line_length_limit() {
 #[test]
 fn a_template_drops_the_shared_indent_of_its_lines() {
     let root = temp_dir("multiline");
-    let text = "/** Entry. */\nexport default function main() {\n  return `Read the log.\n    Fix the test.`;\n}\n";
+    let text = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `Read the log.\n    Fix the test.`;\n}\n";
     fs::write(root.join("main.rein"), text).unwrap();
     let main = root.join("main.rein");
 
@@ -193,12 +218,12 @@ fn a_template_drops_the_shared_indent_of_its_lines() {
 #[test]
 fn syntax_error_is_reported_with_its_position() {
     let root = temp_dir("syntax");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  for (;;) { }\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  for (;;) { }\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("main.rein:3:3: error: Rein has no loops yet"), "{stdout}");
+    assert!(stdout.contains("main.rein:4:3: error: Rein has no loops yet"), "{stdout}");
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -206,7 +231,7 @@ fn syntax_error_is_reported_with_its_position() {
 #[test]
 fn eval_refuses_function_with_errors() {
     let root = temp_dir("refuse");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
     fs::write(root.join("bad.rein"), "/** x */\nexport default function bad() {\n  return @./gone;\n}\n").unwrap();
 
     let out = rein(&["eval", "bad", "--root", root.to_str().unwrap(), "--json"]);
@@ -219,7 +244,7 @@ fn eval_refuses_function_with_errors() {
 #[test]
 fn undocumented_function_does_not_run() {
     let root = temp_dir("nodoc");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./bare;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "import { bare } from \"./bare\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return bare;\n}\n").unwrap();
     fs::write(root.join("bare.rein"), "// A line comment is not a doc comment.\nexport default function bare() {\n  return `x`;\n}\n").unwrap();
     let message = "missing doc comment on `bare`; put /** description */ right before `export default function`";
 
@@ -244,13 +269,17 @@ fn undocumented_function_does_not_run() {
 
 #[test]
 fn missing_main_is_a_project_error() {
-    let root = temp_dir("nomain");
+    // Not under the system temp dir: `check` walks up to the nearest main.rein, and a stray /tmp/main.rein would win.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rein-cli-nomain-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
     fs::write(root.join("other.rein"), "/** Other. */\nexport default function other() {\n  return `x`;\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let marker = root.join("main.rein").display().to_string();
+    // `rein` runs from the repo and prints paths under it relative to it, as when target/ is in the repo.
+    let marker = root.join("main.rein");
+    let marker = marker.strip_prefix(repo()).unwrap_or(&marker).display().to_string();
     let expected = format!("{marker}:1:1: error: project has no main.rein; it is the agent's entry point");
     assert!(stdout.contains(&expected) || stdout.contains("rein.toml:1:1: error: project has no main.rein"), "{stdout}");
 
@@ -264,7 +293,7 @@ fn missing_main_is_a_project_error() {
 #[test]
 fn unreachable_function_is_a_warning() {
     let root = temp_dir("orphan");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
     fs::write(root.join("orphan.rein"), "/** Orphan. */\nexport default function orphan() {\n  return `x`;\n}\n").unwrap();
 
     let out = rein(&["check", root.to_str().unwrap()]);
@@ -278,7 +307,7 @@ fn unreachable_function_is_a_warning() {
 #[test]
 fn check_missing_path_is_an_error() {
     let root = temp_dir("missing");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
     let missing = root.join("nothere.rein");
 
     let out = rein(&["check", missing.to_str().unwrap()]);
@@ -293,7 +322,7 @@ fn check_missing_path_is_an_error() {
 fn check_directory_inside_project_reports_only_its_files() {
     let root = temp_dir("subdir");
     fs::create_dir_all(root.join("ci")).unwrap();
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
     fs::write(root.join("ci/fix.rein"), "/** F. */\nexport default function fix() {\n  return @./gone;\n}\n").unwrap();
     fs::write(root.join("other.rein"), "/** O. */\nexport default function other() {\n  return @./nope;\n}\n").unwrap();
 
@@ -302,6 +331,25 @@ fn check_directory_inside_project_reports_only_its_files() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ci/fix.rein") && stdout.contains("cannot find function `@./gone`"), "{stdout}");
     assert!(!stdout.contains("other.rein"), "{stdout}");
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn check_folder_of_installed_programs_checks_each_program() {
+    // An installed-programs folder has no main.rein of its own: each program in it is checked, scoped ones too.
+    let root = temp_dir("programs");
+    fs::create_dir_all(root.join("good")).unwrap();
+    fs::write(root.join("good/main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::create_dir_all(root.join("@acme/bad")).unwrap();
+    fs::write(root.join("@acme/bad/main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./gone;\n}\n").unwrap();
+
+    let out = rein(&["check", root.to_str().unwrap()]);
+    assert_eq!(code(&out), 1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("== ") && stdout.contains("/good") && stdout.contains("/@acme/bad"), "{stdout}");
+    assert!(stdout.contains("cannot find function `@./gone`"), "{stdout}");
+    assert!(!stdout.contains("no main.rein"), "{stdout}");
 
     fs::remove_dir_all(&root).unwrap();
 }
@@ -323,7 +371,7 @@ fn check_rejects_a_non_rein_file() {
 fn check_symlinked_file_is_checked_in_the_project_of_the_link() {
     let a = temp_dir("link-a");
     let b = temp_dir("link-b");
-    fs::write(a.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
+    fs::write(a.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n").unwrap();
     fs::write(b.join("real.rein"), "/** Real. */\nexport default function real() {\n  return `x`;\n}\n").unwrap();
     std::os::unix::fs::symlink(b.join("real.rein"), a.join("link.rein")).unwrap();
 
@@ -371,7 +419,7 @@ fn step_question_keeps_every_line_of_a_multi_line_field_doc() {
     let root = temp_dir("fielddoc");
     fs::write(
         root.join("main.rein"),
-        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Does the pull request wait for another pull request or change that is\n   * not merged yet? */\n  blocked: boolean;\n  /** Which task? */\n  task: \"a\" | \"b\";\n}\n\n/**\n * Demo.\n */\nexport default function main({ pr, blocked, task }: Input) {\n  if (blocked) {\n    return `blocked ${pr}`;\n  }\n  return `ok`;\n}\n",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Does the pull request wait for another pull request or change that is\n   * not merged yet? */\n  blocked: boolean;\n  /** Which task? */\n  task: \"a\" | \"b\";\n}\n\n/**\n * Demo.\n */\n@timeout(0)\nexport default function main({ pr, blocked, task }: Input) {\n  if (blocked) {\n    return `blocked ${pr}`;\n  }\n  return `ok`;\n}\n",
     )
     .unwrap();
 
@@ -391,7 +439,7 @@ fn async_answer_doc_over_several_lines_keeps_every_line() {
     let root = temp_dir("answerdoc");
     fs::write(
         root.join("main.rein"),
-        "/** Entry. */\nexport default async function main() {\n  /**\n   * Did the runbook steps\n   * clear the alert?\n   */\n  const fixed: boolean = await request(\n    `Run the steps.`,\n  );\n  if (fixed) {\n    return `closed`;\n  }\n  return `paged`;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /**\n   * Did the runbook steps\n   * clear the alert?\n   */\n  const fixed: boolean = await request(\n    `Run the steps.`,\n  );\n  if (fixed) {\n    return `closed`;\n  }\n  return `paged`;\n}\n",
     )
     .unwrap();
 
@@ -476,7 +524,7 @@ fn docs_cli_names_every_subcommand_and_stays_hidden() {
 #[test]
 fn named_arguments_bind_in_any_order() {
     let root = temp_dir("named");
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./greet(name=`world`, greeting=`Hello`);\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "import { greet } from \"./greet\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return greet(name=`world`, greeting=`Hello`);\n}\n").unwrap();
     fs::write(root.join("greet.rein"), GREET).unwrap();
 
     let out = rein(&["eval", "main", "--root", root.to_str().unwrap()]);
@@ -496,7 +544,7 @@ fn call_arguments_must_be_named_and_known() {
     ];
     for (i, (body, want, message)) in cases.into_iter().enumerate() {
         let root = temp_dir(&format!("args{i}"));
-        fs::write(root.join("main.rein"), format!("/** Entry. */\nexport default function main() {{\n  {body}\n}}\n")).unwrap();
+        fs::write(root.join("main.rein"), format!("/** Entry. */\n@timeout(0)\nexport default function main() {{\n  {body}\n}}\n")).unwrap();
         fs::write(root.join("greet.rein"), GREET).unwrap();
 
         let out = rein(&["check", root.to_str().unwrap()]);
@@ -517,12 +565,119 @@ fn step_with_root_starts_at_the_entry_in_the_manifest() {
     // `check` uses `entry` from rein.json. `step --root` must start there too, not at `main`.
     let root = temp_dir("entry-root");
     fs::write(root.join("rein.json"), r#"{"entry": "start"}"#).unwrap();
-    fs::write(root.join("start.rein"), "/** Start. */\nexport default function start() {\n  return `go`;\n}\n").unwrap();
-    fs::write(root.join("main.rein"), "/** Main. */\nexport default function main() {\n  return `main`;\n}\n").unwrap();
+    fs::write(root.join("start.rein"), "/** Start. */\n@timeout(0)\nexport default function start() {\n  return `go`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Main. */\n@timeout(0)\nexport default function main() {\n  return `main`;\n}\n").unwrap();
 
     let out = rein(&["step", "--root", root.to_str().unwrap(), "--json"]);
     assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stdout));
     assert_eq!(json(&out)["instruction"], "go");
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// A project whose entry calls `@./ci/fix`, a deprecated reference.
+fn deprecated_project(tag: &str) -> PathBuf {
+    let root = temp_dir(tag);
+    fs::create_dir_all(root.join("ci")).unwrap();
+    fs::write(root.join("ci/fix.rein"), "/** Fix CI. */\nexport default function fix() {\n  return `Fix the CI.`;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Main. */\n@timeout(0)\nexport default function main() {\n  return @./ci/fix;\n}\n").unwrap();
+    root
+}
+
+#[test]
+fn check_summary_counts_deprecated_references_and_exits_zero() {
+    let root = deprecated_project("deprecated-summary");
+    let out = rein(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 0, "{stderr}");
+    assert!(stderr.contains("1 deprecated imports and references; they become errors on 2026-12-19"), "{stderr}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("warning: `@./ci/fix` is deprecated"));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn check_deny_deprecated_makes_each_deprecation_an_error() {
+    let root = deprecated_project("deprecated-deny");
+    let out = rein(&["check", root.to_str().unwrap(), "--deny-deprecated"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(code(&out), 1, "{stdout}");
+    assert!(stdout.contains("error: `@./ci/fix` is deprecated"), "{stdout}");
+    assert!(!stdout.contains("warning: `@./ci/fix`"), "{stdout}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn step_on_a_project_with_at_references_shows_no_deprecation() {
+    let root = deprecated_project("deprecated-step");
+    let out = rein(&["step", "--root", root.to_str().unwrap(), "--json"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(code(&out), 0, "{stdout}");
+    assert!(!stdout.contains("deprecated"), "{stdout}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn describe_without_main_fails_fast() {
+    // Describe must not walk a folder that has no main.rein: that walk is what made it hang.
+    let dir = std::env::temp_dir().join(format!("rein-describe-no-main-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .args(["describe", "issue-creation", "--root"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code(&out), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no main.rein"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn check_reports_an_unreadable_scope_folder() {
+    // An unreadable `@scope` folder must fail the check, not pass as if it held no programs.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("rein-check-unreadable-{}", std::process::id()));
+    let scope = dir.join("@locked");
+    fs::create_dir_all(&scope).unwrap();
+    fs::set_permissions(&scope, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::set_permissions(&scope, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 1, "{stderr}");
+    assert!(stderr.contains("cannot read"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_reports_an_unreadable_program_folder() {
+    // An unreadable program folder must fail the check, even when a sibling program is fine.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("rein-check-unreadable-child-{}", std::process::id()));
+    let (ok, locked) = (dir.join("ok"), dir.join("locked"));
+    fs::create_dir_all(&ok).unwrap();
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(ok.join("main.rein"), "").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code(&out), 1, "{stderr}");
+    assert!(stderr.contains("cannot read"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_skips_a_plain_file_in_a_scope_folder() {
+    // A file such as .DS_Store in an `@scope` folder is not a program, so it must not fail the check.
+    let dir = std::env::temp_dir().join(format!("rein-check-scope-file-{}", std::process::id()));
+    let scope = dir.join("@scope");
+    fs::create_dir_all(scope.join("ok")).unwrap();
+    fs::write(scope.join("ok").join("main.rein"), "").unwrap();
+    fs::write(scope.join(".DS_Store"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rein")).args(["check"]).arg(&dir).output().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("cannot read"), "{stderr}");
 }
