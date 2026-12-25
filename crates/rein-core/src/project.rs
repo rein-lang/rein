@@ -13,7 +13,7 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::{missing_struct, program_type_path, ImportTypeError};
+use crate::imports::{in_program, missing_program_type, missing_struct, program_type_path, ImportTypeError};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
@@ -1129,16 +1129,6 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 /// The schema type that the import path `path` of function `from` names. The path has no `.schema.json` extension in
 /// the import, so its file is `<same path>.schema.json` in the project. Errors when the file is missing or invalid,
 /// and the error names the file.
-/// The error for a type import, such as `review-handler/gone.schema`, whose program has no such type file.
-fn missing_program_type(program: &str, path: &str) -> String {
-    ImportTypeError::MissingType { program: program.into(), path: path.into() }.to_string()
-}
-
-/// Names the program `program` in the error `e` of one of its type imports.
-fn in_program(program: &str, e: String) -> String {
-    ImportTypeError::InProgram { program: program.into(), reason: e }.to_string()
-}
-
 fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
     check_relative(path)?;
     let resolved = resolve(from, path)?;
