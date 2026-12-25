@@ -700,3 +700,38 @@ fn request_takes_a_timeout_option() {
     let other = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
     assert!(one_error(other).contains("takes one option, `timeout`"));
 }
+
+#[test]
+fn a_fallback_after_await_is_kept_as_an_answer_is_written() {
+    let f = ok("/** d */\nexport default async function f() {\n  /** Ready? */\n  const a: boolean = await request(`Ask`) ?? false;\n  /** Pick? */\n  const b: \"x\" | \"y\" = await request(`Ask`) ?? \"y\";\n  /** Struct? */\n  const c: Pick = await request(`Ask`) ?? { pr: `-`, found: true };\n  return `done`;\n}\n");
+    let fallbacks: Vec<_> = ["a", "b", "c"].iter().map(|n| f.fallback(n).map(|v| v.value.as_str())).collect();
+    assert_eq!(fallbacks, [Some("false"), Some("y"), Some(r#"{"found":true,"pr":"-"}"#)]);
+    let bad = "/** d */\nexport default async function f() {\n  /** Ready? */\n  const a: boolean = await request(`Ask`) ?? nope;\n  return `done`;\n}\n";
+    assert!(one_error(bad).starts_with("a fallback after `??` is"), "{}", one_error(bad));
+}
+
+#[test]
+fn a_fallback_of_the_wrong_kind_or_with_a_repeated_field_is_an_error() {
+    let with = |ty: &str, fallback: &str| {
+        format!("/** d */\nexport default async function f() {{\n  /** A? */\n  const a: {ty} = await request(`Ask`) ?? {fallback};\n  return `done`;\n}}\n")
+    };
+    for (ty, fallback, want) in [
+        ("boolean", "\"yes\"", "this answer takes `true` or `false`"),
+        ("\"x\" | \"y\"", "true", "this answer takes one of its tags"),
+        ("Pick", "true", "this answer takes a struct"),
+        ("Pick", "{ pr: `-`, pr: `x` }", "field `pr` is given twice"),
+        ("Pick", "{ pr: `#${n}` }", "a fallback takes fixed text only"),
+        ("Pick", "{ pr: { a: true } }", "a fallback field takes"),
+        ("@", "5", "a callback answer takes no fallback"),
+        ("string", "\"none\"", "this answer takes fixed text in backticks"),
+    ] {
+        let message = one_error(&with(ty, fallback));
+        assert!(message.starts_with(want), "{ty} ?? {fallback}: {message}");
+    }
+}
+
+#[test]
+fn a_text_fallback_is_fixed_text_in_backticks() {
+    let f = ok("/** d */\nexport default async function f() {\n  /** Note? */\n  const a: string = await request(`Ask`) ?? `none`;\n  return `done`;\n}\n");
+    assert_eq!(f.fallback("a").map(|v| v.value.as_str()), Some("none"));
+}

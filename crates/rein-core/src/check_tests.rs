@@ -1647,3 +1647,10 @@ fn a_bad_request_budget_is_an_error() {
     let src = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
     expect_diag(src, Severity::Error, "Units: s, m (or min), h, d, w");
 }
+
+#[test]
+fn a_struct_fallback_that_misses_a_field_is_an_error_about_the_fallback() {
+    let src = "interface Pick {\n  /** Link. */\n  pr: string;\n  /** Found? */\n  found: boolean;\n}\n/** d */\nexport default async function f() {\n  /** The pick. */\n  const c: Pick = await request(`Ask`) ?? { pr: `-` };\n  return `done`;\n}\n";
+    expect_diag(src, Severity::Error, "the fallback does not fit `c`: the answer `c` is missing field `found`");
+    expect_diag(src, Severity::Warning, "not applied at run time yet");
+}
