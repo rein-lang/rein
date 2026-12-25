@@ -382,7 +382,7 @@ impl Project {
         if !owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
             return Err(missing_program_type(program, path));
         }
-        load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
+        load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| in_program(program, e))
     }
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
@@ -391,7 +391,7 @@ impl Project {
         if !owner.files.contains_key(&format!("{rest}{STRUCT_SUFFIX}")) {
             return Err(missing_program_type(program, &format!("{program}/{rest}{STRUCT_SUFFIX}")));
         }
-        owner.struct_for(ENTRY, &format!("./{rest}")).map_err(|e| format!("program `{program}`: {e}"))
+        owner.struct_for(ENTRY, &format!("./{rest}")).map_err(|e| in_program(program, e))
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
@@ -1091,6 +1091,11 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 /// The error for a type import, such as `review-handler/gone.schema`, whose program has no such type file.
 fn missing_program_type(program: &str, path: &str) -> String {
     format!("program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it")
+}
+
+/// Names the program `program` in the error `e` of one of its type imports.
+fn in_program(program: &str, e: String) -> String {
+    format!("program `{program}`: {e}")
 }
 
 fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
