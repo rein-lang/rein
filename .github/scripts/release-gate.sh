@@ -7,6 +7,7 @@ set -eu
 dir="$(dirname "$0")"
 . "$dir/fail.sh"
 
+[ -s "$dir/required-checks" ] || fail "no required checks in $dir/required-checks. Restore that file."
 runs="$(cat)"
 [ -n "$runs" ] || fail "no check runs found for this commit. Wait for CI to start, then re-run this job."
 for name in $(cat "$dir/required-checks"); do

@@ -61,11 +61,12 @@ jobs:
             [ -n "$v" ] || fail "no package $crate in the workspace. Fix the crate list in release.yml."
             [ "v$v" = "$GITHUB_REF_NAME" ] \
               || fail "tag $GITHUB_REF_NAME does not match $crate $v. Tag v$v."
-            code=$(curl -s -o /dev/null -w '%{http_code}' -A "rein-release (github.com/rein-lang/rein)" \
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -A "rein-release (github.com/rein-lang/rein)" \
               "https://crates.io/api/v1/crates/$crate/$v") || code=000
             case "$code" in
               200) echo "$crate $v already published, skipping"; continue ;;
               404) ;; # not published yet
+              000) fail "could not reach crates.io for $crate $v. Re-run this job." ;;
               *) fail "crates.io answered $code for $crate $v. Re-run this job." ;;
             esac
             cargo publish -p "$crate" \
@@ -83,8 +84,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: .github/scripts # only fail.sh is needed here
+          persist-credentials: false # this job's token can write; keep it out of .git/config
       - run: |
           . .github/scripts/fail.sh
+          # A re-run after a created release has nothing left to do.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists, skipping"; exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rein $GITHUB_REF_NAME" --generate-notes --verify-tag \
             || fail "could not create the GitHub release $GITHUB_REF_NAME. Re-run this job."
         env:

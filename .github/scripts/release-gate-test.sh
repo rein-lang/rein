@@ -6,9 +6,14 @@ gate="$dir/release-gate.sh"
 . "$dir/fail.sh"
 fail=0
 
-# Each required name must be a job id in a workflow, so a renamed job fails here, not at release time.
+# Each required name must be a job id under jobs: with no name: override, as the check run carries the job id.
+# A renamed job then fails here, not at release time.
+jobs="$(awk '/^jobs:/ { j = 1; next } /^[^ #]/ { j = 0 }
+  j && /^  [A-Za-z0-9_-]+:/ { id = substr($1, 1, length($1) - 1); ids[id] = 1 }
+  j && /^    name:/ { delete ids[id] }
+  END { for (id in ids) print id }' "$dir"/../workflows/*.yml)"
 for name in $(cat "$dir/required-checks"); do
-  if grep -qx "  $name:" "$dir"/../workflows/*.yml; then echo "ok   job '$name' exists"
+  if printf '%s\n' "$jobs" | grep -Fqx "$name"; then echo "ok   job '$name' exists"
   else fail_line "FAIL: required check '$name' is no job id in .github/workflows. Fix required-checks."; fail=1; fi
 done
 
