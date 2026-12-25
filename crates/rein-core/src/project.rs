@@ -248,11 +248,12 @@ impl Project {
             let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
             for (answer, r) in param.into_iter().chain(answers) {
                 if let StructRef::Ref(r) = &r {
+                    // A struct of another program binds after the link, in `bind_program_types`, through the root project.
+                    if program_type_path(&r.value).is_some() {
+                        continue;
+                    }
                     // A named import of the struct names the import form in its error. A `@` reference keeps its text.
-                    // A struct of another program names its own reason, such as a missing dependency.
-                    let named = f.imports.iter().find(|i| {
-                        i.is_struct() && i.reference() == r.value && program_type_path(&r.value).is_none()
-                    });
+                    let named = f.imports.iter().find(|i| i.is_struct() && i.reference() == r.value);
                     let bound = self.struct_for(name, &r.value).map(|(_, s)| s.clone());
                     let bound = bound.map_err(|reason| named.map_or(reason, missing_struct));
                     found.push((name.clone(), answer, bound));
@@ -553,6 +554,22 @@ impl Project {
         out
     }
 
+    /// Errors for the struct references of `f` that name another program and stay unbound. Only a project that was
+    /// never linked has one: the link binds it in `bind_program_types`, so this reports the unlinked case.
+    fn unbound_program_structs(&self, f: &Function) -> Vec<Diagnostic> {
+        let param = f.struct_param().filter(|_| f.input_struct.is_none()).map(|p| p.ty.clone());
+        let answers = f.answer_struct_refs().into_iter().filter(|(a, _)| f.answer_struct(a).is_none()).map(|(_, r)| r);
+        param
+            .into_iter()
+            .chain(answers)
+            .filter_map(|r| {
+                let StructRef::Ref(r) = r else { return None };
+                let (program, rest) = program_type_path(&r.value)?;
+                self.type_struct(self, program, rest).err().map(|e| Diagnostic::error(r.span, e))
+            })
+            .collect()
+    }
+
     /// The function to run after a hand-off from `from` to `target`. A target in another program is already
     /// `@program/path`. Inside a linked program (`from` is `@program/path`), a local target stays in that program.
     pub fn qualify(&self, from: &str, target: &str) -> String {
@@ -722,6 +739,7 @@ impl Project {
                 let resolve = |path: &str| self.kind_for(name, path);
                 diags.extend(check_function(&sf.function, name, &resolve));
                 diags.extend(self.missing_programs(name, &sf.function));
+                diags.extend(self.unbound_program_structs(&sf.function));
                 diags.extend(crate::import_check::check(self, name, &sf.function));
                 diags.extend(crate::deprecation::check(self, name, sf));
                 if !is_struct(name) {

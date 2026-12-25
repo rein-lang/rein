@@ -1417,3 +1417,58 @@ fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
         assert!(chain_binds(copier, owner, types), "{copier} copies {owner}'s Note, typed by {types}");
     }
 }
+
+/// The errors of the struct parameters and struct answers of every function of `p` that say `cannot find program`.
+fn cannot_find_program_struct_errors(p: &Project) -> Vec<String> {
+    let mut out = Vec::new();
+    for sf in p.files.values() {
+        let f = &sf.function;
+        out.extend(f.input_struct.iter().filter_map(|s| s.as_ref().err().cloned()));
+        out.extend(f.answer_structs.values().filter_map(|s| s.as_ref().err().cloned()));
+    }
+    out.retain(|e| e.contains("cannot find program"));
+    out
+}
+
+#[test]
+fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program() {
+    let home = std::env::temp_dir().join(format!("rein-core-third-program-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    write(
+        "copier/main.rein",
+        "import { Note } from \"owner/note.struct\";\n\n/** Handle a note. */\n@timeout(0)\nexport default async function main(\n  { summary }: @owner/note,\n) {\n  /** The reply. */\n  const reply: @owner/note = await request(`Write a note.`);\n  return `Post ${summary} ${reply.summary}.`;\n}\n",
+    );
+    write("copier/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"copier/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let mut after_link = cannot_find_program_struct_errors(&p);
+    for linked in p.programs.values().flatten() {
+        after_link.extend(cannot_find_program_struct_errors(&linked.project));
+    }
+    let alone = Project::load(&home.join("copier")).unwrap();
+    let alone_errors = cannot_find_program_struct_errors(&alone);
+    fs::remove_dir_all(&home).unwrap();
+    assert!(after_link.is_empty(), "after the link: {after_link:?}");
+    assert!(alone_errors.is_empty(), "the linked program alone: {alone_errors:?}");
+}
+
+#[test]
+fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
+    let project = project_of(&[("f", "/** f */\nexport default function f({ x }: @owner/note) { return `x` }\n")]);
+    assert!(has(&project.check()["f"], Severity::Error, "cannot find program `owner`; run `rein list` to list programs"));
+}
