@@ -19,11 +19,11 @@ jobs:
       RUSTUP_TOOLCHAIN: "1.100.0" # keep equal to the pin in ci.yml
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # full history for the ancestor check
 
-      # Never publish a commit that is not on main or whose CI is not green.
+      # Never publish a commit that is not on main or whose required CI is not green.
       - name: Require tag on main with green CI
         run: |
           set -o pipefail # a failed gh api page must fail the gate
@@ -33,13 +33,12 @@ jobs:
             "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
             --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
               | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt
-          [ -s runs.txt ] || { echo "no CI runs found"; exit 1; }
-          ! grep -qv ' completed success$' runs.txt \
-            || { echo "CI is not green"; exit 1; }
+          # Required by name: the ci.yml `test` job and the linecheck.yml `check` job.
+          sh scripts/release-gate.sh test check < runs.txt
 
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
-      - uses: rust-lang/crates-io-auth-action@v1
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
       # Skip a crate already on crates.io so a rerun does not fail.

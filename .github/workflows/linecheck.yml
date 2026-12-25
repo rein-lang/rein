@@ -5,14 +5,17 @@ on:
     branches: ["main"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Enforces the per-file line limits in linecheck.yml.
-      - uses: tupe12334/linecheck@v1.2.2
+      - uses: tupe12334/linecheck@e71061c840a266bc64f7c3de1f5241989c055857 # v1.2.2
         with:
           version: "1.2.1" # latest on crates.io; v1.2.2 tag is not published there
 
