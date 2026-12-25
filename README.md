@@ -25,7 +25,7 @@ Skills teach. Programs run the work. Read more at [rein-lang.com](https://rein-l
 
 Each function is one file. It returns the next step as text, as a reference to another function, or as a template call.
 
-Rein mimics TypeScript syntax and types, except `@` references. Imports name the declared function, such as `import { fix } from "./ci/fix";`. There is no `else`, and no `default` in a `switch`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
+Rein mimics TypeScript syntax and types, except the deprecated `@` references. Imports name the declared function, such as `import { fix } from "./ci/fix";`. There is no `else`, and no `default` in a `switch`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
 
 Rein is not TypeScript, and it does not handle logic. See [Why not an existing language](https://rein-lang.com/docs/why-not-a-programming-language).
 
@@ -35,6 +35,9 @@ Rein is not TypeScript, and it does not handle logic. See [Why not an existing l
 
 ```ts
 // merge_pr.rein
+
+import { reviewCode } from "./merge_pr/review_code";
+import { fixCi } from "./merge_pr/fix";
 
 interface Input {
   /** Does the PR change only documentation files? */
@@ -53,9 +56,9 @@ export default function mergePr({ docs_only, ci }: Input) {
 
   switch (ci) {
     case "green":
-      return @./merge_pr/review_code;
+      return reviewCode;
     case "red":
-      return @./merge_pr/fix;
+      return fixCi;
     case "pending":
       return `wait for CI, then run merge_pr again`;
   }
