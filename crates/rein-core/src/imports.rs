@@ -245,6 +245,37 @@ pub fn missing_struct(import: &Import) -> String {
     )
 }
 
+/// An error in a type import, such as `review-handler/gone.schema`. `Display` gives the message the user reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportTypeError {
+    /// A path that names a type file of a program, but not a valid one.
+    NotTypePath(String),
+    /// The program has no type file at `path`.
+    MissingType { program: String, path: String },
+    /// The type that program `program` names has the error `reason`.
+    InProgram { program: String, reason: String },
+    /// No linked program has this name, so the program is not linked or installed.
+    NotLinked(String),
+}
+
+impl std::fmt::Display for ImportTypeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotTypePath(path) => write!(
+                f,
+                "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
+                 and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
+            ),
+            Self::MissingType { program, path } => write!(
+                f,
+                "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
+            ),
+            Self::InProgram { program, reason } => write!(f, "program `{program}`: {reason}"),
+            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; it is not linked or installed"),
+        }
+    }
+}
+
 /// Why a path is not valid in an import, or `None` when it is. A relative path starts with `./` or `../`, names
 /// folders and a file with letters, digits and `_`, and may end with `.struct`. Any other path names a program.
 pub fn path_error(path: &str) -> Option<String> {
@@ -258,7 +289,7 @@ pub fn path_error(path: &str) -> Option<String> {
                 return None;
             }
             if rest.ends_with(STRUCT_SUFFIX) || rest.ends_with(SCHEMA_SUFFIX) {
-                return Some(crate::project::ImportTypeError::NotTypePath(path.into()).to_string());
+                return Some(ImportTypeError::NotTypePath(path.into()).to_string());
             }
             return Some(format!(
                 "`\"{path}\"` names a function inside a program; import the program, such as `\"{program}\"`, \

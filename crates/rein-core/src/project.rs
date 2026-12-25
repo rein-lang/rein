@@ -13,7 +13,7 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::{missing_struct, program_type_path};
+use crate::imports::{missing_struct, program_type_path, ImportTypeError};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
@@ -1137,37 +1137,6 @@ fn missing_program_type(program: &str, path: &str) -> String {
 /// Names the program `program` in the error `e` of one of its type imports.
 fn in_program(program: &str, e: String) -> String {
     ImportTypeError::InProgram { program: program.into(), reason: e }.to_string()
-}
-
-/// An error in a type import, such as `review-handler/gone.schema`. `Display` gives the message the user reads.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ImportTypeError {
-    /// A path that names a type file of a program, but not a valid one.
-    NotTypePath(String),
-    /// The program has no type file at `path`.
-    MissingType { program: String, path: String },
-    /// The type that program `program` names has the error `reason`.
-    InProgram { program: String, reason: String },
-    /// No linked program has this name, so the program is not linked or installed.
-    NotLinked(String),
-}
-
-impl std::fmt::Display for ImportTypeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotTypePath(path) => write!(
-                f,
-                "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
-                 and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
-            ),
-            Self::MissingType { program, path } => write!(
-                f,
-                "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
-            ),
-            Self::InProgram { program, reason } => write!(f, "program `{program}`: {reason}"),
-            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; it is not linked or installed"),
-        }
-    }
 }
 
 fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
