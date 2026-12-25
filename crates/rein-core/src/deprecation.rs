@@ -21,6 +21,9 @@ pub fn check(project: &Project, from: &str, sf: &SourceFile) -> Vec<Diagnostic> 
         let Tok::Ref(path) = tok else {
             continue;
         };
+        if lexer::is_timeout_annotation(&tokens, i) {
+            continue;
+        }
         // A struct type follows `:`, such as `({ a }: @./message)`. Any other reference is a function.
         let struct_type = i > 0 && tokens[i - 1].0 == Tok::Colon;
         out.push(reference_warning(project, from, path, *span, struct_type));
@@ -63,9 +66,8 @@ fn declared_name(project: &Project, from: &str, reference: &str, is_struct: bool
         return project.schema_for(from, reference).ok().map(|s| s.title.clone());
     }
     if is_program(reference) {
-        let linked = match project.programs.get(program_or_path(reference)) {
-            Some(Ok(linked)) => linked,
-            _ => return None,
+        let Some(Ok(linked)) = project.programs.get(program_or_path(reference)) else {
+            return None;
         };
         return linked
             .project

@@ -25,7 +25,7 @@ Skills teach. Programs run the work. Read more at [rein-lang.com](https://rein-l
 
 Each function is one file. It returns the next step as text, as a reference to another function, or as a template call.
 
-Rein mimics TypeScript syntax and types, except `@` references. Imports name the declared function, such as `import { fix } from "./ci/fix";`. There is no `else`, and no `default` in a `switch`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
+Rein mimics TypeScript syntax and types, except the deprecated `@` references. Imports name the declared function, such as `import { fix } from "./ci/fix";`. There is no `else`, and no `default` in a `switch`. Every function returns on every path. A function takes one parameter: a scalar or a struct, and a shared struct is a `<name>.struct.rein` file.
 
 Rein is not TypeScript, and it does not handle logic. See [Why not an existing language](https://rein-lang.com/docs/why-not-a-programming-language).
 
@@ -35,6 +35,9 @@ Rein is not TypeScript, and it does not handle logic. See [Why not an existing l
 
 ```ts
 // merge_pr.rein
+
+import { reviewCode } from "./merge_pr/review_code";
+import { fixCi } from "./merge_pr/fix";
 
 interface Input {
   /** Does the PR change only documentation files? */
@@ -53,9 +56,9 @@ export default function mergePr({ docs_only, ci }: Input) {
 
   switch (ci) {
     case "green":
-      return @./merge_pr/review_code;
+      return reviewCode;
     case "red":
-      return @./merge_pr/fix;
+      return fixCi;
     case "pending":
       return `wait for CI, then run merge_pr again`;
   }
@@ -101,6 +104,21 @@ $ rein step --json --answer main.vip=no --answer main.category=how_to --answer f
 
 A call follows each reference in the same call. The `trace` lists the functions it visited. For a `question` or a `request`, the agent asks the user or does the step, adds the key to its answers, and steps again. Without `--json`, `rein step` prints plain text. `rein eval` evaluates one function, for debugging. The protocol and exit codes are in [spec.md section 11](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec/stepping.md#11-stepping-agent-interface).
 
+## Time budgets
+
+A program sets how long its `main` may run, from start to finish. Put `@timeout` above `export default function`:
+
+```ts
+@timeout("10m")
+export default function main() { ... }
+```
+
+`@timeout(0)` means no limit. `rein check` fails when `main` has no `@timeout`, and so do `rein step`, `rein start`, `rein run` and `rein answer`, which refuse to step such a program until `main` has one. `rein migrate timeouts` adds `@timeout(0)` to each program that has none. A function may carry its own `@timeout`. A wait takes one too: ``await request(`...`, { timeout: "3m" })``. Durations read as `30s`, `10m`, `1h30m`, `2d` or `1w`.
+
+The clock is wall time. It never pauses, so agent work, CI waits and owner answers all count, and no call extends it. `--timeout DURATION` on `rein start`, `rein step` and `rein run`, or `REIN_TIMEOUT`, replaces the `@timeout` of `main` for one run. A run past its budget ends with exit code 124 and an error step with `"reason":"timeout"`. Each later call of that run gives the same timeout. A run saved before budgets has no limit.
+
+A stateless `rein step` keeps its clock only when the caller sends it back. Each reply has a `clock` (JSON, and a `clock:` line in text). Pass it with `--clock '<json>'` (or in the `--stdin` request). An answer sent after the budget passed is not taken. A call without the clock has no run budget.
+
 ## Homebrew
 
 ```sh
@@ -115,7 +133,7 @@ Homebrew asks you to trust third-party taps before it installs from them. The fo
 
 ```sh
 git submodule update --init             # fetch examples/
-cargo install --git https://github.com/rein-lang/rein --tag v0.1.36 --locked rein  # puts `rein` on PATH
+cargo install --git https://github.com/rein-lang/rein --tag v0.1.40 --locked rein  # puts `rein` on PATH
 cd examples
 rein list                               # the programs visible from here
 rein run support-ticket                 # run one program by name, answer on stdin

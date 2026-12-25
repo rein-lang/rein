@@ -4,6 +4,7 @@
 use rein_core::ast::{walk_stmts, walk_vars, Awaited, Binding, Call, Callee, Function, Input, Piece, ReturnValue, Spanned, Stmt, TemplateLit, Value};
 use rein_core::diagnostic::Span;
 use rein_core::lexer::{lex, Tok};
+use rein_core::naming::is_boolean_literal;
 use rein_core::project::Project;
 
 use super::import_symbols::named_at;
@@ -100,6 +101,7 @@ pub fn name_uses(f: &Function) -> Vec<&Spanned<String>> {
         Stmt::Return(r) => match &r.value {
             ReturnValue::Template(lit) => template_names(lit, &mut out),
             ReturnValue::Call(call) => call.args.iter().for_each(|a| value_names(&a.value, &mut out)),
+            ReturnValue::Callback(n) => out.push(n),
             ReturnValue::Text(_) | ReturnValue::Ref(_) => {}
         },
     });
@@ -109,10 +111,11 @@ pub fn name_uses(f: &Function) -> Vec<&Spanned<String>> {
 
 fn value_names<'a>(v: &'a Value, out: &mut Vec<&'a Spanned<String>>) {
     match v {
+        Value::Name(n) if is_boolean_literal(&n.value) => {}
         Value::Name(n) => out.push(n),
         Value::Template(lit) => template_names(lit, out),
         Value::Call(call) => call.args.iter().for_each(|a| value_names(&a.value, out)),
-        Value::Str(_) => {}
+        Value::Str(_) | Value::Ref(_) => {}
     }
 }
 

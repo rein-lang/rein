@@ -59,7 +59,10 @@ const NO_VARIABLES: &str = "Rein has no variables, except `/** question */ const
 const ONLY_AWAIT: &str = "only `request` or an imported program can be awaited";
 const AWAIT_NEEDS_CONST: &str =
     "`await` gives an answer; import the program, then write `/** question */ const name: Type = await program(...);`, then read `name`";
-const NO_ELSE: &str = "Rein has no `else`: end the `if` block with a return, and handle the other case after it";
+const ONE_TIMEOUT: &str = "a function has one `@timeout`";
+const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
+const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
+const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
 
 fn no_default(span: Span) -> Diagnostic {
     Diagnostic::error(span, "Rein has no `default`; add a `case` for every member")
@@ -165,12 +168,23 @@ impl Parser {
                 imports::add(&mut self.imports, import)?;
                 continue;
             }
+            let mut timeout = self.timeout_annotation()?;
             let doc = self.doc_block();
             if *self.peek() == Tok::Import {
                 return Err(Diagnostic::error(doc.map_or(self.span(), |d| d.span), IMPORTS_FIRST));
             }
+            // The annotation may also sit between the doc comment and `export`, as the doc must stay right above it.
+            if let Some(second) = self.timeout_annotation()? {
+                if timeout.is_some() {
+                    return Err(Diagnostic::error(second.span, ONE_TIMEOUT));
+                }
+                timeout = Some(second);
+            }
             self.items = true;
             if self.is_word("interface") {
+                if let Some(t) = &timeout {
+                    return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
+                }
                 let s = self.struct_decl(doc, None, false)?;
                 f.structs.push(s);
                 continue;
@@ -183,6 +197,9 @@ impl Parser {
                     self.bump();
                 }
                 if self.is_word("interface") {
+                    if let Some(t) = &timeout {
+                        return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
+                    }
                     let s = self.struct_decl(doc, Some(export), default)?;
                     f.structs.push(s);
                     continue;
@@ -200,8 +217,11 @@ impl Parser {
                         format!("expected end of file, found {found}; a file holds one `export default function`"),
                     ));
                 }
-                self.function(f, doc, export)?;
+                self.function(f, doc, export, timeout)?;
                 continue;
+            }
+            if let Some(t) = &timeout {
+                return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
             }
             if let Some(doc) = doc {
                 return Err(Diagnostic::error(doc.span, DOC_PLACES));
@@ -255,8 +275,66 @@ impl Parser {
         matches!(self.peek(), Tok::Ident(w) if w == word)
     }
 
+    /// `@timeout(VALUE)` above a function: the budget as written. `None` when the next item is not one.
+    fn timeout_annotation(&mut self) -> Result<Option<Spanned<String>>, Diagnostic> {
+        let is_timeout = matches!(self.peek(), Tok::Ref(path) if path == "timeout") && *self.next_tok() == Tok::LParen;
+        if !is_timeout {
+            return Ok(None);
+        }
+        self.bump();
+        self.bump();
+        let value = self.budget("a budget such as `@timeout(\"10m\")`, or `@timeout(0)` for no limit")?;
+        self.expect(Tok::RParen, "`)`")?;
+        Ok(Some(value))
+    }
+
+    /// A budget, a number or a string, as written. `expected` says what to write, in the error.
+    fn budget(&mut self, expected: &str) -> Result<Spanned<String>, Diagnostic> {
+        match self.peek().clone() {
+            Tok::Str(value) | Tok::Num(value) => {
+                let span = self.bump();
+                Ok(Spanned { value, span })
+            }
+            _ => Err(self.unexpected(expected)),
+        }
+    }
+
+    /// The options of `request`: `{ timeout: "3m" }`, or nothing. Returns the timeout, as written.
+    fn request_options(&mut self) -> Result<Option<Spanned<String>>, Diagnostic> {
+        if *self.peek() != Tok::LBrace {
+            return Ok(None);
+        }
+        self.bump();
+        let mut timeout = None;
+        while *self.peek() != Tok::RBrace {
+            let key = self.ident("`timeout`")?;
+            if key.value != "timeout" {
+                return Err(Diagnostic::error(key.span, REQUEST_OPTIONS));
+            }
+            if timeout.is_some() {
+                return Err(Diagnostic::error(key.span, "`timeout` is given twice"));
+            }
+            self.expect(Tok::Colon, "`:`")?;
+            timeout = Some(self.budget("a budget such as `\"3m\"`, or `0` for no limit")?);
+            if *self.peek() != Tok::Comma {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(Tok::RBrace, "`}`")?;
+        Ok(timeout)
+    }
+
     /// `function NAME(params) block`, after `export default`. `export` is the span of the `export` keyword.
-    fn function(&mut self, f: &mut Function, doc: Option<DocBlock>, export: Span) -> Result<(), Diagnostic> {
+    /// `timeout` is the `@timeout` above it, if any.
+    fn function(
+        &mut self,
+        f: &mut Function,
+        doc: Option<DocBlock>,
+        export: Span,
+        timeout: Option<Spanned<String>>,
+    ) -> Result<(), Diagnostic> {
+        f.timeout = timeout;
         if let Some(doc) = doc {
             f.description = Some(doc.description.clone());
             f.doc = Some(doc);
@@ -391,8 +469,13 @@ impl Parser {
         }
     }
 
-    /// `boolean`, `string`, a format type such as `Iri`, or a union of strings with an optional leading `|`.
+    /// `boolean`, `string`, `@` (a callback), a format type such as `Iri`, or a union of strings with an optional
+    /// leading `|`.
     fn param_type(&mut self) -> Result<InputType, Diagnostic> {
+        if *self.peek() == Tok::At {
+            self.bump();
+            return Ok(InputType::Callback);
+        }
         if *self.peek() == Tok::Boolean {
             self.bump();
             return Ok(InputType::Bool);
@@ -558,6 +641,11 @@ impl Parser {
                 let span = call.span;
                 (ReturnValue::Call(call), span)
             }
+            // A bare name that is not an import: a callback parameter, such as `return then;`.
+            Tok::Ident(value) => {
+                let span = self.bump();
+                (ReturnValue::Callback(Spanned { value, span }), span)
+            }
             _ => return Err(self.unexpected("a string, a template literal, or an imported function")),
         };
         if *self.peek() == Tok::Semi {
@@ -681,8 +769,9 @@ impl Parser {
         if *self.peek() == Tok::Comma {
             self.bump();
         }
+        let timeout = self.request_options()?;
         let close = self.expect(Tok::RParen, "`)`")?;
-        Ok((Awaited::Request { callee, arg }, close))
+        Ok((Awaited::Request { callee, arg, timeout }, close))
     }
 
     /// A string, a template literal, or a template call. A call is only allowed here, as the argument of `request`.
@@ -754,8 +843,14 @@ impl Parser {
     }
 
     /// The value of an argument: a string, a template literal, a bare name (a parameter, an answer, `true` or
-    /// `false`), or a call.
+    /// `false`), a call, or a reference to pass to a callback parameter.
     fn arg_value(&mut self) -> Result<Value, Diagnostic> {
+        if let Tok::Ref(value) = self.peek().clone() {
+            if *self.next_tok() != Tok::LParen {
+                let span = self.bump();
+                return Ok(Value::Ref(Spanned { value, span }));
+            }
+        }
         if let Tok::Ident(name) = self.peek().clone() {
             if *self.next_tok() != Tok::LParen {
                 let span = self.bump();
