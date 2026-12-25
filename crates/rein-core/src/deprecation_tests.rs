@@ -1,5 +1,5 @@
 use super::*;
-use crate::diagnostic::{Severity, DEPRECATED_CODE};
+use crate::diagnostic::{Severity, DEPRECATED_CODE, CHECK_CODE};
 use crate::project_fixture::{project, TICKET_SCHEMA};
 use std::path::PathBuf;
 
@@ -249,14 +249,15 @@ fn default_schema_import_with_another_name_suggests_the_title() {
 
 #[test]
 fn deprecated_diagnostic_is_a_warning_and_other_diagnostics_are_not() {
-    let warning = Diagnostic::warning(Span::default(), "w");
-    let error = Diagnostic::error(Span::default(), "e");
+    let warning = Diagnostic::warning(CHECK_CODE, Span::default(), "w");
+    let error = Diagnostic::error(CHECK_CODE, Span::default(), "e");
     let deprecated = Diagnostic::deprecated(Span::default(), "d");
     assert!(deprecated.is_deprecated());
     assert_eq!(deprecated.severity, Severity::Warning);
     assert!(!warning.is_deprecated());
     assert!(!error.is_deprecated());
-    assert_eq!(warning.code, None);
+    assert_eq!(warning.code, Some(CHECK_CODE));
+    assert_eq!(error.code, Some(CHECK_CODE));
 }
 
 #[test]

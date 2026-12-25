@@ -2,7 +2,7 @@
 //! import that is not used or that `as` renames to the same name.
 
 use crate::ast::{Binding, Function, Import};
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, IMPORT_CODE};
 use crate::imports::{missing_struct, own_names};
 use crate::project::Project;
 
@@ -19,14 +19,14 @@ pub fn check(project: &Project, from: &str, f: &Function) -> Vec<Diagnostic> {
         }
         if !import.used {
             let message = format!("`{}` is imported but not used", import.local.value);
-            out.push(Diagnostic::warning(import.span, message));
+            out.push(Diagnostic::warning(IMPORT_CODE, import.span, message));
         }
         if import.aliased && import.name.value == import.local.value {
             let message = format!(
                 "`{0} as {0}` keeps the name; write `import {{ {0} }} from \"{1}\"`",
                 import.name.value, import.path.value
             );
-            out.push(Diagnostic::warning(import.span, message));
+            out.push(Diagnostic::warning(IMPORT_CODE, import.span, message));
         }
     }
     out
@@ -44,7 +44,7 @@ fn shadowed(import: &Import, own: &[(String, &str)]) -> Option<Diagnostic> {
     let message = format!(
         "import `{local}` clashes with the {kind} `{local}`; give the import another name, like `import {{ {declared} as {alias} }} from \"{path}\"`; this becomes an error in rein 0.2.0"
     );
-    Some(Diagnostic::warning(import.local.span, message))
+    Some(Diagnostic::warning(IMPORT_CODE, import.local.span, message))
 }
 
 /// `open` followed by `name` with its first letter capitalized, such as `openReview` for `review`.
@@ -59,7 +59,7 @@ fn open_name(name: &str) -> String {
 /// An error when the target of `import` does not resolve, or declares another name than the import gives.
 fn wrong_name(project: &Project, from: &str, import: &Import) -> Option<Diagnostic> {
     let (span, message) = name_problem(project, from, import)?;
-    Some(Diagnostic::error(span, message))
+    Some(Diagnostic::error(IMPORT_CODE, span, message))
 }
 
 /// Why `import` of function `from` is wrong: where the error points and what it says. `None` when the import names

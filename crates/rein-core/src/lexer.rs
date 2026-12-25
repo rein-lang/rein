@@ -1,7 +1,7 @@
 //! Hand-written lexer: source text to tokens with byte spans.
 
 use crate::ast::{Piece, Spanned};
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, LEX_CODE};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -197,7 +197,7 @@ fn lex_doc(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     }
     match src[body..].find("*/") {
         Some(i) => Ok((Tok::Doc(src[body..body + i].to_string()), body + i + 2)),
-        None => Err(Diagnostic::error(Span::new(pos, src.len()), "unterminated doc comment; add `*/`")),
+        None => Err(Diagnostic::error(LEX_CODE, Span::new(pos, src.len()), "unterminated doc comment; add `*/`")),
     }
 }
 
@@ -208,12 +208,13 @@ fn lex_string(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     let mut i = pos + 1;
     loop {
         let Some(c) = src[i..].chars().next() else {
-            return Err(Diagnostic::error(Span::new(pos, src.len()), format!("unclosed string; add `{quote}`")));
+            return Err(Diagnostic::error(LEX_CODE, Span::new(pos, src.len()), format!("unclosed string; add `{quote}`")));
         };
         match c {
             c if c == quote => return Ok((Tok::Str(value), i + 1)),
             '\n' => {
                 return Err(Diagnostic::error(
+                    LEX_CODE,
                     Span::new(pos, i),
                     "newline in string; write `\\n` instead",
                 ))
@@ -224,6 +225,7 @@ fn lex_string(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
                     Some('n') => '\n',
                     _ => {
                         return Err(Diagnostic::error(
+                            LEX_CODE,
                             Span::new(i, i + 1),
                             "unknown escape; use `\\\"`, `\\'`, `\\\\` or `\\n`",
                         ))
@@ -262,14 +264,14 @@ fn lex_ref(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     let segments: Vec<&str> = path.split('/').collect();
     let dotted = segments.iter().any(|s| s.contains('.') && *s != "." && *s != "..");
     if dotted {
-        return Err(Diagnostic::error(span, "references have no extension; write `import { name } from \"./name\"`"));
+        return Err(Diagnostic::error(LEX_CODE, span, "references have no extension; write `import { name } from \"./name\"`"));
     }
     let names = &segments[1..];
     let ok = !names.is_empty()
         && names.iter().all(|s| *s == ".." || (!s.is_empty() && s.chars().all(is_ident_char)))
         && !matches!(names.last(), Some(&"..") | None);
     if !ok {
-        return Err(Diagnostic::error(span, "an import path is `./path` or `../path`, with path names made of letters, digits and `_`"));
+        return Err(Diagnostic::error(LEX_CODE, span, "an import path is `./path` or `../path`, with path names made of letters, digits and `_`"));
     }
     Ok((Tok::Ref(path.to_string()), pos + 1 + len))
 }
@@ -301,7 +303,7 @@ fn lex_program(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
         && segments.all(|s| !s.is_empty() && s.chars().all(is_ident_char));
     if !ok {
         let message = "an import path is `./path`, `../path`, or `program` for another program";
-        return Err(Diagnostic::error(span, message));
+        return Err(Diagnostic::error(LEX_CODE, span, message));
     }
     Ok((Tok::Ref(path.to_string()), pos + 1 + len))
 }
@@ -314,7 +316,7 @@ fn lex_template(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     let mut i = pos + 1;
     loop {
         let Some(c) = src[i..].chars().next() else {
-            return Err(Diagnostic::error(Span::new(pos, src.len()), "unclosed template literal; add `` ` ``"));
+            return Err(Diagnostic::error(LEX_CODE, Span::new(pos, src.len()), "unclosed template literal; add `` ` ``"));
         };
         match c {
             '`' => {
@@ -336,6 +338,7 @@ fn lex_template(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
                 if !valid {
                     let end = src[name_end..].find('}').map_or(name_end, |k| name_end + k + 1);
                     return Err(Diagnostic::error(
+                        LEX_CODE,
                         Span::new(i, end),
                         "only a parameter name can go in `${}`; write `${name}`",
                     ));
@@ -362,6 +365,7 @@ fn lex_template(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
                     Some('n') => '\n',
                     _ => {
                         return Err(Diagnostic::error(
+                            LEX_CODE,
                             Span::new(i, i + 2),
                             "unknown escape; use `\\``, `\\\\`, `\\$` or `\\n`",
                         ))
@@ -429,12 +433,14 @@ fn lex_punct(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
         '*' => (Tok::Star, 1),
         '/' if rest.starts_with("/*") => {
             return Err(Diagnostic::error(
+                LEX_CODE,
                 Span::new(pos, pos + 2),
                 "use `//` for comments or `/** */` for the doc block",
             ))
         }
         _ => {
             return Err(Diagnostic::error(
+                LEX_CODE,
                 Span::new(pos, pos + c.len_utf8()),
                 format!("unexpected character `{c}`"),
             ))

@@ -51,21 +51,95 @@ fn interface_names(toks: &[(Tok, Span)]) -> HashSet<String> {
         .collect()
 }
 
-const IMPORTS_FIRST: &str = "imports come first; move this `import` above the doc comment and the declarations";
+/// Every error the parser reports. [`ParseError::code`] names its kind, [`ParseError::at`] builds the diagnostic.
+pub enum ParseError<'a> {
+    ImportsFirst,
+    DocPlaces,
+    NoVariables,
+    ReservedWord,
+    NoLoops,
+    OnlyAwait,
+    AwaitNeedsConst,
+    OneTimeout,
+    TimeoutOnFunction,
+    RequestOptions,
+    TimeoutTwice,
+    NoElse,
+    NoDefault,
+    Unexpected { expected: &'a str, found: &'a str },
+    OneFunction { found: &'a str },
+    TagQuotes { text: &'a str },
+    OneWordName,
+    ExportFrom,
+    StructParamDoc,
+    StructParamDestructured { ty: &'a str },
+    DefaultOnlyString,
+    ReturnNeedsValue,
+    BoolLiteral,
+}
 
-const DOC_PLACES: &str =
-    "the doc comment must go right before `export default function`, an `interface`, a parameter, a field, or a const answer";
-const NO_VARIABLES: &str = "Rein has no variables, except `/** question */ const x: type = await request(...)`";
-const ONLY_AWAIT: &str = "only `request` or an imported program can be awaited";
-const AWAIT_NEEDS_CONST: &str =
-    "`await` gives an answer; import the program, then write `/** question */ const name: Type = await program(...);`, then read `name`";
-const ONE_TIMEOUT: &str = "a function has one `@timeout`";
-const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
-const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
-const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
+impl ParseError<'_> {
+    /// A stable name for the kind of error, such as `parse/imports-first`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ParseError::ImportsFirst => "parse/imports-first",
+            ParseError::DocPlaces => "parse/doc-places",
+            ParseError::NoVariables => "parse/no-variables",
+            ParseError::ReservedWord => "parse/reserved-word",
+            ParseError::NoLoops => "parse/no-loops",
+            ParseError::OnlyAwait => "parse/only-await",
+            ParseError::AwaitNeedsConst => "parse/await-needs-const",
+            ParseError::OneTimeout => "parse/one-timeout",
+            ParseError::TimeoutOnFunction => "parse/timeout-on-function",
+            ParseError::RequestOptions => "parse/request-options",
+            ParseError::TimeoutTwice => "parse/timeout-twice",
+            ParseError::NoElse => "parse/no-else",
+            ParseError::NoDefault => "parse/no-default",
+            ParseError::Unexpected { .. } => "parse/unexpected",
+            ParseError::OneFunction { .. } => "parse/one-function",
+            ParseError::TagQuotes { .. } => "parse/tag-quotes",
+            ParseError::OneWordName => "parse/one-word-name",
+            ParseError::ExportFrom => "parse/export-from",
+            ParseError::StructParamDoc => "parse/struct-param-doc",
+            ParseError::StructParamDestructured { .. } => "parse/struct-param-destructured",
+            ParseError::DefaultOnlyString => "parse/default-only-string",
+            ParseError::ReturnNeedsValue => "parse/return-needs-value",
+            ParseError::BoolLiteral => "parse/bool-literal",
+        }
+    }
 
-fn no_default(span: Span) -> Diagnostic {
-    Diagnostic::error(span, "Rein has no `default`; add a `case` for every member")
+    fn message(&self) -> String {
+        match self {
+            ParseError::ImportsFirst => "imports come first; move this `import` above the doc comment and the declarations".into(),
+            ParseError::DocPlaces => "the doc comment must go right before `export default function`, an `interface`, a parameter, a field, or a const answer".into(),
+            ParseError::NoVariables => "Rein has no variables, except `/** question */ const x: type = await request(...)`".into(),
+            ParseError::ReservedWord => "Rein has no variables".into(),
+            ParseError::NoLoops => "Rein has no loops yet".into(),
+            ParseError::OnlyAwait => "only `request` or an imported program can be awaited".into(),
+            ParseError::AwaitNeedsConst => "`await` gives an answer; import the program, then write `/** question */ const name: Type = await program(...);`, then read `name`".into(),
+            ParseError::OneTimeout => "a function has one `@timeout`".into(),
+            ParseError::TimeoutOnFunction => "`@timeout` goes right above `export default function`, and only there".into(),
+            ParseError::RequestOptions => "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`".into(),
+            ParseError::TimeoutTwice => "`timeout` is given twice".into(),
+            ParseError::NoElse => "Rein has no `else`: end the `if` block with a return, and handle the other case after it".into(),
+            ParseError::NoDefault => "Rein has no `default`; add a `case` for every member".into(),
+            ParseError::Unexpected { expected, found } => format!("expected {expected}, found {found}"),
+            ParseError::OneFunction { found } => format!("expected end of file, found {found}; a file holds one `export default function`"),
+            ParseError::TagQuotes { text } => format!("a tag uses quotes: write \"{text}\" instead of `{text}`"),
+            ParseError::OneWordName => "a name is one word; a `.` reads a field of a struct answer".into(),
+            ParseError::ExportFrom => "`export ... from` is not supported; write `import { name } from \"path\";`".into(),
+            ParseError::StructParamDoc => "a struct parameter has no doc comment; document each field in its `interface`".into(),
+            ParseError::StructParamDestructured { ty } => format!("a struct parameter is destructured: write `{{ field, ... }}: {ty}`"),
+            ParseError::DefaultOnlyString => "only a `string` parameter can have a default, like `name: string = \"-\"`".into(),
+            ParseError::ReturnNeedsValue => "`return` needs a value: a string, a template, or an imported function".into(),
+            ParseError::BoolLiteral => "use the boolean parameter directly".into(),
+        }
+    }
+
+    /// The error diagnostic at `span`, with this kind's code and message.
+    pub fn at(&self, span: Span) -> Diagnostic {
+        Diagnostic::error(self.code(), span, self.message())
+    }
 }
 
 impl Parser {
@@ -93,12 +167,9 @@ impl Parser {
 
     fn unexpected(&self, expected: &str) -> Diagnostic {
         if matches!(self.peek(), Tok::Doc(_)) {
-            return Diagnostic::error(self.span(), DOC_PLACES);
+            return ParseError::DocPlaces.at(self.span());
         }
-        Diagnostic::error(
-            self.span(),
-            format!("expected {expected}, found {}", self.peek().describe()),
-        )
+        ParseError::Unexpected { expected, found: &self.peek().describe() }.at(self.span())
     }
 
     fn expect(&mut self, want: Tok, expected: &str) -> Result<Span, Diagnostic> {
@@ -123,7 +194,7 @@ impl Parser {
                     [Piece::Text(t)] if !t.contains('\n') => t.as_str(),
                     _ => "...",
                 };
-                Err(Diagnostic::error(self.span(), format!("a tag uses quotes: write \"{text}\" instead of `{text}`")))
+                Err(ParseError::TagQuotes { text }.at(self.span()))
             }
             _ => Err(self.unexpected(expected)),
         }
@@ -132,7 +203,7 @@ impl Parser {
     /// A name of one word. A declaration cannot name a field, so `a.b` is an error here.
     fn ident(&mut self, expected: &str) -> Result<Spanned<String>, Diagnostic> {
         if matches!(self.peek(), Tok::Ident(v) if v.contains('.')) {
-            return Err(Diagnostic::error(self.span(), "a name is one word; a `.` reads a field of a struct answer"));
+            return Err(ParseError::OneWordName.at(self.span()));
         }
         self.path(expected)
     }
@@ -162,7 +233,7 @@ impl Parser {
         loop {
             if *self.peek() == Tok::Import {
                 if self.items {
-                    return Err(Diagnostic::error(self.span(), IMPORTS_FIRST));
+                    return Err(ParseError::ImportsFirst.at(self.span()));
                 }
                 let import = imports::parse_import(&self.toks, &mut self.pos)?;
                 imports::add(&mut self.imports, import)?;
@@ -171,19 +242,19 @@ impl Parser {
             let mut timeout = self.timeout_annotation()?;
             let doc = self.doc_block();
             if *self.peek() == Tok::Import {
-                return Err(Diagnostic::error(doc.map_or(self.span(), |d| d.span), IMPORTS_FIRST));
+                return Err(ParseError::ImportsFirst.at(doc.map_or(self.span(), |d| d.span)));
             }
             // The annotation may also sit between the doc comment and `export`, as the doc must stay right above it.
             if let Some(second) = self.timeout_annotation()? {
                 if timeout.is_some() {
-                    return Err(Diagnostic::error(second.span, ONE_TIMEOUT));
+                    return Err(ParseError::OneTimeout.at(second.span));
                 }
                 timeout = Some(second);
             }
             self.items = true;
             if self.is_word("interface") {
                 if let Some(t) = &timeout {
-                    return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
+                    return Err(ParseError::TimeoutOnFunction.at(t.span));
                 }
                 let s = self.struct_decl(doc, None, false)?;
                 f.structs.push(s);
@@ -198,45 +269,35 @@ impl Parser {
                 }
                 if self.is_word("interface") {
                     if let Some(t) = &timeout {
-                        return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
+                        return Err(ParseError::TimeoutOnFunction.at(t.span));
                     }
                     let s = self.struct_decl(doc, Some(export), default)?;
                     f.structs.push(s);
                     continue;
                 }
                 if !default && matches!(self.peek(), Tok::LBrace | Tok::Star) {
-                    let message = "`export ... from` is not supported; write `import { name } from \"path\";`";
-                    return Err(Diagnostic::error(self.span(), message));
+                    return Err(ParseError::ExportFrom.at(self.span()));
                 }
                 if !default {
                     return Err(self.unexpected("`default`"));
                 }
                 if f.name.is_some() {
-                    return Err(Diagnostic::error(
-                        export,
-                        format!("expected end of file, found {found}; a file holds one `export default function`"),
-                    ));
+                    return Err(ParseError::OneFunction { found: &found }.at(export));
                 }
                 self.function(f, doc, export, timeout)?;
                 continue;
             }
             if let Some(t) = &timeout {
-                return Err(Diagnostic::error(t.span, TIMEOUT_ON_FUNCTION));
+                return Err(ParseError::TimeoutOnFunction.at(t.span));
             }
             if let Some(doc) = doc {
-                return Err(Diagnostic::error(doc.span, DOC_PLACES));
+                return Err(ParseError::DocPlaces.at(doc.span));
             }
             match self.peek() {
                 Tok::Eof if f.name.is_some() || f.exported_struct().is_some() => break,
                 Tok::Eof => return Err(self.unexpected("`export default function`")),
                 _ if f.name.is_some() => {
-                    return Err(Diagnostic::error(
-                        self.span(),
-                        format!(
-                            "expected end of file, found {}; a file holds one `export default function`",
-                            self.peek().describe()
-                        ),
-                    ));
+                    return Err(ParseError::OneFunction { found: &self.peek().describe() }.at(self.span()));
                 }
                 _ => return Err(self.unexpected("`export default function`")),
             }
@@ -309,10 +370,10 @@ impl Parser {
         while *self.peek() != Tok::RBrace {
             let key = self.ident("`timeout`")?;
             if key.value != "timeout" {
-                return Err(Diagnostic::error(key.span, REQUEST_OPTIONS));
+                return Err(ParseError::RequestOptions.at(key.span));
             }
             if timeout.is_some() {
-                return Err(Diagnostic::error(key.span, "`timeout` is given twice"));
+                return Err(ParseError::TimeoutTwice.at(key.span));
             }
             self.expect(Tok::Colon, "`:`")?;
             timeout = Some(self.budget("a budget such as `\"3m\"`, or `0` for no limit")?);
@@ -352,10 +413,7 @@ impl Parser {
             let doc = self.doc_block();
             if *self.peek() == Tok::LBrace {
                 if let Some(doc) = doc {
-                    return Err(Diagnostic::error(
-                        doc.span,
-                        "a struct parameter has no doc comment; document each field in its `interface`",
-                    ));
+                    return Err(ParseError::StructParamDoc.at(doc.span));
                 }
                 f.params.push(Param::Struct(self.struct_param()?));
             } else {
@@ -429,10 +487,7 @@ impl Parser {
             _ => None,
         };
         if let (true, Some(ty)) = (param, struct_type) {
-            return Err(Diagnostic::error(
-                self.span(),
-                format!("a struct parameter is destructured: write `{{ field, ... }}: {ty}`"),
-            ));
+            return Err(ParseError::StructParamDestructured { ty: &ty }.at(self.span()));
         }
         let ty = self.param_type()?;
         let default = self.default_value(&ty)?;
@@ -451,7 +506,7 @@ impl Parser {
             return Ok(None);
         }
         if !matches!(ty, InputType::Text) {
-            return Err(Diagnostic::error(self.span(), "only a `string` parameter can have a default, like `name: string = \"-\"`".to_string()));
+            return Err(ParseError::DefaultOnlyString.at(self.span()));
         }
         self.bump();
         self.string("a string default, like \"-\"").map(Some)
@@ -515,15 +570,15 @@ impl Parser {
             Tok::If => self.if_stmt(),
             Tok::Switch => self.switch_stmt(),
             Tok::Return => self.return_stmt(),
-            Tok::Default => Err(no_default(self.span())),
-            Tok::Else => Err(Diagnostic::error(self.span(), NO_ELSE)),
+            Tok::Default => Err(ParseError::NoDefault.at(self.span())),
+            Tok::Else => Err(ParseError::NoElse.at(self.span())),
             Tok::Doc(_) => {
                 let doc = self.doc_block().ok_or_else(|| self.unexpected("statement"))?;
                 if matches!(self.peek(), Tok::Ident(w) if w == "await") {
-                    return Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST));
+                    return Err(ParseError::AwaitNeedsConst.at(self.span()));
                 }
                 if !matches!(self.peek(), Tok::Reserved(w) if w == "const") {
-                    return Err(Diagnostic::error(doc.span, DOC_PLACES));
+                    return Err(ParseError::DocPlaces.at(doc.span));
                 }
                 if self.bool_const_next() {
                     return self.const_stmt(Some(doc));
@@ -534,13 +589,13 @@ impl Parser {
                 self.const_stmt(None)
             }
             Tok::Reserved(word) if word == "const" => self.request_stmt(None),
-            Tok::Ident(word) if word == "await" => Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
+            Tok::Ident(word) if word == "await" => Err(ParseError::AwaitNeedsConst.at(self.span())),
             Tok::Reserved(word) => {
-                let message = match word.as_str() {
-                    "for" | "while" | "do" => "Rein has no loops yet",
-                    _ => "Rein has no variables",
+                let error = match word.as_str() {
+                    "for" | "while" | "do" => ParseError::NoLoops,
+                    _ => ParseError::ReservedWord,
                 };
-                Err(Diagnostic::error(self.span(), message))
+                Err(error.at(self.span()))
             }
             _ => Err(self.unexpected("statement")),
         }
@@ -553,7 +608,7 @@ impl Parser {
         self.expect(Tok::RParen, "`)`")?;
         let then = self.block()?;
         if *self.peek() == Tok::Else {
-            return Err(Diagnostic::error(self.span(), NO_ELSE));
+            return Err(ParseError::NoElse.at(self.span()));
         }
         Ok(Stmt::If { cond, then, span: start.to(self.last_span()) })
     }
@@ -574,7 +629,7 @@ impl Parser {
                     pending.push(self.string("case value in quotes")?);
                     self.expect(Tok::Colon, "`:`")?;
                 }
-                Tok::Default => return Err(no_default(self.span())),
+                Tok::Default => return Err(ParseError::NoDefault.at(self.span())),
                 Tok::RBrace => break,
                 _ => {
                     if pending.is_empty() {
@@ -609,7 +664,7 @@ impl Parser {
     fn return_stmt(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.bump();
         if *self.peek() == Tok::Semi || *self.peek() == Tok::RBrace {
-            return Err(Diagnostic::error(start, "`return` needs a value: a string, a template, or an imported function"));
+            return Err(ParseError::ReturnNeedsValue.at(start));
         }
         let (value, span) = match self.peek().clone() {
             Tok::Str(s) => {
@@ -631,7 +686,7 @@ impl Parser {
                     (ReturnValue::Ref(Spanned { value: path, span }), span)
                 }
             }
-            Tok::Ident(word) if word == "await" => return Err(Diagnostic::error(self.span(), AWAIT_NEEDS_CONST)),
+            Tok::Ident(word) if word == "await" => return Err(ParseError::AwaitNeedsConst.at(self.span())),
             Tok::Ident(name) if *self.next_tok() != Tok::LParen && imports::is_import(&self.imports, &name) => {
                 let span = self.bump();
                 (ReturnValue::Ref(imports::reference(&mut self.imports, &name, span)?), span)
@@ -680,7 +735,7 @@ impl Parser {
         self.expect(Tok::Assign, "`=`")?;
         // A text value is not a condition: it gets the same message as any other variable.
         if matches!(self.peek(), Tok::Str(_) | Tok::Template(_)) {
-            return Err(Diagnostic::error(start, NO_VARIABLES));
+            return Err(ParseError::NoVariables.at(start));
         }
         let cond = self.expr()?;
         if *self.peek() == Tok::Semi {
@@ -713,17 +768,17 @@ impl Parser {
     fn request_stmt(&mut self, doc: Option<DocBlock>) -> Result<Stmt, Diagnostic> {
         let start = self.bump();
         let Some(doc) = doc else {
-            return Err(Diagnostic::error(start, NO_VARIABLES));
+            return Err(ParseError::NoVariables.at(start));
         };
         let name = self.ident("answer name")?;
         self.expect(Tok::Colon, "`:`")?;
         let ty = self.answer_type()?;
         if *self.peek() != Tok::Assign {
-            return Err(Diagnostic::error(start, NO_VARIABLES));
+            return Err(ParseError::NoVariables.at(start));
         }
         self.bump();
         if !matches!(self.peek(), Tok::Ident(w) if w == "await") {
-            return Err(Diagnostic::error(start, NO_VARIABLES));
+            return Err(ParseError::NoVariables.at(start));
         }
         self.bump();
         let (awaited, close) = self.awaited()?;
@@ -762,7 +817,7 @@ impl Parser {
         }
         let callee = self.ident("`request` or an imported program")?;
         if callee.value != "request" {
-            return Err(Diagnostic::error(callee.span, ONLY_AWAIT));
+            return Err(ParseError::OnlyAwait.at(callee.span));
         }
         self.expect(Tok::LParen, "`(`")?;
         let arg = self.value()?;
@@ -915,7 +970,7 @@ impl Parser {
     fn bool_literal_error(&self) -> Option<Diagnostic> {
         match self.peek() {
             Tok::Ident(w) if w == "true" || w == "false" => {
-                Some(Diagnostic::error(self.span(), "use the boolean parameter directly"))
+                Some(ParseError::BoolLiteral.at(self.span()))
             }
             _ => None,
         }

@@ -11,7 +11,7 @@ use crate::ast::{
     ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, PROJECT_CODE};
 use crate::flows::Flow;
 use crate::imports::missing_struct;
 use crate::parser::parse;
@@ -81,6 +81,7 @@ fn read_limits(root: &Path) -> (u64, u64, Vec<Diagnostic>) {
         let Some(v) = manifest.as_ref().and_then(|m| m.get(field)) else { return default };
         v.as_u64().filter(|n| *n > 0).unwrap_or_else(|| {
             errors.push(Diagnostic::error(
+                PROJECT_CODE,
                 Span::default(),
                 format!("`{field}` in {} must be a positive integer, such as {default}; found {v}", crate::flows::MANIFEST),
             ));
@@ -180,7 +181,7 @@ impl Project {
                 Err(e) => (
                     String::new(),
                     Function::default(),
-                    vec![Diagnostic::error(Span::default(), format!("cannot read file: {e}"))],
+                    vec![Diagnostic::error(PROJECT_CODE, Span::default(), format!("cannot read file: {e}"))],
                 ),
             };
             files.insert(name, SourceFile { path, text, function, parse_diagnostics });
@@ -403,7 +404,7 @@ impl Project {
                             .undeclared(&from, &key)
                             .or_else(|| self.program_binding(&key).err())
                             .unwrap_or_default();
-                        out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
+                        out.push(Diagnostic::error(PROJECT_CODE, Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
                     }
                     None => {}
                 }
@@ -415,7 +416,7 @@ impl Project {
                     continue;
                 }
                 if let Some((_, reason)) = crate::import_check::name_problem(self, &from, import) {
-                    out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
+                    out.push(Diagnostic::error(PROJECT_CODE, Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
                 }
             }
         }
@@ -436,7 +437,7 @@ impl Project {
         if self.files.contains_key(ENTRY) {
             return Vec::new();
         }
-        vec![Diagnostic::error(Span::default(), "project has no main.rein; it is the agent's entry point")]
+        vec![Diagnostic::error(PROJECT_CODE, Span::default(), "project has no main.rein; it is the agent's entry point")]
     }
 
     /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
@@ -600,7 +601,7 @@ impl Project {
                     let message = format!(
                         "`{name}` has no `@timeout`; add `@timeout(\"10m\")` above it, or `@timeout(0)` for no limit. `rein migrate timeouts` adds `@timeout(0)`"
                     );
-                    diags.push(Diagnostic::error(sf.function.header, message));
+                    diags.push(Diagnostic::error(PROJECT_CODE, sf.function.header, message));
                 }
                 diags.extend(check_line_length(&sf.text, self.max_line_length));
                 diags.extend(check_if_blank_lines(&sf.function, &sf.text));
@@ -610,11 +611,11 @@ impl Project {
                 if !is_struct(name) && reachable.as_ref().is_some_and(|r| !r.contains(name)) {
                     let span = sf.function.doc.as_ref().map_or_else(Span::default, |d| d.span);
                     let entry = &self.entry;
-                    diags.push(Diagnostic::warning(span, format!("`{name}` is not reachable from {entry}")));
+                    diags.push(Diagnostic::warning(PROJECT_CODE, span, format!("`{name}` is not reachable from {entry}")));
                 }
                 if let Some(placement) = placements.get(name) {
                     let span = sf.function.doc.as_ref().map_or_else(Span::default, |d| d.span);
-                    diags.push(Diagnostic::warning(span, placement.message(name)));
+                    diags.push(Diagnostic::warning(PROJECT_CODE, span, placement.message(name)));
                 }
                 diags.sort_by_key(|d| (d.span.start, d.span.end));
                 (name.clone(), diags)
@@ -704,7 +705,7 @@ impl Project {
             for member in offered.difference(&handled) {
                 let answer = &response.name.value;
                 let message = format!("`{answer}` can be `{member}`, which `{shown}` answers; no `switch` or `if` on `{answer}` names it");
-                out.push(Diagnostic::warning(*span, message));
+                out.push(Diagnostic::warning(PROJECT_CODE, *span, message));
             }
         });
         out
@@ -859,6 +860,7 @@ impl Project {
                 let chain: Vec<&str> =
                     std::iter::once(name).chain(back.iter().map(String::as_str)).collect();
                 Some(Diagnostic::warning(
+                    PROJECT_CODE,
                     e.span,
                     format!("reference cycle: {}; Rein has no loops yet", chain.join(" -> ")),
                 ))

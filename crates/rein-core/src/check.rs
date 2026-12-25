@@ -7,7 +7,7 @@ use crate::ast::{
     walk_stmts, Awaited, Binding, Callee, Call, Case, DocBlock, Expr, Function, Input, InputType, Param, Piece, ReturnValue,
     Spanned, Stmt, Struct, StructParam, StructRef, TemplateLit, Value, STRUCT_SUFFIX,
 };
-use crate::diagnostic::{line_col, Diagnostic, Severity, Span};
+use crate::diagnostic::{line_col, Diagnostic, Severity, Span, CHECK_CODE};
 use crate::duration;
 use crate::lexer::{KEYWORDS, RESERVED};
 use crate::stdlib;
@@ -116,7 +116,7 @@ fn budget_errors(f: &Function) -> Vec<Diagnostic> {
     });
     budgets
         .into_iter()
-        .filter_map(|t| duration::parse(&t.value).err().map(|message| Diagnostic::error(t.span, message)))
+        .filter_map(|t| duration::parse(&t.value).err().map(|message| Diagnostic::error(CHECK_CODE, t.span, message)))
         .collect()
 }
 
@@ -130,7 +130,7 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     crate::ast::walk_stmts(stmts, &mut |s| match s {
         Stmt::Return(r) => match &r.value {
-            ReturnValue::Text(s) => out.push(Diagnostic::error(s.span, TEXT_QUOTES)),
+            ReturnValue::Text(s) => out.push(Diagnostic::error(CHECK_CODE, s.span, TEXT_QUOTES)),
             ReturnValue::Call(call) => call_quoted_text(call, &mut out),
             ReturnValue::Ref(_) | ReturnValue::Template(_) | ReturnValue::Callback(_) => {}
         },
@@ -143,7 +143,7 @@ fn quoted_text(stmts: &[Stmt]) -> Vec<Diagnostic> {
 
 fn value_quoted_text(v: &Value, out: &mut Vec<Diagnostic>) {
     match v {
-        Value::Str(s) => out.push(Diagnostic::error(s.span, TEXT_QUOTES)),
+        Value::Str(s) => out.push(Diagnostic::error(CHECK_CODE, s.span, TEXT_QUOTES)),
         Value::Call(call) => call_quoted_text(call, out),
         Value::Template(_) | Value::Name(_) | Value::Ref(_) => {}
     }
@@ -173,6 +173,7 @@ pub fn check_line_length(text: &str, max: u64) -> Vec<Diagnostic> {
         if let Some((over, _)) = line_text.char_indices().nth(limit) {
             let chars = line_text.chars().count();
             diags.push(Diagnostic::error(
+                CHECK_CODE,
                 Span::new(start + over, start + line_text.len()),
                 format!(
                     "line has {chars} characters; the limit is {max}. Break the line; a long text can be a template (backticks) that spans lines"
@@ -202,10 +203,10 @@ fn if_blank_lines_in(stmts: &[Stmt], lines: &[&str], text: &str, out: &mut Vec<D
                 let (close, _) = line_col(text, span.end);
                 let blank_above = first == 0 || lines[first - 1].trim().is_empty();
                 if i > 0 && !blank_above {
-                    out.push(Diagnostic::warning(Span::new(span.start, span.start + "if".len()), "add an empty line before `if`"));
+                    out.push(Diagnostic::warning(CHECK_CODE, Span::new(span.start, span.start + "if".len()), "add an empty line before `if`"));
                 }
                 if !blank_below_block(lines, close) {
-                    out.push(Diagnostic::warning(Span::new(span.end - 1, span.end), "add an empty line after the `if` block"));
+                    out.push(Diagnostic::warning(CHECK_CODE, Span::new(span.end - 1, span.end), "add an empty line after the `if` block"));
                 }
                 if_blank_lines_in(then, lines, text, out);
             }
@@ -243,6 +244,7 @@ pub fn check_length(f: &Function, name: &str, text: &str, max: u64) -> Vec<Diagn
         return Vec::new();
     }
     vec![Diagnostic::error(
+        CHECK_CODE,
         f.header,
         format!(
             "function `{name}` has {lines} lines; the limit is {max}. Move part of it into its own function and import it by name"
@@ -369,11 +371,11 @@ struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     fn error(&mut self, span: Span, msg: impl Into<String>) {
-        self.out.push(Diagnostic::error(span, msg));
+        self.out.push(Diagnostic::error(CHECK_CODE, span, msg));
     }
 
     fn warning(&mut self, span: Span, msg: impl Into<String>) {
-        self.out.push(Diagnostic::warning(span, msg));
+        self.out.push(Diagnostic::warning(CHECK_CODE, span, msg));
     }
 
     fn unknown(&mut self, name: &Spanned<String>) {
@@ -852,7 +854,7 @@ impl<'a> Checker<'a> {
                 let written = self.f.written(path);
                 let message = format!("`{written}` takes {}, got 0; pass {}", count_args(names.len()), and_list(&names));
                 let severity = if strings { Severity::Error } else { MISSING_TYPED_ARG };
-                self.out.push(Diagnostic { severity, span: reference.span, message, code: None });
+                self.out.push(Diagnostic { severity, span: reference.span, message, code: Some(CHECK_CODE) });
             }
             Ok(Kind::Function { .. } | Kind::Request) => {}
         }
@@ -996,7 +998,7 @@ impl<'a> Checker<'a> {
             if !given.contains(p.as_str()) && !positional && !optional.contains(p) {
                 let severity = if ty.is_passed() { Severity::Error } else { MISSING_TYPED_ARG };
                 let message = format!("missing argument `{p}` in call to `{target}`; write `{p}=value`");
-                self.out.push(Diagnostic { severity, span: call.span, message, code: None });
+                self.out.push(Diagnostic { severity, span: call.span, message, code: Some(CHECK_CODE) });
             }
         }
     }
