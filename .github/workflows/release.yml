@@ -28,8 +28,9 @@ jobs:
         run: |
           set -o pipefail # a failed gh api page must fail the gate
           . .github/scripts/fail.sh
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || fail "tagged commit is not on main. Tag a commit on main."
+          rc=0; git merge-base --is-ancestor "$GITHUB_SHA" origin/main || rc=$?
+          [ "$rc" -ne 1 ] || fail "tagged commit is not on main. Tag a commit on main."
+          [ "$rc" -eq 0 ] || fail "could not compare $GITHUB_SHA with origin/main. Re-run this job."
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
             --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
@@ -80,14 +81,18 @@ jobs:
     permissions:
       contents: write
     steps:
-      # This job has no checkout, so it can not source .github/scripts/fail.sh: its one failure line
-      # is written out in the same "[run <id>] <what failed>. <next step>." form.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .github/scripts # only fail.sh is needed here
+          persist-credentials: false # this job's token can write; keep it out of .git/config
       - run: |
+          . .github/scripts/fail.sh
           # A re-run after a created release has nothing left to do.
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+          if out=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" 2>&1 >/dev/null); then
             echo "release $GITHUB_REF_NAME exists, skipping"; exit 0
           fi
+          [ "$out" = "release not found" ] || fail "could not read the release $GITHUB_REF_NAME: $out. Re-run this job."
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rein $GITHUB_REF_NAME" --generate-notes --verify-tag \
-            || { echo "[run $GITHUB_RUN_ID] could not create the GitHub release $GITHUB_REF_NAME. Re-run this job." >&2; exit 1; }
+            || fail "could not create the GitHub release $GITHUB_REF_NAME. Re-run this job."
         env:
           GH_TOKEN: ${{ github.token }}
