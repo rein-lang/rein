@@ -99,3 +99,13 @@ fn a_missing_type_file_names_the_program() {
     assert!(text(&out).contains("program `review-handler` has no type `review-handler/gone.schema`"), "{}", text(&out));
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn a_missing_shared_struct_names_the_program() {
+    let imports = "import { Findings } from \"review-handler/findings.schema\";\nimport { Message } from \"review-handler/gone.struct\";\n\n";
+    let home = sandbox("gone_struct", imports, DEPENDS);
+    let out = rein(&home, &["check", home.join("ux-review").to_str().unwrap()]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("program `review-handler` has no type `review-handler/gone.struct`"), "{}", text(&out));
+    fs::remove_dir_all(&home).unwrap();
+}
