@@ -42,10 +42,10 @@ expression: text
     },
     {
       "id": "f1_0",
-      "kind": "question",
+      "kind": "condition",
       "function": "main",
-      "label": "Are customers seeing errors or downtime right now?\ncustomer_impact: boolean",
-      "name": "customer_impact",
+      "label": "must_page: boolean",
+      "name": "must_page",
       "type": "boolean"
     },
     {

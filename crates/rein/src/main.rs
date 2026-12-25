@@ -10,10 +10,14 @@ mod live_run;
 mod list;
 mod lsp;
 mod mcp;
+mod migrate;
 mod packages;
 mod programs;
 mod run_log;
+mod saved_run;
 mod scopes;
+mod stale_binary;
+mod store_swap;
 mod watch;
 mod watch_program;
 
@@ -45,6 +49,9 @@ enum Command {
         /// Project directory or .rein file.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Make each deprecated `@` reference and default import an error.
+        #[arg(long)]
+        deny_deprecated: bool,
     },
     /// Run a process live. Writes one step per line, reads one answer per line on stdin.
     Run {
@@ -57,10 +64,56 @@ enum Command {
         /// Function to start from, as its path under the root without `.rein`. Default: `main`.
         #[arg(long)]
         entry: Option<String>,
+        /// Value of a `string`, format, schema or string-literal union parameter of the entry, as name=value. Repeat for each input.
+        #[arg(long = "input", value_name = "NAME=VALUE")]
+        input: Vec<String>,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
         /// Speak JSON Lines: one step object out, one `{"key","value"}` answer in, per line.
         #[arg(long)]
         json: bool,
     },
+    /// Start a program as a saved run. Its inputs and answers go to a file, so later calls send only new answers.
+    Start {
+        /// Program to start: a name (see `rein list`) or a `.rein` file.
+        program: String,
+        /// Value of a `string`, format or schema input of the entry function, as name=value. Repeat for each input.
+        #[arg(long = "input", value_name = "NAME=VALUE")]
+        input: Vec<String>,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Answer the key a saved run waits on, as key=value. Repeat for each answer. Prints the next step as JSON.
+    Answer {
+        /// Run id that `rein start` printed.
+        run: String,
+        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer. A JSON value has spaces: quote the whole key=value, such as `'main.pick={"pr":"x","task":"merge"}'`.
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        answer: Vec<String>,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Print the step a saved run waits on, as JSON.
+    Status {
+        /// Run id that `rein start` printed.
+        run: String,
+        /// Print the full step, with the saved `answers` and the `trace`.
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Delete a saved run.
+    Stop {
+        /// Run id that `rein start` printed.
+        run: String,
+    },
+    /// List the saved runs, each with the step it waits on, as JSON.
+    Runs,
     /// Evaluate one function, for debugging. Agents use `rein run` or `rein step`.
     Eval {
         /// Function name, as its path under the root without `.rein`. Default: `main`.
@@ -90,15 +143,21 @@ enum Command {
         /// Program to step, by name (see `rein list`). Same as the positional program.
         #[arg(long, conflicts_with = "root", value_name = "NAME")]
         flow: Option<String>,
-        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer.
+        /// Answer as key=value, such as `merge_pr.ci=green`. Repeat for each answer. A JSON value has spaces: quote the whole key=value, such as `'main.pick={"pr":"x","task":"merge"}'`. For a long answer, use `--stdin`.
         #[arg(long = "answer", value_name = "KEY=VALUE")]
         answer: Vec<String>,
-        /// Value of a `string` parameter of the entry function, as name=value. Repeat for each input.
+        /// Value of a `string`, format, schema or string-literal union parameter of the entry, as name=value. Repeat for each input.
         #[arg(long = "input", value_name = "NAME=VALUE")]
         input: Vec<String>,
         /// Read the whole request as JSON from stdin. Output is always JSON.
         #[arg(long)]
         stdin: bool,
+        /// Run budget, such as `30s`, `10m` or `1h30m`, or `0` for no limit. Wins over `REIN_TIMEOUT` and the `@timeout` of `main`.
+        #[arg(long, value_name = "DURATION")]
+        timeout: Option<String>,
+        /// The `clock` of the last reply, as JSON, sent back with its answers. Quote it. Without it, a call with answers has no run budget. Not with `--stdin`.
+        #[arg(long, value_name = "JSON", conflicts_with = "stdin")]
+        clock: Option<String>,
         /// Print the response as JSON.
         #[arg(long)]
         json: bool,
@@ -142,7 +201,7 @@ enum Command {
         /// Program name (see `rein list`).
         name: String,
     },
-    /// Serve the agent interface. Holds live runs in memory.
+    /// Serve the agent interface. Runs are saved to files, so they survive a restart of the server.
     Serve {
         /// Speak MCP on stdio. The only transport today.
         #[arg(long)]
@@ -183,6 +242,11 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
         args: Vec<String>,
     },
+    /// Migrate the project to named imports, such as `rein migrate imports`.
+    Migrate {
+        #[command(subcommand)]
+        command: migrate::MigrateCommand,
+    },
     /// Run the language server on stdio.
     Lsp,
     /// Run the debug adapter on stdio (Debug Adapter Protocol). The VS Code extension starts it.
@@ -193,12 +257,33 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let code = match Cli::parse().command {
-        Command::Check { path } => cli::check(&path),
-        Command::Run { flow, root, entry, json } => live_run::run(flow, root, entry, json),
+    let parsed = match Cli::try_parse() {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            // A JSON answer split at its spaces leaves stray words that clap rejects; say how to quote it.
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            if e.use_stderr() && cli::has_split_json(&args) {
+                let _ = e.print();
+                eprintln!("hint: {}", cli::SPLIT_JSON_HINT);
+                return ExitCode::from(2);
+            }
+            e.exit()
+        }
+    };
+    let code = match parsed.command {
+        Command::Check { path, deny_deprecated } => cli::check(&path, deny_deprecated),
+        Command::Run { flow, root, entry, input, timeout, json } => live_run::run(flow, root, entry, input, timeout, json),
+        Command::Start { program, input, timeout, verbose } => saved_run::start_cli(&program, &input, timeout.as_deref(), verbose),
+        Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
+        Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
+        Command::Stop { run } => saved_run::stop_cli(&run),
+        Command::Runs => {
+            println!("{}", serde_json::Value::Array(saved_run::list()));
+            0
+        }
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),
-        Command::Step { program, entry, root, flow, answer, input, stdin, json } => {
-            cli::step(entry, root, flow.or(program), &answer, &input, stdin, json)
+        Command::Step { program, entry, root, flow, answer, input, stdin, timeout, clock, json } => {
+            cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, clock, json })
         }
         Command::Describe { function, root } => cli::describe(&function, root),
         Command::Graph { args } => graph::run(&args),
@@ -216,6 +301,7 @@ fn main() -> ExitCode {
         Command::Install { args } => packages::run("add", &args),
         Command::Uninstall { args } => packages::run("remove", &args),
         Command::Update { args } => packages::run("update", &args),
+        Command::Migrate { command } => migrate::run(command),
         Command::Lsp => lsp::serve(),
         Command::Dap => dap::serve(),
         Command::DocsCli => {

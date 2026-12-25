@@ -1,0 +1,98 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read # read CI results of the tagged commit
+      id-token: write # crates.io trusted publishing (OIDC): no stored token
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0" # keep equal to the pin in ci.yml
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # full history for the ancestor check
+
+      # Never publish a commit that is not on main or whose required CI is not green.
+      - name: Require tag on main with green CI
+        run: |
+          set -o pipefail # a failed gh api page must fail the gate
+          . .github/scripts/fail.sh
+          rc=0; git merge-base --is-ancestor "$GITHUB_SHA" origin/main || rc=$?
+          [ "$rc" -ne 1 ] || fail "tagged commit is not on main. Tag a commit on main."
+          [ "$rc" -eq 0 ] || fail "could not compare $GITHUB_SHA with origin/main. Re-run this job."
+          gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+            --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
+              | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt \
+            || fail "could not read the check runs of $GITHUB_SHA. Re-run this job."
+          # Required by name: the job ids in .github/scripts/required-checks.
+          sh .github/scripts/release-gate.sh < runs.txt
+
+      - run: |
+          . .github/scripts/fail.sh
+          install_rust
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
+      # Skip a crate already on crates.io so a rerun does not fail.
+      # rein depends on rein-core, so rein-core goes first.
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -o pipefail # a failed cargo metadata must not leave v empty
+          . .github/scripts/fail.sh
+          for crate in rein-core rein; do
+            v=$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg c "$crate" '.packages[]|select(.name==$c).version') \
+              || fail "could not read the version of $crate. Re-run this job."
+            [ -n "$v" ] || fail "no package $crate in the workspace. Fix the crate list in release.yml."
+            [ "v$v" = "$GITHUB_REF_NAME" ] \
+              || fail "tag $GITHUB_REF_NAME does not match $crate $v. Tag v$v."
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -A "rein-release (github.com/rein-lang/rein)" \
+              "https://crates.io/api/v1/crates/$crate/$v") || code=000
+            case "$code" in
+              200) echo "$crate $v already published, skipping"; continue ;;
+              404) ;; # not published yet
+              000) fail "could not reach crates.io for $crate $v. Re-run this job." ;;
+              *) fail "crates.io answered $code for $crate $v. Re-run this job." ;;
+            esac
+            cargo publish -p "$crate" \
+              || fail "cargo publish of $crate $v failed. Fix the cause, then re-run: published crates are skipped."
+          done
+
+  # GitHub release notes: generated from the merged PRs since the previous tag.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: .github/scripts # only fail.sh is needed here
+          persist-credentials: false # this job's token can write; keep it out of .git/config
+      - run: |
+          . .github/scripts/fail.sh
+          # A re-run after a created release has nothing left to do.
+          if out=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" 2>&1 >/dev/null); then
+            echo "release $GITHUB_REF_NAME exists, skipping"; exit 0
+          fi
+          [ "$out" = "release not found" ] || fail "could not read the release $GITHUB_REF_NAME: $out. Re-run this job."
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rein $GITHUB_REF_NAME" --generate-notes --verify-tag \
+            || fail "could not create the GitHub release $GITHUB_REF_NAME. Re-run this job."
+        env:
+          GH_TOKEN: ${{ github.token }}
