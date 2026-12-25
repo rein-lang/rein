@@ -51,6 +51,8 @@ jobs:
           for crate in rein-core rein; do
             v=$(cargo metadata --no-deps --format-version 1 \
               | jq -r --arg c "$crate" '.packages[]|select(.name==$c).version')
+            [ "v$v" = "$GITHUB_REF_NAME" ] \
+              || { echo "tag $GITHUB_REF_NAME does not match $crate $v"; exit 1; }
             if curl -sf -A "rein-release (github.com/rein-lang/rein)" \
               "https://crates.io/api/v1/crates/$crate/$v" >/dev/null; then
               echo "$crate $v already published, skipping"
@@ -61,6 +63,7 @@ jobs:
 
   # GitHub release notes: generated from the merged PRs since the previous tag.
   github-release:
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
