@@ -705,6 +705,16 @@ fn request_takes_a_timeout_option() {
 fn a_parse_error_carries_its_own_parse_code() {
     let (_, diags) = parse("/** d */\nexport default function f(\n  /** a */ a: boolean,\n) {\n  if (a) { return \"1\" }\n  else { return \"2\" }\n}");
     assert_eq!(diags[0].code, Some("parse/no-else"));
+    // A new variant breaks this match until it is added here and to `all` below.
+    let listed = |e: &ParseError| match e {
+        ParseError::ImportsFirst | ParseError::DocPlaces | ParseError::NoVariables | ParseError::ReservedWord
+        | ParseError::NoLoops | ParseError::OnlyAwait | ParseError::AwaitNeedsConst | ParseError::OneTimeout
+        | ParseError::TimeoutOnFunction | ParseError::RequestOptions | ParseError::TimeoutTwice | ParseError::NoElse
+        | ParseError::NoDefault | ParseError::Unexpected { .. } | ParseError::OneFunction { .. }
+        | ParseError::TagQuotes { .. } | ParseError::OneWordName | ParseError::ExportFrom | ParseError::StructParamDoc
+        | ParseError::StructParamDestructured { .. } | ParseError::DefaultOnlyString | ParseError::ReturnNeedsValue
+        | ParseError::BoolLiteral => true,
+    };
     let all = [
         ParseError::ImportsFirst, ParseError::DocPlaces, ParseError::NoVariables, ParseError::ReservedWord,
         ParseError::NoLoops, ParseError::OnlyAwait, ParseError::AwaitNeedsConst, ParseError::OneTimeout,
@@ -715,6 +725,7 @@ fn a_parse_error_carries_its_own_parse_code() {
         ParseError::BoolLiteral,
     ];
     let codes: HashSet<&str> = all.iter().map(ParseError::code).collect();
+    assert!(all.iter().all(listed));
     assert_eq!(codes.len(), all.len(), "two parse errors share a code");
     assert!(codes.iter().all(|c| c.starts_with("parse/")));
 }
