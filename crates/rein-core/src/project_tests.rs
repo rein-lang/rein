@@ -1501,6 +1501,16 @@ fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
 }
 
 #[test]
+fn an_unlinked_struct_of_another_program_is_reported_once() {
+    let project = project_of(&[(
+        "f",
+        "import { Note } from \"owner/note.struct\";\n\n/** f */\nexport default function f({ summary }: Note) { return `x` }\n",
+    )]);
+    let reported: Vec<String> = project.check()["f"].iter().map(|d| d.message.clone()).filter(|m| m.contains("cannot find program")).collect();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+}
+
+#[test]
 fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
     let project = project_of(&[("f", "/** f */\nexport default function f({ x }: @owner/note) { return `x` }\n")]);
     assert!(has(&project.check()["f"], Severity::Error, "cannot find program `owner`; run `rein list` to list programs"));

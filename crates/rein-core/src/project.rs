@@ -578,7 +578,8 @@ impl Project {
     }
 
     /// Errors for the struct references of `f` that name another program and stay unbound. Only a project that was
-    /// never linked has one: the link binds it in `bind_program_types`, so this reports the unlinked case.
+    /// never linked has one: the link binds it in `bind_program_types`, so this reports the unlinked case. A named
+    /// import of the struct reports it at the import, in `import_check`, so the reference is skipped here.
     fn unbound_program_structs(&self, f: &Function) -> Vec<Diagnostic> {
         let param = f.struct_param().filter(|_| f.input_struct.is_none()).map(|p| p.ty.clone());
         let answers = f.answer_struct_refs().into_iter().filter(|(a, _)| f.answer_struct(a).is_none()).map(|(_, r)| r);
@@ -587,6 +588,9 @@ impl Project {
             .chain(answers)
             .filter_map(|r| {
                 let StructRef::Ref(r) = r else { return None };
+                if f.imports.iter().any(|i| i.is_struct() && i.reference() == r.value) {
+                    return None;
+                }
                 let (program, rest) = program_type_path(&r.value)?;
                 self.type_struct(self, program, rest).err().map(|e| Diagnostic::error(r.span, e))
             })
