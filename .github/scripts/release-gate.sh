@@ -13,7 +13,11 @@ runs="$(cat)"
 for name in $(cat "$dir/required-checks"); do
   printf '%s\n' "$runs" | grep -Fqx "$name completed success" && continue
   seen="$(printf '%s\n' "$runs" | awk -v n="$name" '$1 == n')"
-  fail "required check '$name' is ${seen:+not green: }${seen:-not found}. Wait for CI on this commit to pass, then re-run this job."
+  case "$seen" in
+    *" completed "*) next="Re-run or fix that check" ;; # failed or cancelled: waiting will not help
+    *) next="Wait for CI on this commit to pass" ;;
+  esac
+  fail "required check '$name' is ${seen:+not green: }${seen:-not found}. $next, then re-run this job."
 done
 bad="$(printf '%s\n' "$runs" | grep -v ' completed success$' || true)"
 [ -z "$bad" ] || fail "these checks are not green: $bad. Fix or re-run them, then re-run this job."
