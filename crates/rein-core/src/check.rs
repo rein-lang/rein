@@ -418,6 +418,7 @@ impl<'a> Checker<'a> {
     /// The value of an argument that binds to no parameter: it has no type, so a bare name is only a use.
     fn unbound_value(&mut self, v: &Value) {
         match v {
+            Value::Name(name) if is_boolean_literal(&name.value) => {}
             Value::Name(name) => {
                 self.used.insert(name.value.clone());
                 if self.lookup(&name.value).is_none() {
