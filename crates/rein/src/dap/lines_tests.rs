@@ -40,7 +40,7 @@ fn question_is_the_line_that_first_tests_it() {
 
 #[test]
 fn handoff_is_the_return_that_calls_the_target() {
-    let main = "import { merge } from \"./merge\";\n/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return merge(pr=pr);\n}\n";
+    let main = "import { merge } from \"./merge\";\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return merge(pr=pr);\n}\n";
     let root = std::env::temp_dir().join(format!("rein-lines-handoff-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("main.rein"), main).unwrap();

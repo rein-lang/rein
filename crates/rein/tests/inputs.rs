@@ -208,7 +208,7 @@ fn missing_input_is_an_error_response() {
 fn missing_inputs_are_all_named_in_one_error() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n",
+        "interface Input {\n  /** The place. */\n  place: string;\n  /** The source. */\n  source: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ place, source, draft }: Input) {\n  if (draft) {\n    return `Stop ${place}.`;\n  }\n  return `Go ${source}.`;\n}\n",
     )]);
     let out = step_in(flow.path(), &["--json"]);
     assert_eq!(code(&out), 1);
@@ -296,14 +296,17 @@ fn stdin_cannot_be_combined_with_input_flags() {
         Some("{}"),
     );
     assert_eq!(code(&out), 1);
-    assert_eq!(json(&out)["kind"], "error");
+    let v = json(&out);
+    assert_eq!(v["kind"], "error");
+    let message = v["message"].as_str().unwrap();
+    assert!(message.contains("--stdin") && message.contains("--input"), "{message}");
 }
 
 #[test]
 fn rein_eval_set_gives_a_string_parameter_its_value() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n",
     )]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", &format!("pr={LINK}"), "--set", "ok=yes"], None);
     assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
@@ -314,7 +317,7 @@ fn rein_eval_set_gives_a_string_parameter_its_value() {
 fn rein_eval_set_checks_an_iri_value_against_its_format() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
+        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
     )]);
     let bad = rein(&["eval", "main", "--root", flow.path(), "--set", "link=not-a-link", "--set", "ok=yes"], None);
     assert_eq!(code(&bad), 1, "{}{}", stdout(&bad), stderr(&bad));
@@ -329,7 +332,7 @@ fn rein_eval_set_checks_an_iri_value_against_its_format() {
 fn unknown_key_hint_names_no_key_when_a_given_input_fails_its_format() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
+        "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ link, ok }: Input) {\n  if (ok) {\n    return `Open ${link}.`;\n  }\n  return `none`;\n}\n",
     )]);
     // The real run rejects `link` before it asks `ok`, so the hint must not send the agent to `ok`.
     let bad = step_in(flow.path(), &["--input", "link=not-a-link", "--answer", "main.bogus=yes", "--json"]);
@@ -345,7 +348,7 @@ fn unknown_key_hint_names_no_key_when_a_given_input_fails_its_format() {
 fn rein_eval_asks_for_a_missing_string_value() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return `Link ${pr}`;\n  }\n  return `none`;\n}\n",
     )]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", "ok=yes"], None);
     assert_eq!(code(&out), 2);
@@ -359,7 +362,7 @@ fn all_string_body_that_is_not_one_template_literal_runs_as_a_function() {
     // Every parameter is `string`, but the body is not one template literal, so this is not a template.
     let flow = Flow::new(&[(
         "main.rein",
-        "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return askUser(question=pr);\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return askUser(question=pr);\n}\n",
     )]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", "pr=done"], None);
     assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
@@ -370,7 +373,7 @@ fn all_string_body_that_is_not_one_template_literal_runs_as_a_function() {
 fn all_string_template_run_by_itself_is_still_an_error() {
     let flow = Flow::new(&[(
         "main.rein",
-        "/** Entry. */\nexport default function main() {\n  return `x`;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n",
     ), (
         "tpl.rein",
         "/** Template. */\nexport default function tpl(\n  /** A */\n  a: string,\n) {\n  return `Hi ${a}`;\n}\n",
@@ -384,7 +387,7 @@ fn all_string_template_run_by_itself_is_still_an_error() {
 fn unused_string_input_is_a_warning() {
     let flow = Flow::new(&[(
         "main.rein",
-        "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./done;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./done;\n}\n",
     ), (
         "done.rein",
         "/** Done. */\nexport default function done() {\n  return `done`;\n}\n",
@@ -400,7 +403,7 @@ fn unused_string_input_is_a_warning() {
 fn string_input_in_a_condition_is_a_check_error() {
     let flow = Flow::new(&[(
         "main.rein",
-        "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  if (pr) {\n    return `a`;\n  }\n  return `b`;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  if (pr) {\n    return `a`;\n  }\n  return `b`;\n}\n",
     )]);
     let out = rein(&["check", flow.path()], None);
     assert_eq!(code(&out), 1);
@@ -410,7 +413,7 @@ fn string_input_in_a_condition_is_a_check_error() {
 #[test]
 fn hand_off_with_too_few_arguments_is_a_check_error() {
     let flow = Flow::new(&[
-        ("main.rein", "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./merge;\n}\n"),
+        ("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./merge;\n}\n"),
         ("merge.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Merge. */\nexport default function merge({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait.`;\n  }\n}\n"),
     ]);
     let out = rein(&["check", flow.path()], None);
@@ -421,7 +424,7 @@ fn hand_off_with_too_few_arguments_is_a_check_error() {
 #[test]
 fn hand_off_with_a_repeated_argument_name_is_a_check_error() {
     let flow = Flow::new(&[
-        ("main.rein", "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./merge(pr=pr, pr=pr);\n}\n"),
+        ("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./merge(pr=pr, pr=pr);\n}\n"),
         ("merge.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Merge. */\nexport default function merge({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait.`;\n  }\n}\n"),
     ]);
     let out = rein(&["check", flow.path()], None);
@@ -432,7 +435,7 @@ fn hand_off_with_a_repeated_argument_name_is_a_check_error() {
 #[test]
 fn hand_off_arguments_to_a_function_without_parameters_is_a_check_error() {
     let flow = Flow::new(&[
-        ("main.rein", "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./plain(pr);\n}\n"),
+        ("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return @./plain(pr);\n}\n"),
         ("plain.rein", "/** Plain. */\nexport default function plain() {\n  return `yes`;\n}\n"),
     ]);
     let out = rein(&["check", flow.path()], None);
@@ -443,7 +446,7 @@ fn hand_off_arguments_to_a_function_without_parameters_is_a_check_error() {
 #[test]
 fn argument_that_is_not_a_string_input_is_a_check_error() {
     let flow = Flow::new(&[
-        ("main.rein", "import { merge } from \"./merge\";\n\n/** Entry. */\nexport default function main(\n  /** C */\n  ci: \"green\" | \"red\",\n) {\n  return merge(pr=ci);\n}\n"),
+        ("main.rein", "import { merge } from \"./merge\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** C */\n  ci: \"green\" | \"red\",\n) {\n  return merge(pr=ci);\n}\n"),
         ("merge.rein", "/** Merge. */\nexport default function merge(\n  /** The link. */\n  pr: string,\n) {\n  return `Merge ${pr}`;\n}\n"),
     ]);
     let out = rein(&["check", flow.path()], None);
@@ -454,7 +457,7 @@ fn argument_that_is_not_a_string_input_is_a_check_error() {
 #[test]
 fn string_input_is_a_template_argument_and_the_check_is_clean() {
     let flow = Flow::new(&[
-        ("main.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return @./tpl(a=pr, b=`b`);\n  }\n\n  return `n`;\n}\n"),
+        ("main.rein", "interface Input {\n  /** The link. */\n  pr: string;\n  /** Ok? */\n  ok: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, ok }: Input) {\n  if (ok) {\n    return @./tpl(a=pr, b=`b`);\n  }\n\n  return `n`;\n}\n"),
         ("tpl.rein", "interface Input {\n  /** A */\n  a: string;\n  /** B */\n  b: string;\n}\n\n/** Template. */\nexport default function tpl({ a, b }: Input) {\n  return `${a} then ${b}`;\n}\n"),
     ]);
     let out = rein(&["check", flow.path()], None);
@@ -466,7 +469,7 @@ fn string_input_is_a_template_argument_and_the_check_is_clean() {
     assert_eq!(stdout(&run).trim(), format!("{LINK} then b"));
 }
 
-const TICKET_MAIN: &str = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+const TICKET_MAIN: &str = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
 const TICKET_JSON: &str = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20, \"examples\": [\"ABC-123\"] }";
 
 #[test]
@@ -483,7 +486,7 @@ fn eval_need_input_of_a_schema_type_carries_its_json_schema() {
 
 #[test]
 fn eval_need_input_of_a_builtin_format_carries_its_json_schema() {
-    let main = "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ link, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${link}.`;\n  }\n\n  return `Open ${link}.`;\n}\n";
+    let main = "interface Input {\n  /** The link. */\n  link: Iri;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ link, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${link}.`;\n  }\n\n  return `Open ${link}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", main)]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", "urgent=no", "--json"], None);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
@@ -492,7 +495,7 @@ fn eval_need_input_of_a_builtin_format_carries_its_json_schema() {
 
 #[test]
 fn eval_need_input_of_a_plain_string_has_no_schema_key() {
-    let main = "interface Input {\n  /** The note. */\n  note: string;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\nexport default function main({ note, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${note}.`;\n  }\n\n  return `Note ${note}.`;\n}\n";
+    let main = "interface Input {\n  /** The note. */\n  note: string;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ note, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${note}.`;\n  }\n\n  return `Note ${note}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", main)]);
     let out = rein(&["eval", "main", "--root", flow.path(), "--set", "urgent=no", "--json"], None);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
@@ -510,7 +513,7 @@ fn eval_need_input_of_a_schema_type_text_mode_is_unchanged() {
 
 #[test]
 fn step_text_mode_struct_answer_lists_fields_without_schema() {
-    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", pick), ("ticket.schema.json", TICKET_JSON)]);
     let out = step_in(flow.path(), &[]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -523,7 +526,7 @@ fn step_text_mode_struct_answer_lists_fields_without_schema() {
 fn stdin_request_carries_a_union_input() {
     let flow = Flow::new(&[(
         "main.rein",
-        "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Entry. */\nexport default function main({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait`;\n  }\n}\n",
+        "interface Input {\n  /** The link. */\n  pr: string;\n  /** CI? */\n  ci: \"green\" | \"red\";\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ pr, ci }: Input) {\n  switch (ci) {\n    case \"green\":\n      return `Merge ${pr}`;\n    case \"red\":\n      return `Wait`;\n  }\n}\n",
     )]);
     let good = json!({"inputs": {"pr": LINK, "ci": "green"}}).to_string();
     let out = rein(&["step", "--root", flow.path(), "--stdin"], Some(&good));

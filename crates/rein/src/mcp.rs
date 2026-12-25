@@ -113,7 +113,7 @@ impl Host {
 
     #[tool(description = "Start a Rein program as a saved run. Pass its inputs once here: the run keeps them, so later calls send only answers. Returns `run` (the run id) and the first step. Answer each question or request with rein_answer until kind is done, then do the done instruction.")]
     fn rein_start(&self, Parameters(Start { name, inputs, verbose }): Parameters<Start>) -> CallToolResult {
-        let (run, entry, first) = saved_run::start(&name, inputs);
+        let (run, entry, first) = saved_run::start(&name, inputs, None);
         self.log().start(run.as_deref(), Some(&name), &entry, &first);
         if matches!(first, StepResponse::Error { .. }) {
             return self.reply(Err(saved_run::value(None, &first, verbose).to_string()));
@@ -121,10 +121,10 @@ impl Host {
         self.reply(Ok(saved_run::value(run.as_deref(), &first, verbose).to_string()))
     }
 
-    #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. The run keeps its inputs and earlier answers, so send only the new answer.")]
+    #[tool(description = "Answer the key the run waits on. For a request, do the instruction first. Returns the next step. A wrong value returns an error step; the run stays alive and waits on the same key. A timeout error ends the run. The run keeps its inputs and earlier answers, so send only the new answer.")]
     fn rein_answer(&self, Parameters(Answer { run_id, value, verbose }): Parameters<Answer>) -> CallToolResult {
         let (key, next) = saved_run::answer_asked(&run_id, value.clone());
-        if key.is_empty() && matches!(next, StepResponse::Error { .. }) {
+        if key.is_empty() && matches!(next, StepResponse::Error { .. }) && !next.is_timeout() {
             return self.reply(Err(saved_run::value(Some(&run_id), &next, verbose).to_string()));
         }
         self.log().answer(&run_id, &key, &value, &next);
@@ -134,7 +134,7 @@ impl Host {
     #[tool(description = "Return the step a run waits on, computed from its saved inputs and answers.")]
     fn rein_status(&self, Parameters(Status { run_id, verbose }): Parameters<Status>) -> CallToolResult {
         let step = saved_run::status(&run_id);
-        if matches!(step, StepResponse::Error { .. }) {
+        if matches!(step, StepResponse::Error { .. }) && !step.is_timeout() {
             return self.reply(Err(saved_run::value(Some(&run_id), &step, verbose).to_string()));
         }
         self.reply(Ok(saved_run::value(Some(&run_id), &step, verbose).to_string()))
