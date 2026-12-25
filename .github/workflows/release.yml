@@ -28,13 +28,13 @@ jobs:
         run: |
           set -o pipefail # a failed gh api page must fail the gate
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "tagged commit is not on main"; exit 1; }
+            || { echo "release [run $GITHUB_RUN_ID]: tagged commit is not on main. Tag a commit on main." >&2; exit 1; }
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
             --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
               | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt
           # Required by name: the ci.yml `test` job and the linecheck.yml `check` job.
-          sh scripts/release-gate.sh test check < runs.txt
+          sh .github/scripts/release-gate.sh test check < runs.txt
 
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
@@ -51,7 +51,7 @@ jobs:
             v=$(cargo metadata --no-deps --format-version 1 \
               | jq -r --arg c "$crate" '.packages[]|select(.name==$c).version')
             [ "v$v" = "$GITHUB_REF_NAME" ] \
-              || { echo "tag $GITHUB_REF_NAME does not match $crate $v"; exit 1; }
+              || { echo "release [run $GITHUB_RUN_ID]: tag $GITHUB_REF_NAME does not match $crate $v. Tag v$v." >&2; exit 1; }
             if curl -sf -A "rein-release (github.com/rein-lang/rein)" \
               "https://crates.io/api/v1/crates/$crate/$v" >/dev/null; then
               echo "$crate $v already published, skipping"

@@ -5,6 +5,11 @@ on:
     branches: ["main"]
   pull_request:
 
+# Cancel only superseded PR runs: release.yml needs the checks of every main commit to finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -31,6 +36,6 @@ jobs:
 
       - run: cargo test --workspace
 
-      - run: sh scripts/release-gate-test.sh
+      - run: sh .github/scripts/release-gate-test.sh
 
       - run: cargo clippy --workspace --all-targets -- -D warnings
