@@ -1,11 +1,18 @@
 #!/usr/bin/env sh
-# Exercises release-gate.sh with fake check lists. Run: sh .github/scripts/release-gate-test.sh
+# Exercises release-gate.sh with fake check lists, with the names in required-checks (test, check). Run: sh .github/scripts/release-gate-test.sh
 set -u
-gate="$(dirname "$0")/release-gate.sh"
+dir="$(dirname "$0")"
+gate="$dir/release-gate.sh"
 fail=0
 
+# Each required name must be a job id in a workflow, so a renamed job fails here, not at release time.
+for name in $(cat "$dir/required-checks"); do
+  if grep -qx "  $name:" "$dir"/../workflows/*.yml; then echo "ok   job '$name' exists"
+  else echo "FAIL [run ${GITHUB_RUN_ID:-local}] required check '$name' is no job id in .github/workflows"; fail=1; fi
+done
+
 expect() { # expect <0|1> <label> <runs>
-  printf '%s' "$3" | sh "$gate" test check >/dev/null 2>&1
+  printf '%s' "$3" | sh "$gate" >/dev/null 2>&1
   got=$?; [ "$got" -ne 0 ] && got=1
   if [ "$got" -eq "$1" ]; then echo "ok   $2"; else echo "FAIL [run ${GITHUB_RUN_ID:-local}] $2 (exit $got)"; fail=1; fi
 }

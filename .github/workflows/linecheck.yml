@@ -27,5 +27,6 @@ jobs:
       # The README installs from a release tag; it must match the workspace version.
       - name: README install tag matches Cargo.toml version
         run: |
+          . .github/scripts/fail.sh
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          grep -q -- "--tag v$v " README.md || { echo "README.md must install with --tag v$v (workspace version $v)"; exit 1; }
+          grep -q -- "--tag v$v " README.md || fail "README.md must install with --tag v$v (workspace version $v). Change its install tag to v$v."

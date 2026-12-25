@@ -27,14 +27,16 @@ jobs:
       - name: Require tag on main with green CI
         run: |
           set -o pipefail # a failed gh api page must fail the gate
+          . .github/scripts/fail.sh
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "release [run $GITHUB_RUN_ID]: tagged commit is not on main. Tag a commit on main." >&2; exit 1; }
+            || fail "tagged commit is not on main. Tag a commit on main."
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
             --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
-              | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt
-          # Required by name: the ci.yml `test` job and the linecheck.yml `check` job.
-          sh .github/scripts/release-gate.sh test check < runs.txt
+              | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt \
+            || fail "could not read the check runs of $GITHUB_SHA. Re-run this job."
+          # Required by name: the job ids in .github/scripts/required-checks.
+          sh .github/scripts/release-gate.sh < runs.txt
 
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
@@ -47,11 +49,12 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
+          . .github/scripts/fail.sh
           for crate in rein-core rein; do
             v=$(cargo metadata --no-deps --format-version 1 \
               | jq -r --arg c "$crate" '.packages[]|select(.name==$c).version')
             [ "v$v" = "$GITHUB_REF_NAME" ] \
-              || { echo "release [run $GITHUB_RUN_ID]: tag $GITHUB_REF_NAME does not match $crate $v. Tag v$v." >&2; exit 1; }
+              || fail "tag $GITHUB_REF_NAME does not match $crate $v. Tag v$v."
             if curl -sf -A "rein-release (github.com/rein-lang/rein)" \
               "https://crates.io/api/v1/crates/$crate/$v" >/dev/null; then
               echo "$crate $v already published, skipping"
