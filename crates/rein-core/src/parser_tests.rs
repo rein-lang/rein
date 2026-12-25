@@ -700,3 +700,21 @@ fn request_takes_a_timeout_option() {
     let other = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { wait: \"3m\" });\n  return `x`;\n}\n";
     assert!(one_error(other).contains("takes one option, `timeout`"));
 }
+
+#[test]
+fn a_parse_error_carries_its_own_parse_code() {
+    let (_, diags) = parse("/** d */\nexport default function f(\n  /** a */ a: boolean,\n) {\n  if (a) { return \"1\" }\n  else { return \"2\" }\n}");
+    assert_eq!(diags[0].code, Some("parse/no-else"));
+    let all = [
+        ParseError::ImportsFirst, ParseError::DocPlaces, ParseError::NoVariables, ParseError::ReservedWord,
+        ParseError::NoLoops, ParseError::OnlyAwait, ParseError::AwaitNeedsConst, ParseError::OneTimeout,
+        ParseError::TimeoutOnFunction, ParseError::RequestOptions, ParseError::TimeoutTwice, ParseError::NoElse,
+        ParseError::NoDefault, ParseError::Unexpected { expected: "", found: "" }, ParseError::OneFunction { found: "" },
+        ParseError::TagQuotes { text: "" }, ParseError::OneWordName, ParseError::ExportFrom, ParseError::StructParamDoc,
+        ParseError::StructParamDestructured { ty: "" }, ParseError::DefaultOnlyString, ParseError::ReturnNeedsValue,
+        ParseError::BoolLiteral,
+    ];
+    let codes: HashSet<&str> = all.iter().map(ParseError::code).collect();
+    assert_eq!(codes.len(), all.len(), "two parse errors share a code");
+    assert!(codes.iter().all(|c| c.starts_with("parse/")));
+}
