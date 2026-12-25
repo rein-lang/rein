@@ -419,6 +419,7 @@ impl<'a> Checker<'a> {
     fn unbound_value(&mut self, v: &Value) {
         match v {
             Value::Name(name) if is_boolean_literal(&name.value) => {}
+            Value::Ref(_) => {}
             Value::Name(name) => {
                 self.used.insert(name.value.clone());
                 if self.lookup(&name.value).is_none() {
@@ -899,7 +900,8 @@ impl<'a> Checker<'a> {
             // A positional argument already has its error; check its value against the parameter at its place.
             let param = match &arg.name {
                 Some(n) => typed.iter().find(|(p, _)| *p == n.value),
-                None => typed.get(i),
+                // After a named argument, a position says nothing about the parameter.
+                None => typed.get(i).filter(|_| call.args[..i].iter().all(|a| a.name.is_none())),
             };
             match param {
                 Some((p, InputType::Callback)) => self.callback_arg(&arg.value, p),

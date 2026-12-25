@@ -1525,6 +1525,14 @@ fn an_unbound_argument_gets_no_wrong_string_error() {
     let extra = check_src(&review_caller("pr, big, ci, true"));
     assert!(!extra.iter().any(|d| d.message.contains("is not a string input")), "{extra:?}");
     assert!(!extra.iter().any(|d| d.message.contains("`true`")), "{extra:?}");
+    // A positional argument after a named one is not checked against the parameter at its place.
+    let mixed = check_src(&review_caller("big=big, pr, ci=ci"));
+    assert!(!mixed.iter().any(|d| d.message.contains("is `string`")), "{mixed:?}");
+    // An unbound reference gets no second error, and a positional argument of the wrong type gets the type error.
+    let reference = check_src(&review_caller("pr=pr, big=big, ci=ci, nope=@./x"));
+    assert!(!reference.iter().any(|d| d.message.contains("is a reference")), "{reference:?}");
+    let wrong = check_src(&review_caller("pr, pr, ci"));
+    assert!(wrong.iter().any(|d| d.message.contains("is `string`")), "{wrong:?}");
 }
 
 #[test]
