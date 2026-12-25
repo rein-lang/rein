@@ -1469,6 +1469,38 @@ fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program
 }
 
 #[test]
+fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
+    let home = std::env::temp_dir().join(format!("rein-core-holder-deps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("root/package.json", r#"{"name": "root", "dependencies": {"prog": "1", "owner": "1"}}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"prog/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    write("prog/package.json", r#"{"name": "prog", "dependencies": {}}"#);
+    write("prog/main.rein", entry);
+    write("prog/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let from_prog = p.struct_for("@prog/main", "owner/note").map(|(file, _)| file);
+    let from_ghost = p.struct_for("@ghost/main", "owner/note").map(|(file, _)| file);
+    fs::remove_dir_all(&home).unwrap();
+    assert!(from_prog.as_ref().is_err_and(|e| e.contains("program `owner` is not a dependency of `prog`")), "{from_prog:?}");
+    assert!(from_ghost.as_ref().is_err_and(|e| e.contains("cannot find program `ghost`; it is not linked or installed")), "{from_ghost:?}");
+}
+
+#[test]
 fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
     let project = project_of(&[("f", "/** f */\nexport default function f({ x }: @owner/note) { return `x` }\n")]);
     assert!(has(&project.check()["f"], Severity::Error, "cannot find program `owner`; run `rein list` to list programs"));

@@ -292,7 +292,7 @@ impl Project {
     /// of `<source>.struct.rein`. Returns the project path of that file, such as `ticket.struct`, and the struct.
     pub fn struct_for(&self, from: &str, source: &str) -> Result<(String, &Struct), String> {
         if let Some((program, rest)) = program_type_path(source) {
-            let (file, s) = self.type_struct(self, program, rest)?;
+            let (file, s) = self.type_struct(self.holder(from)?, program, rest)?;
             return Ok((format!("@{program}/{file}"), s));
         }
         let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
@@ -329,11 +329,18 @@ impl Project {
     /// `from` is a function of this project, or `@program/path` in a linked program. A program without a
     /// `package.json` may hand off to any program.
     fn undeclared(&self, from: &str, key: &str) -> Option<String> {
-        let owner = match from.strip_prefix('@').and_then(|f| f.split_once('/')) {
-            Some((program, _)) => &self.linked(program)?.project,
-            None => self,
-        };
+        let owner = self.holder(from).ok()?;
         owner.dependencies.as_ref()?.undeclared(key.split('/').next().unwrap_or(key))
+    }
+
+    /// The project that holds function `from`: this project, or the linked program that `@program/path` names.
+    fn holder(&self, from: &str) -> Result<&Project, String> {
+        let Some((program, _)) = from.strip_prefix('@').and_then(|f| f.split_once('/')) else { return Ok(self) };
+        match self.programs.get(program) {
+            Some(Ok(linked)) => Ok(&linked.project),
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Err(format!("cannot find program `{program}`; it is not linked or installed")),
+        }
     }
 
     fn linked(&self, program: &str) -> Option<&Linked> {
