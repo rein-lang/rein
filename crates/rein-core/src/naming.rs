@@ -32,6 +32,20 @@ pub fn camel_case_names(f: &Function) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// `true` and `false` are the `boolean` literals of an argument, never names.
+pub fn is_boolean_literal(name: &str) -> bool {
+    matches!(name, "true" | "false")
+}
+
+/// A boolean literal given as the name of a parameter, field or answer. The checker and rename both report it.
+pub struct BooleanLiteralName<'a>(pub &'a str);
+
+impl std::fmt::Display for BooleanLiteralName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` is a boolean literal; pick another name", self.0)
+    }
+}
+
 /// `isWorkInProgress` becomes `is_work_in_progress`; a run of capitals stays one word: `prURL` becomes `pr_url`.
 pub fn snake_case(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();

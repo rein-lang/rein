@@ -12,6 +12,7 @@ use lsp_types::{
 use rein_core::ast::{is_struct, StructRef, STRUCT_SUFFIX};
 use rein_core::diagnostic::Span;
 use rein_core::lexer::KEYWORDS;
+use rein_core::naming::{is_boolean_literal, BooleanLiteralName};
 use rein_core::project::{join, skips_folder, Project};
 
 use super::import_references::local_use_spans;
@@ -63,9 +64,9 @@ pub fn rename(state: &State, p: &RenameParams) -> Result<Option<WorkspaceEdit>, 
     if !is_identifier(new) || KEYWORDS.contains(&new) {
         return Err(format!("`{new}` is not a valid name: use letters, digits and `_`, and start with a letter"));
     }
-    // The checker refuses `true` and `false` as a parameter, field or answer name.
-    if matches!(symbol, Symbol::Param { .. } | Symbol::Field { .. }) && matches!(new, "true" | "false") {
-        return Err(format!("`{new}` is a boolean literal; pick another name"));
+    // The checker refuses them as a parameter, field or answer name; an import local would read as the literal.
+    if matches!(symbol, Symbol::Param { .. } | Symbol::Field { .. } | Symbol::ImportLocal { .. }) && is_boolean_literal(new) {
+        return Err(BooleanLiteralName(new).to_string());
     }
     match symbol {
         Symbol::Std(n) => Err(std_error(&n)),
