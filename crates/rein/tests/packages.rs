@@ -21,7 +21,7 @@ impl Sandbox {
     fn new(tag: &str) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("rein-packages-{tag}-{}-{nanos}-{n}", std::process::id()));
+        let base = sandbox_root().join(format!("rein-packages-{tag}-{}-{nanos}-{n}", std::process::id()));
         fs::create_dir_all(base.join("home")).unwrap();
         fs::create_dir_all(base.join("work")).unwrap();
         fs::create_dir_all(base.join("repo/.git")).unwrap();
@@ -63,14 +63,29 @@ impl Drop for Sandbox {
     }
 }
 
+/// The folder the sandboxes go in. Rein takes the nearest `rein/` folder above the working directory, and otherwise the
+/// nearest `.git` folder. So the folder and each of its parents must hold neither. Tries the cargo target temp folder,
+/// then `$HOME/.cache/rein-test` (absolute `HOME` only), then the shared temp folder.
+fn sandbox_root() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .map(|h| h.join(".cache/rein-test"));
+    [Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))), home, Some(std::env::temp_dir())]
+        .into_iter()
+        .flatten()
+        .find(|root| root.ancestors().all(|d| !d.join("rein").is_dir() && !d.join(".git").exists()))
+        .expect("no clean folder: none of the target temp, $HOME/.cache/rein-test or the temp folder is free of `rein/` and `.git`")
+}
+
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-const ENTRY: &str = "/** A program. */\nexport default function main() {\n  return `ok`;\n}\n";
+const ENTRY: &str = "/** A program. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n";
 
-const ENTRY_WITH_QUESTION: &str = "/**\n * Plain tool.\n */\nexport default function main(\n  /** Is it urgent? */\n  urgent: boolean,\n) {\n  if (urgent) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+const ENTRY_WITH_QUESTION: &str = "/**\n * Plain tool.\n */\n@timeout(0)\nexport default function main(\n  /** Is it urgent? */\n  urgent: boolean,\n) {\n  if (urgent) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
 
 /// Lays out one package the way pnpm does under `<base>/npm`: the files under `node_modules/.pnpm/<store>/node_modules/
 /// <name>`, and a symlink at `node_modules/<link>`. An npm alias has `link` different from `name`.
@@ -86,8 +101,13 @@ fn pnpm_package(base: &Path, store: &str, name: &str, link: &str, manifest: &str
     std::os::unix::fs::symlink(&target, &link_path).unwrap();
 }
 
-/// Packages used by the discovery tests, under `base/npm`.
+/// Packages used by the discovery tests, under `base/npm`. Only the direct dependencies are programs. `hoisted-dep` is a
+/// package a dependency needs: pnpm hoists it to the top level, and it has a Rein entry, so it must not be listed.
 fn lay_out_packages(base: &Path) {
+    // Programs can be in any of the three maps: `pnpm add -D` and `-O` write the other two.
+    write(&base.join("npm/package.json"), r#"{"dependencies": {"plain-tool": "1.0.0", "pr-v1": "npm:pr@1.0.0", "lodash-like": "4.0.0"}, "devDependencies": {"pr-v2": "npm:pr@2.0.0"}, "optionalDependencies": {"@scope/tool": "2.0.0"}}"#);
+    write(&base.join("npm/node_modules/hoisted-dep/rein.json"), r#"{"name": "hoisted-dep"}"#);
+    write(&base.join("npm/node_modules/hoisted-dep/main.rein"), ENTRY);
     pnpm_package(base, "plain-tool@1.0.0", "plain-tool", "plain-tool",
         r#"{"name": "plain-tool", "version": "1.0.0", "description": "A plain tool.", "engines": {"rein": "^0.1.0"}}"#,
         Some(ENTRY_WITH_QUESTION));
@@ -118,7 +138,7 @@ fn list_finds_user_packages_by_their_link_names() {
     let sb = Sandbox::new("list-user");
     lay_out_packages(&sb.programs());
     let list = rein_list(&sb, &sb.work());
-    // The non-Rein package and the `.pnpm` store are not programs. The two aliases are two programs.
+    // The non-Rein package, the hoisted dependency and the `.pnpm` store are not programs. The two aliases are two programs.
     assert_eq!(names(&list), ["@scope/tool", "plain-tool", "pr-v1", "pr-v2"]);
 
     let by = |name: &str| list.iter().find(|f| f["name"] == name).unwrap();
@@ -216,10 +236,13 @@ fn global_flag_runs_in_the_user_folder_and_is_not_passed_on() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let out = sb.rein(&sb.repo(), &["uninstall", "--global", "pr-v1"]).env("REIN_PNPM", &pnpm).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(
-        calls(&sb),
-        [call(&user, &["add", "--ignore-scripts", "pr-handling@^2"]), call(&user, &["remove", "pr-v1"])]
-    );
+    // pnpm runs in a copy beside the live store, which the run then swaps in. Programs never see a half-built store.
+    let calls = calls(&sb);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|c| c[0].contains("/npm.staging-")), "{calls:?}");
+    assert_eq!(calls[0][1..].join(" "), "add --ignore-scripts pr-handling@^2");
+    assert_eq!(calls[1][1..].join(" "), "remove pr-v1");
+    assert!(user.join("package.json").is_file());
     assert!(!sb.repo().join("rein/npm").exists());
 }
 
@@ -307,6 +330,42 @@ fn missing_pnpm_is_a_clear_error() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("pnpm is not installed"));
+}
+
+/// Real pnpm, from local folders, with no network. The program's path is a real folder, not a link into `.pnpm`, and
+/// it keeps the same path and shows the new version after an upgrade. Skipped when pnpm is not on PATH, so CI skips it
+/// until it installs pnpm.
+#[cfg(unix)]
+#[test]
+fn installed_program_path_is_a_real_folder_that_survives_an_upgrade() {
+    if Command::new("pnpm").arg("--version").output().is_err() {
+        eprintln!("skipped: pnpm is not on PATH");
+        return;
+    }
+    let sb = Sandbox::new("upgrade");
+    for version in ["1", "2"] {
+        let src = sb.work().join(format!("v{version}"));
+        write(&src.join("package.json"), &format!(r#"{{"name": "stable-prog", "version": "{version}.0.0"}}"#));
+        write(&src.join("rein.json"), r#"{"name": "stable-prog"}"#);
+        write(&src.join("main.rein"), &format!("/** Version {version}. */\n@timeout(0)\nexport default function main() {{\n  return `v{version}`;\n}}\n"));
+    }
+    let path = sb.programs().join("npm/node_modules/stable-prog");
+    let install = |version: &str| {
+        let arg = format!("file:{}", sb.work().join(format!("v{version}")).display());
+        let out = sb.rein(&sb.work(), &["install", &arg, "-g"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    install("1");
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{} is not a real folder", path.display());
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 1"));
+    install("2");
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{} is not a real folder after the upgrade", path.display());
+    assert!(fs::read_to_string(path.join("main.rein")).unwrap().contains("Version 2"));
+    let list = rein_list(&sb, &sb.work());
+    let program = list.iter().find(|f| f["name"] == "stable-prog").expect("stable-prog is listed");
+    assert_eq!(program["path"], path.display().to_string());
 }
 
 #[test]

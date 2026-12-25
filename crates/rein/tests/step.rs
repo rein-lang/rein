@@ -101,7 +101,7 @@ fn stdin_walk_reaches_done_and_feeds_back_answers() {
             other => panic!("unexpected kind `{other}`: {v}"),
         }
     };
-    assert_eq!(codes, [2, 2, 2, 3, 0]);
+    assert_eq!(codes, [2, 2, 2, 0, 0]);
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
 }
@@ -135,7 +135,7 @@ fn exit_code_is_zero_for_done() {
 }
 
 #[test]
-fn exit_code_is_three_for_a_request() {
+fn exit_code_is_zero_for_a_request() {
     let out = step_flags(&[
         "--json",
         "--answer",
@@ -145,10 +145,26 @@ fn exit_code_is_three_for_a_request() {
         "--answer",
         "faq.article_found=yes",
     ]);
-    assert_eq!(code(&out), 3);
+    assert_eq!(code(&out), 0);
     let v = json(&out);
     assert_eq!(v["kind"], "request");
     assert_eq!(v["key"], "faq.solved");
+}
+
+#[test]
+fn rejected_answer_names_the_key_to_drop() {
+    let out = step_flags(&["--json", "--answer", "main.vip=maybe"]);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("drop `main.vip` from the answers you send"), "{v}");
+}
+
+#[test]
+fn unknown_answer_key_names_the_key_the_step_expects() {
+    let out = step_flags(&["--json", "--answer", "vip=yes"]);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("unknown key `vip`; the step expects `main.vip`;"), "{v}");
 }
 
 #[test]
@@ -166,7 +182,7 @@ fn text_output_shows_the_question_and_how_to_answer_it() {
     assert_eq!(code(&out), 2);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("question: main.vip: boolean"), "{text}");
-    assert!(text.contains("--answer main.vip=<value>"), "{text}");
+    assert!(text.contains("--answer 'main.vip=<value>'"), "{text}");
     assert!(text.contains("trace: main"), "{text}");
 }
 
@@ -272,4 +288,30 @@ fn run_json_lines_walks_to_done_and_survives_a_bad_answer() {
     let last = replies.last().unwrap();
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
+}
+
+#[test]
+fn split_json_answer_says_how_to_quote_it() {
+    // The shell splits an unquoted JSON answer at its spaces, so `task:merge}` reads as a program name.
+    let out = rein(&["step", "--json", "--answer", "main.pick={\"pr\":\"x\",", "task:merge}"], None);
+    assert_eq!(code(&out), 1);
+    let v = json(&out);
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains("quote the whole key=value") && message.contains("--stdin"), "{v}");
+}
+
+#[test]
+fn split_json_answer_on_the_command_line_says_how_to_quote_it() {
+    // Clap rejects the stray words of a split JSON answer before any flow is read.
+    let out = rein(&["step", "--flow", "nope", "--answer", "main.pick={\"pr\":\"x\",", "\"task\":\"merge\"}"], None);
+    assert_eq!(code(&out), 2);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("hint: quote the whole key=value"), "{text}");
+}
+
+#[test]
+fn help_shows_a_quoted_json_answer() {
+    let out = rein(&["step", "--help"], None);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("quote the whole key=value") && text.contains("--stdin"), "{text}");
 }

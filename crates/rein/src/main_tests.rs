@@ -16,3 +16,13 @@ fn cli_reference_starts_with_notice_and_lists_every_command() {
         assert!(doc.contains(&heading), "reference lacks {heading}");
     }
 }
+
+#[test]
+fn shell_word_quotes_a_key_with_shell_characters() {
+    use crate::cli::shell_word;
+    assert_eq!(shell_word("main.vip=yes"), "main.vip=yes");
+    assert_eq!(shell_word("main.b>fn.ok=true"), "'main.b>fn.ok=true'");
+    assert_eq!(shell_word("main.vip=<value>"), "'main.vip=<value>'");
+    assert_eq!(shell_word("a'b=1"), "'a'\\''b=1'");
+    assert_eq!(shell_word("p={\"pr\":\"x\"}"), "'p={\"pr\":\"x\"}'");
+}
