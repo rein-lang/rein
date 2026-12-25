@@ -13,9 +13,9 @@ A Rein program asks one question at a time. The agent answers, and the program g
 - **No skipped steps.** The agent gets the next step only after it answers.
 - **The same result each run.** The same answers lead to the same step.
 - **See what happened.** `rein watch` shows the agents that run now and the step each one waits on. `rein graph` and `rein debug` show the path.
-- **Change it safely.** `rein check` reports each place that needs a new case.
+- **Change it safely.** `rein check` reports each `switch` that needs a case for a new member.
 - **Install, share and update like an app.** `rein install -g <package>`, `rein list` and `rein update`.
-- **The agent finds its apps.** `rein agent-context` and `rein hook` give the agent the list of visible programs. The agent starts the one that matches the task.
+- **The agent finds its apps.** `rein agent-context` prints the list of visible programs, and `rein hook` adds it to the agent's first prompt. The agent starts the one that matches the task.
 - **Asks a person when it must.** A program can stop, ask a person, and branch on the answer.
 - **Programs call programs.** One program hands off to another.
 
