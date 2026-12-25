@@ -339,7 +339,7 @@ impl Project {
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(&linked.project),
             Some(Err(reason)) => Err(reason.clone()),
-            None => Err(format!("cannot find program `{program}`; it is not linked or installed")),
+            None => Err(ImportTypeError::NotLinked(program.into()).to_string()),
         }
     }
 
@@ -1131,12 +1131,43 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 /// and the error names the file.
 /// The error for a type import, such as `review-handler/gone.schema`, whose program has no such type file.
 fn missing_program_type(program: &str, path: &str) -> String {
-    format!("program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it")
+    ImportTypeError::MissingType { program: program.into(), path: path.into() }.to_string()
 }
 
 /// Names the program `program` in the error `e` of one of its type imports.
 fn in_program(program: &str, e: String) -> String {
-    format!("program `{program}`: {e}")
+    ImportTypeError::InProgram { program: program.into(), reason: e }.to_string()
+}
+
+/// An error in a type import, such as `review-handler/gone.schema`. `Display` gives the message the user reads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportTypeError {
+    /// A path that names a type file of a program, but not a valid one.
+    NotTypePath(String),
+    /// The program has no type file at `path`.
+    MissingType { program: String, path: String },
+    /// The type that program `program` names has the error `reason`.
+    InProgram { program: String, reason: String },
+    /// No linked program has this name, so the program is not linked or installed.
+    NotLinked(String),
+}
+
+impl std::fmt::Display for ImportTypeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotTypePath(path) => write!(
+                f,
+                "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
+                 and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
+            ),
+            Self::MissingType { program, path } => write!(
+                f,
+                "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
+            ),
+            Self::InProgram { program, reason } => write!(f, "program `{program}`: {reason}"),
+            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; it is not linked or installed"),
+        }
+    }
 }
 
 fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {

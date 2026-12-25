@@ -258,10 +258,7 @@ pub fn path_error(path: &str) -> Option<String> {
                 return None;
             }
             if rest.ends_with(STRUCT_SUFFIX) || rest.ends_with(SCHEMA_SUFFIX) {
-                return Some(format!(
-                    "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
-                     and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
-                ));
+                return Some(crate::project::ImportTypeError::NotTypePath(path.into()).to_string());
             }
             return Some(format!(
                 "`\"{path}\"` names a function inside a program; import the program, such as `\"{program}\"`, \
