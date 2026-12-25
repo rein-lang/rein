@@ -14,6 +14,10 @@ pub enum Tok {
     Template(Vec<Piece>),
     /// A reference such as `@./ci/fix`, with the path as written.
     Ref(String),
+    /// A bare `@`: the type of a callback parameter, such as `then: @`.
+    At,
+    /// A whole number, optionally with a `-`, as written: `0` in `@timeout(0)`. Only a budget reads it.
+    Num(String),
     /// A word Rein reserves so it can give a helpful error, such as `for` or `const`.
     Reserved(String),
     Import,
@@ -66,6 +70,7 @@ impl Tok {
             Tok::Doc(_) => "doc comment".to_string(),
             Tok::Template(_) => "template literal".to_string(),
             Tok::Ref(p) => format!("reference `@{p}`"),
+            Tok::Num(n) => format!("number `{n}`"),
             other => format!("`{}`", other.text()),
         }
     }
@@ -83,6 +88,7 @@ impl Tok {
             Tok::Case => "case",
             Tok::Return => "return",
             Tok::Boolean => "boolean",
+            Tok::At => "@",
             Tok::LBrace => "{",
             Tok::RBrace => "}",
             Tok::LParen => "(",
@@ -98,7 +104,7 @@ impl Tok {
             Tok::OrOr => "||",
             Tok::EqEqEq => "===",
             Tok::NotEqEq => "!==",
-            Tok::Ident(_) | Tok::Str(_) | Tok::Reserved(_) | Tok::Doc(_) | Tok::Template(_) | Tok::Ref(_) | Tok::Eof => "",
+            Tok::Ident(_) | Tok::Str(_) | Tok::Reserved(_) | Tok::Doc(_) | Tok::Template(_) | Tok::Ref(_) | Tok::Num(_) | Tok::Eof => "",
         }
     }
 }
@@ -123,6 +129,8 @@ pub fn lex(src: &str) -> Result<Vec<(Tok, Span)>, Diagnostic> {
                 lex_template(src, pos)?
             } else if c == '@' {
                 lex_ref(src, pos)?
+            } else if c.is_ascii_digit() || (c == '-' && src[pos + 1..].starts_with(|d: char| d.is_ascii_digit())) {
+                lex_number(src, pos)
             } else {
                 lex_punct(src, pos)?
             };
@@ -233,6 +241,14 @@ fn lex_string(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
 }
 
 /// `@./path` or `@../path`: a reference to another function of the project, relative to this file.
+/// A whole number with an optional `-`, such as `0` or `-5`. The parser reads it only as a budget.
+fn lex_number(src: &str, pos: usize) -> (Tok, usize) {
+    let rest = &src[pos..];
+    let sign = usize::from(rest.starts_with('-'));
+    let len = sign + rest[sign..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - sign);
+    (Tok::Num(rest[..len].to_string()), pos + len)
+}
+
 /// Any other `@` starts a reference to another program (`lex_program`).
 /// The path has no extension. Returns the path as written.
 fn lex_ref(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
@@ -258,12 +274,25 @@ fn lex_ref(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     Ok((Tok::Ref(path.to_string()), pos + 1 + len))
 }
 
+/// True when the token at `i` is the `@timeout` of a budget annotation: `@timeout(`, first in the file or right after a
+/// doc comment or the end of an item. Any other `@timeout(` is a call of a program named `timeout`.
+pub fn is_timeout_annotation(tokens: &[(Tok, Span)], i: usize) -> bool {
+    let is_timeout = matches!(&tokens[i].0, Tok::Ref(path) if path == "timeout");
+    let call = tokens.get(i + 1).is_some_and(|t| t.0 == Tok::LParen);
+    let at_item = i == 0 || matches!(tokens[i - 1].0, Tok::Doc(_) | Tok::RBrace | Tok::RParen | Tok::Semi);
+    is_timeout && call && at_item
+}
+
 /// `@program` or `@program/function`: a reference to another installed program, by the name `rein list` shows.
 /// The program name may hold `-`. A function path holds names of letters, digits and `_`. Returns the text as written.
 fn lex_program(src: &str, pos: usize) -> Result<(Tok, usize), Diagnostic> {
     let rest = &src[pos + 1..];
     let len = rest.find(|c: char| !(is_ident_char(c) || c == '-' || c == '/')).unwrap_or(rest.len());
     let path = &rest[..len];
+    // `@` with no name after it is the callback type, such as `then: @`.
+    if len == 0 && !rest.starts_with(['.', '-']) {
+        return Ok((Tok::At, pos + 1));
+    }
     let span = Span::new(pos, pos + 1 + len);
     let mut segments = path.split('/');
     let program = segments.next().unwrap_or_default();

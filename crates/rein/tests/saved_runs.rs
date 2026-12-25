@@ -138,22 +138,148 @@ fn concurrent_answers_to_one_key_let_exactly_one_win() {
     // The winner may end the run, so a loser is any error step: "given twice" or "the run has ended".
     let losers = outcomes.iter().filter(|o| o["kind"] == "error").count();
     assert_eq!(losers, 7, "{outcomes:?}");
+    // One run file and its copy of the program. No lock file or temp file is left.
     let leftovers: Vec<_> = std::fs::read_dir(&saved).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+}
+
+/// Copies a program folder, so a test can remove it the way a reinstall replaces it.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+// Issue #357: a run steps from the copy it took at start, so a reinstall of its program does not break it.
+#[test]
+fn a_reinstalled_program_does_not_change_a_run() {
+    let saved = scratch("reinstall");
+    let install = scratch("reinstall-program");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rein/pr-handling"), &install);
+    let main = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", main.to_str().unwrap(), "--input", "pr=https://github.com/o/r/pull/1"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+    let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
+    assert_eq!(code, 2, "{next}");
+
+    // The install is replaced between two steps.
+    std::fs::remove_dir_all(&install).unwrap();
+    let (_, step) = rein(&saved, &["answer", &run, "main.task=review"]);
+    assert_ne!(step["kind"], "error", "{step}");
+    assert!(!step["message"].as_str().unwrap_or_default().contains("changed"), "{step}");
+    let (_, status) = rein(&saved, &["status", &run]);
+    assert_ne!(status["kind"], "error", "{status}");
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_eq!((code, stopped["stopped"].as_bool()), (0, Some(true)), "{stopped}");
+    assert!(std::fs::read_dir(&saved).unwrap().flatten().next().is_none(), "the run copy is removed with the run");
+}
+
+// A schema import binds from its `.schema.json` file on every load, so the copy must hold that file too.
+#[test]
+fn a_reinstalled_schema_program_still_reads_its_schema() {
+    let saved = scratch("reinstall-schema");
+    let install = scratch("reinstall-schema-program");
+    std::fs::create_dir_all(&install).unwrap();
+    let main = "import { Ticket } from \"./ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
+    std::fs::write(install.join("main.rein"), main).unwrap();
+    std::fs::write(install.join("ticket.schema.json"), schema).unwrap();
+    let program = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", program.to_str().unwrap(), "--input", "ticket=ABC-123"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    std::fs::remove_dir_all(&install).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
+    assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
+}
+
+/// A linked program that a run hands off to: one function that answers with its `pr`.
+fn linked_program(home: &Path, text: &str) {
+    let dir = home.join("pr-handling");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.rein"), text).unwrap();
+    std::fs::write(dir.join("rein.json"), r#"{"entry":"main.rein"}"#).unwrap();
+}
+
+/// Runs `rein` with `home` as the user programs folder, and runs saved in `saved`.
+fn rein_in(home: &Path, saved: &Path, args: &[&str]) -> (i32, Value) {
+    let out: Output = Command::new(env!("CARGO_BIN_EXE_rein"))
+        .env("REIN_RUNS_DIR", "")
+        .env("REIN_SAVED_RUNS_DIR", saved)
+        .env("REIN_HOME", home)
+        .env("REIN_SYSTEM_DIRS", home.join("none"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"));
+    (out.status.code().unwrap_or(-1), value)
 }
 
 #[test]
-fn a_changed_program_digest_is_an_error_on_status_and_answer() {
-    let saved = scratch("digest");
-    let run = start_pr(&saved);
-    let path = saved.join(format!("{run}.json"));
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(!file["digest"].as_str().unwrap().is_empty(), "{file}");
-    file["digest"] = "0000000000000000".into();
-    std::fs::write(&path, file.to_string()).unwrap();
-    for args in [vec!["status", &run], vec!["answer", &run, "main.draft=no"]] {
-        let (code, step) = rein(&saved, &args);
-        assert_eq!((code, step["kind"].as_str()), (1, Some("error")), "{step}");
-        assert!(step["message"].as_str().unwrap().contains("program changed"), "{step}");
-    }
+fn a_linked_program_reinstalled_mid_run_keeps_the_version_the_run_started_with() {
+    let home = scratch("reinstall-home");
+    let saved = scratch("reinstall-saved");
+    let caller = "import { main as prHandling } from \"pr-handling\";\n\n/** Handler. */\n@timeout(0)\nexport default function main(\n  /** The PR link. */\n  pr: string,\n) {\n  return prHandling(pr=pr);\n}\n";
+    std::fs::create_dir_all(home.join("handler")).unwrap();
+    std::fs::write(home.join("handler/main.rein"), caller).unwrap();
+    std::fs::write(home.join("handler/rein.json"), r#"{"entry":"main.rein"}"#).unwrap();
+    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Handle ${pr}.`;\n}\n");
+
+    let (code, start) = rein_in(&home, &saved, &["start", "handler", "--input", "pr=u/1"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+    let key = start["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with("@pr-handling/"), "{start}");
+
+    // The program is reinstalled between the two steps.
+    linked_program(&home, "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return `Changed ${pr}.`;\n}\n");
+
+    let (_, next) = rein_in(&home, &saved, &["answer", &run, &format!("{key}=false")]);
+    assert_eq!(next["kind"], "done", "{next}");
+    assert_eq!(next["instruction"], "Handle u/1.", "{next}");
+}
+
+// A schema in a folder the loader skips (a nested flow folder) is read by its import path, so the copy must hold it.
+#[test]
+fn a_schema_in_a_skipped_folder_is_copied_with_the_run() {
+    let saved = scratch("skipped-schema");
+    let install = scratch("skipped-schema-program");
+    std::fs::create_dir_all(install.join("sub")).unwrap();
+    std::fs::write(install.join("sub/main.rein"), "@timeout(0)\nexport default function main() {\n  return \"sub\";\n}\n").unwrap();
+    let main = "import { Ticket } from \"./sub/ticket.schema\";\n\ninterface Input {\n  /** The ticket to fix. */\n  ticket: Ticket;\n  /** Is it urgent? */\n  urgent: boolean;\n}\n/** Entry. */\n@timeout(0)\nexport default function main({ ticket, urgent }: Input) {\n  if (urgent) {\n    return `Hurry ${ticket}.`;\n  }\n\n  return `Fix ${ticket}.`;\n}\n";
+    let schema = "{ \"title\": \"Ticket\", \"type\": \"string\", \"pattern\": \"^[A-Z]+-[0-9]+$\", \"maxLength\": 20 }";
+    std::fs::write(install.join("main.rein"), main).unwrap();
+    std::fs::write(install.join("sub/ticket.schema.json"), schema).unwrap();
+    let program = install.join("main.rein");
+    let (code, start) = rein(&saved, &["start", program.to_str().unwrap(), "--input", "ticket=ABC-123"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    std::fs::remove_dir_all(&install).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.urgent=no"]);
+    assert_eq!((code, next["kind"].as_str()), (0, Some("done")), "{next}");
+}
+
+// A run saved before budgets has a copy with no `@timeout` on its entry. It still answers, with no limit.
+#[test]
+fn a_run_saved_before_budgets_still_answers() {
+    let saved = scratch("before-budgets");
+    let (code, start) = rein(&saved, &["start", "rein/support-ticket/main.rein", "--input", "category=billing"]);
+    assert_eq!(code, 2, "{start}");
+    let run = start["run"].as_str().unwrap().to_string();
+
+    let copy = saved.join(format!("{run}.program/main.rein"));
+    let text = std::fs::read_to_string(&copy).unwrap();
+    std::fs::write(&copy, text.replace("@timeout(\"10m\")\n", "")).unwrap();
+    let (code, next) = rein(&saved, &["answer", &run, "main.vip=false"]);
+    assert_eq!((code, next["kind"].as_str()), (2, Some("question")), "{next}");
 }

@@ -31,7 +31,7 @@ jobs:
             || { echo "tagged commit is not on main"; exit 1; }
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
-            --jq '.check_runs[] | select(.name != "publish")
+            --jq '.check_runs[] | select(.name != "publish" and .name != "github-release")
               | "\(.name) \(.status) \(.conclusion)"' | tee runs.txt
           [ -s runs.txt ] || { echo "no CI runs found"; exit 1; }
           ! grep -qv ' completed success$' runs.txt \
@@ -58,3 +58,14 @@ jobs:
             fi
             cargo publish -p "$crate"
           done
+
+  # GitHub release notes: generated from the merged PRs since the previous tag.
+  github-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rein $GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -83,9 +83,9 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-const ENTRY: &str = "/** A program. */\nexport default function main() {\n  return `ok`;\n}\n";
+const ENTRY: &str = "/** A program. */\n@timeout(0)\nexport default function main() {\n  return `ok`;\n}\n";
 
-const ENTRY_WITH_QUESTION: &str = "/**\n * Plain tool.\n */\nexport default function main(\n  /** Is it urgent? */\n  urgent: boolean,\n) {\n  if (urgent) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
+const ENTRY_WITH_QUESTION: &str = "/**\n * Plain tool.\n */\n@timeout(0)\nexport default function main(\n  /** Is it urgent? */\n  urgent: boolean,\n) {\n  if (urgent) {\n    return `yes`;\n  }\n  return `no`;\n}\n";
 
 /// Lays out one package the way pnpm does under `<base>/npm`: the files under `node_modules/.pnpm/<store>/node_modules/
 /// <name>`, and a symlink at `node_modules/<link>`. An npm alias has `link` different from `name`.
@@ -347,7 +347,7 @@ fn installed_program_path_is_a_real_folder_that_survives_an_upgrade() {
         let src = sb.work().join(format!("v{version}"));
         write(&src.join("package.json"), &format!(r#"{{"name": "stable-prog", "version": "{version}.0.0"}}"#));
         write(&src.join("rein.json"), r#"{"name": "stable-prog"}"#);
-        write(&src.join("main.rein"), &format!("/** Version {version}. */\nexport default function main() {{\n  return `v{version}`;\n}}\n"));
+        write(&src.join("main.rein"), &format!("/** Version {version}. */\n@timeout(0)\nexport default function main() {{\n  return `v{version}`;\n}}\n"));
     }
     let path = sb.programs().join("npm/node_modules/stable-prog");
     let install = |version: &str| {

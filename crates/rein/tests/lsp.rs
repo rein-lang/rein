@@ -183,7 +183,7 @@ fn temp_project(tag: &str) -> PathBuf {
     .unwrap();
     fs::write(
         root.join("main.rein"),
-        "/** Entry. */\nexport default function main() {\n  return @./target;\n}\n",
+        "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./target;\n}\n",
     )
     .unwrap();
     root
@@ -566,7 +566,7 @@ fn a_nested_project_is_not_checked_as_part_of_the_outer_one() {
 
     // Opening main makes the outer project check again. It must not add sub's file as an unreachable one.
     let main = uri_of(&root, "main.rein");
-    server.open(&main, "/** Entry. */\nexport default function main() {\n  return @./target;\n}\n");
+    server.open(&main, "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./target;\n}\n");
     let next = server.wait_diagnostics(&x, |_| true);
     assert!(has_message(&next, "cannot find function `@./nope`"), "{next:?}");
     assert!(!has_message(&next, "not reachable"), "{next:?}");
@@ -1167,8 +1167,8 @@ fn escalate_calls() -> Vec<Spot> {
     vec![
         spot("faq.rein", 8, 11, 8, 22),
         spot("faq.rein", 24, 9, 24, 20),
-        spot("main.rein", 12, 11, 12, 22),
-        spot("main.rein", 19, 13, 19, 24),
+        spot("main.rein", 13, 11, 13, 22),
+        spot("main.rein", 20, 13, 20, 24),
         spot("refund.rein", 8, 11, 8, 22),
     ]
 }
@@ -1182,7 +1182,7 @@ fn references_list_every_call_of_a_function() {
     let main = open_file(&mut server, &root, "main.rein");
 
     // From the function's own name, from anywhere in its file, and from a reference to it.
-    for (id, uri, line, character) in [(2, &escalate, 3, 26), (3, &escalate, 4, 20), (4, &main, 12, 15)] {
+    for (id, uri, line, character) in [(2, &escalate, 3, 26), (3, &escalate, 4, 20), (4, &main, 13, 15)] {
         let mut params = at(uri, line, character);
         params["context"] = json!({"includeDeclaration": false});
         let refs = server.request(id, "textDocument/references", params);
@@ -1190,7 +1190,7 @@ fn references_list_every_call_of_a_function() {
     }
 
     // With the declaration, the function's own name is in the list too.
-    let mut params = at(&main, 12, 15);
+    let mut params = at(&main, 13, 15);
     params["context"] = json!({"includeDeclaration": true});
     let refs = server.request(5, "textDocument/references", params);
     let mut expected = escalate_calls();
@@ -1351,20 +1351,20 @@ fn call_hierarchy_lists_incoming_and_outgoing_calls() {
         calls_of(&root, &incoming["result"], "from"),
         vec![
             ("faq".to_string(), vec![spot("faq.rein", 8, 11, 8, 22), spot("faq.rein", 24, 9, 24, 20)]),
-            ("main".to_string(), vec![spot("main.rein", 12, 11, 12, 22), spot("main.rein", 19, 13, 19, 24)]),
+            ("main".to_string(), vec![spot("main.rein", 13, 11, 13, 22), spot("main.rein", 20, 13, 20, 24)]),
             ("refund".to_string(), vec![spot("refund.rein", 8, 11, 8, 22)]),
         ],
         "{incoming}"
     );
 
-    let items = server.request(4, "textDocument/prepareCallHierarchy", at(&main, 10, 25));
+    let items = server.request(4, "textDocument/prepareCallHierarchy", at(&main, 11, 25));
     let outgoing = server.request(5, "callHierarchy/outgoingCalls", json!({"item": items["result"][0]}));
     let names: Vec<String> = calls_of(&root, &outgoing["result"], "to").into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["escalate", "faq", "refund"], "{outgoing}");
     // Outgoing ranges are in the caller's file.
     let ranges = &outgoing["result"][0]["fromRanges"];
-    assert_eq!(ranges[0], json!({"start": {"line": 12, "character": 11}, "end": {"line": 12, "character": 22}}));
-    assert_eq!(ranges[1], json!({"start": {"line": 19, "character": 13}, "end": {"line": 19, "character": 24}}));
+    assert_eq!(ranges[0], json!({"start": {"line": 13, "character": 11}, "end": {"line": 13, "character": 22}}));
+    assert_eq!(ranges[1], json!({"start": {"line": 20, "character": 13}, "end": {"line": 20, "character": 24}}));
 
     server.shutdown();
     fs::remove_dir_all(&root).unwrap();
@@ -1546,11 +1546,11 @@ fn rename_a_function_renames_its_file_and_references() {
     let main = open_file(&mut server, &root, "main.rein");
 
     // On a reference, only the file name part is renamed.
-    let prepared = server.request(2, "textDocument/prepareRename", at(&main, 12, 15));
+    let prepared = server.request(2, "textDocument/prepareRename", at(&main, 13, 15));
     assert_eq!(prepared["result"]["placeholder"], "escalate");
-    assert_eq!(prepared["result"]["range"], json!({"start": {"line": 12, "character": 14}, "end": {"line": 12, "character": 22}}));
+    assert_eq!(prepared["result"]["range"], json!({"start": {"line": 13, "character": 14}, "end": {"line": 13, "character": 22}}));
 
-    let mut params = at(&main, 12, 15);
+    let mut params = at(&main, 13, 15);
     params["newName"] = json!("handoff");
     let edit = server.request(3, "textDocument/rename", params);
     let handoff = |s: Spot| (s, "handoff".to_string());
@@ -1561,8 +1561,8 @@ fn rename_a_function_renames_its_file_and_references() {
                 handoff(spot("escalate.rein", 3, 24, 3, 32)),
                 handoff(spot("faq.rein", 8, 14, 8, 22)),
                 handoff(spot("faq.rein", 24, 12, 24, 20)),
-                handoff(spot("main.rein", 12, 14, 12, 22)),
-                handoff(spot("main.rein", 19, 16, 19, 24)),
+                handoff(spot("main.rein", 13, 14, 13, 22)),
+                handoff(spot("main.rein", 20, 16, 20, 24)),
                 handoff(spot("refund.rein", 8, 14, 8, 22)),
             ],
             vec![("escalate.rein".to_string(), "handoff.rein".to_string())]
@@ -1585,13 +1585,13 @@ fn rename_a_function_renames_the_folder_of_its_nested_functions() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n");
     write("a.rein", "/** A. */\nexport default function a() {\n  return @./a/b;\n}\n");
     write("a/b.rein", "/** B. */\nexport default function b() {\n  return @../target;\n}\n");
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     assert_eq!(
@@ -1600,7 +1600,7 @@ fn rename_a_function_renames_the_folder_of_its_nested_functions() {
             vec![
                 (spot("a.rein", 1, 24, 1, 25), "c".to_string()),
                 (spot("a.rein", 2, 9, 2, 15), "@./c/b".to_string()),
-                (spot("main.rein", 2, 12, 2, 13), "c".to_string()),
+                (spot("main.rein", 3, 12, 3, 13), "c".to_string()),
             ],
             vec![
                 ("a.rein".to_string(), "c.rein".to_string()),
@@ -1646,13 +1646,13 @@ fn rename_refuses_to_move_a_folder_into_a_path_the_project_skips() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n");
     write("a.rein", "/** A. */\nexport default function a() {\n  return @./a/b;\n}\n");
     write("a/b.rein", "/** B. */\nexport default function b() {\n  return `b`;\n}\n");
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("node_modules");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1670,14 +1670,14 @@ fn rename_refuses_to_move_a_folder_into_another_flow() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n");
     write("a.rein", "/** A. */\nexport default function a() {\n  return @./a/b;\n}\n");
     write("a/b.rein", "/** B. */\nexport default function b() {\n  return `b`;\n}\n");
-    write("tools/main.rein", "/** Tools. */\nexport default function main() {\n  return `t`;\n}\n");
+    write("tools/main.rein", "/** Tools. */\n@timeout(0)\nexport default function main() {\n  return `t`;\n}\n");
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("tools");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1695,7 +1695,7 @@ fn folder_project(tag: &str) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n");
     write("a.rein", "/** A. */\nexport default function a() {\n  return @./a/b;\n}\n");
     write("a/b.rein", "/** B. */\nexport default function b() {\n  return `b`;\n}\n");
     root
@@ -1708,7 +1708,7 @@ fn rename_refuses_to_leave_a_file_of_the_folder_behind() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1728,7 +1728,7 @@ fn rename_refuses_to_move_through_a_symlinked_folder() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1747,7 +1747,7 @@ fn rename_refuses_to_move_a_folder_holding_a_hidden_file_symlink() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1771,7 +1771,7 @@ fn rename_keeps_a_broken_reference_that_keeps_its_meaning() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     assert_eq!(
@@ -1779,7 +1779,7 @@ fn rename_keeps_a_broken_reference_that_keeps_its_meaning() {
         (
             vec![
                 (spot("a.rein", 1, 24, 1, 25), "c".to_string()),
-                (spot("main.rein", 2, 12, 2, 13), "c".to_string()),
+                (spot("main.rein", 3, 12, 3, 13), "c".to_string()),
             ],
             vec![
                 ("a.rein".to_string(), "c.rein".to_string()),
@@ -1802,7 +1802,7 @@ fn rename_refuses_a_broken_reference_that_would_resolve_after_the_move() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1824,7 +1824,7 @@ fn rename_refuses_a_broken_reference_in_a_file_that_stays_put_that_would_resolve
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1846,7 +1846,7 @@ fn escaping_reference_project(tag: &str, nope: bool) -> (PathBuf, Value) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./flow/merge;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./flow/merge;\n}\n");
     write("flow/merge.rein", "/** Merge. */\nexport default function merge() {\n  return @../steps/fix_ci;\n}\n");
     write("steps/fix_ci.rein", "/** Fix CI. */\nexport default function fixCi() {\n  return @../../nope;\n}\n");
     if nope {
@@ -1903,14 +1903,14 @@ fn rename_a_function_to_a_name_that_differs_only_in_case() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("Target");
     let edit = server.request(2, "textDocument/rename", params);
     assert_eq!(
         edits_of(&root, &edit["result"]),
         (
             vec![
-                (spot("main.rein", 2, 12, 2, 18), "Target".to_string()),
+                (spot("main.rein", 3, 12, 3, 18), "Target".to_string()),
                 (spot("target.rein", 1, 24, 1, 30), "Target".to_string()),
             ],
             vec![("target.rein".to_string(), "Target.rein".to_string())]
@@ -1929,7 +1929,7 @@ fn rename_refuses_a_case_only_rename_of_a_function_with_a_folder() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("A");
     let edit = server.request(2, "textDocument/rename", params);
     assert_eq!(
@@ -1947,12 +1947,12 @@ fn rename_refuses_a_case_only_rename_of_a_function_with_a_folder() {
 fn rename_refuses_a_destination_that_is_a_hard_link_of_the_source() {
     let root = fs::canonicalize(temp_project("rename-hard-link")).unwrap();
     fs::write(root.join("a.rein"), "/** A. */\nexport default function a() {\n  return `a`;\n}\n").unwrap();
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n").unwrap();
     fs::hard_link(root.join("a.rein"), root.join("c.rein")).unwrap();
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1969,12 +1969,12 @@ fn rename_refuses_a_destination_that_is_a_hard_link_of_the_source() {
 fn rename_refuses_a_destination_that_is_a_symlink_to_the_source() {
     let root = fs::canonicalize(temp_project("rename-symlink-dest")).unwrap();
     fs::write(root.join("a.rein"), "/** A. */\nexport default function a() {\n  return `a`;\n}\n").unwrap();
-    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./a;\n}\n").unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./a;\n}\n").unwrap();
     std::os::unix::fs::symlink(root.join("a.rein"), root.join("c.rein")).unwrap();
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     let message = edit["error"]["message"].as_str().unwrap_or_default();
@@ -1993,7 +1993,7 @@ fn rename_moves_the_editor_leftovers_of_the_folder_with_it() {
     let mut server = start_with_file_renames();
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 2, 12);
+    let mut params = at(&main, 3, 12);
     params["newName"] = json!("c");
     let edit = server.request(2, "textDocument/rename", params);
     assert_eq!(
@@ -2002,7 +2002,7 @@ fn rename_moves_the_editor_leftovers_of_the_folder_with_it() {
             vec![
                 (spot("a.rein", 1, 24, 1, 25), "c".to_string()),
                 (spot("a.rein", 2, 9, 2, 15), "@./c/b".to_string()),
-                (spot("main.rein", 2, 12, 2, 13), "c".to_string()),
+                (spot("main.rein", 3, 12, 3, 13), "c".to_string()),
             ],
             vec![
                 ("a.rein".to_string(), "c.rein".to_string()),
@@ -2026,7 +2026,7 @@ fn rename_a_function_needs_a_client_that_renames_files() {
     initialize(&mut server);
     let main = open_file(&mut server, &root, "main.rein");
 
-    let mut params = at(&main, 12, 15);
+    let mut params = at(&main, 13, 15);
     params["newName"] = json!("handoff");
     let failed = server.request(2, "textDocument/rename", params);
     assert_eq!(failed["error"]["message"], "this editor cannot rename files, so a function cannot be renamed", "{failed}");
@@ -2059,9 +2059,9 @@ fn completion_offers_argument_names_and_union_members() {
 
     // After `case "`: the members of the switch subject. Each replaces the whole literal.
     let main = open_file(&mut server, &root, "main.rein");
-    let items = server.request(3, "textDocument/completion", at(&main, 16, 10));
+    let items = server.request(3, "textDocument/completion", at(&main, 17, 10));
     assert_eq!(labels(&items), ["\"billing\"", "\"account\"", "\"how_to\""], "{items}");
-    let range = json!({"start": {"line": 16, "character": 9}, "end": {"line": 16, "character": 18}});
+    let range = json!({"start": {"line": 17, "character": 9}, "end": {"line": 17, "character": 18}});
     assert_eq!(items["result"][0]["textEdit"]["range"], range);
 
     // After `c === "`: the members of `c`.
@@ -2197,7 +2197,7 @@ fn quick_fix_moves_a_function_into_the_folder_of_its_only_caller() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./flow/merge;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./flow/merge;\n}\n");
     write("flow/merge.rein", "/** Merge. */\nexport default function merge() {\n  return @../steps/fix_ci;\n}\n");
     write("steps/fix_ci.rein", "/** Fix CI. */\nexport default function fixCi() {\n  return @../target;\n}\n");
     let mut server = start_with_file_renames();
@@ -2236,7 +2236,7 @@ fn quick_fix_leaves_out_a_name_edit_that_changes_nothing() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./flow/merge;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./flow/merge;\n}\n");
     write("flow/merge.rein", "/** Merge. */\nexport default function merge() {\n  return @../steps/fix_ci;\n}\n");
     write("steps/fix_ci.rein", "/** Fix CI. */\nexport default function fix_ci() {\n  return @../target;\n}\n");
     let mut server = start_with_file_renames();
@@ -2274,7 +2274,7 @@ fn quick_fix_moves_the_folder_of_nested_functions_with_the_file() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("main.rein", "/** Entry. */\nexport default function main() {\n  return @./flow/merge;\n}\n");
+    write("main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./flow/merge;\n}\n");
     write("flow/merge.rein", "/** Merge. */\nexport default function merge() {\n  return @../steps/fix_ci;\n}\n");
     write("steps/fix_ci.rein", "/** Fix CI. */\nexport default function fixCi() {\n  return @./fix_ci/retry;\n}\n");
     write("steps/fix_ci/retry.rein", "/** Retry. */\nexport default function retry() {\n  return @../../target;\n}\n");
@@ -2411,7 +2411,7 @@ fn structs_hover_define_reference_rename_and_list() {
 }
 
 /// A program installed in the user scope. Its entry takes the PR link and asks whether it is a draft.
-const PR_HANDLING: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return @./review(pr=pr);\n}\n";
+const PR_HANDLING: &str = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Is it a draft? */\n  draft: boolean;\n}\n/** Handle a PR. */\n@timeout(0)\nexport default function main({ pr, draft }: Input) {\n  if (draft) {\n    return `Skip ${pr}.`;\n  }\n  return @./review(pr=pr);\n}\n";
 
 /// Hands off to the installed program. Line 5 holds the reference: `@` at column 9, `(` at column 26.
 const HANDOFF: &str = "/** Hand off. */\nexport default function handoff(\n  /** The PR link. */\n  pr: string,\n) {\n  return @pr-handling/main(pr=pr);\n}\n";
@@ -2433,7 +2433,7 @@ fn program_references_resolve_through_the_scopes() {
     // Definition goes to the entry of the installed program, at its function name.
     let def = server.request(2, "textDocument/definition", at(&handoff, 5, 12));
     assert!(def["result"]["uri"].as_str().unwrap().ends_with("/pr-handling/main.rein"), "{def}");
-    assert_eq!(def["result"]["range"]["start"], json!({"line": 7, "character": 24}), "{def}");
+    assert_eq!(def["result"]["range"]["start"], json!({"line": 8, "character": 24}), "{def}");
 
     // Hover names the program and its scope, then the function's doc and inputs.
     let hover = server.request(3, "textDocument/hover", at(&handoff, 5, 12));
@@ -2487,6 +2487,9 @@ fn install_pr_handling(home: &Path) -> PathBuf {
 #[test]
 fn a_project_without_program_refs_checks_and_completes_without_programs() {
     let root = temp_project("norefs");
+    // A `@timeout` keeps the `main` warning away, so only the reference warning is left.
+    let norefs = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./target;\n}\n";
+    fs::write(root.join("main.rein"), norefs).unwrap();
     let home = root.with_extension("home");
     install_pr_handling(&home);
     let mut server = Server::start_with(&[("REIN_HOME", &home), ("REIN_SYSTEM_DIRS", &home.join("none"))]);
@@ -2499,13 +2502,13 @@ fn a_project_without_program_refs_checks_and_completes_without_programs() {
     let diags = server.wait_diagnostics(&main, |d| d.iter().all(|x| x["message"].as_str().is_some_and(|m| m.contains("is deprecated"))));
     assert!(diags.iter().all(|x| x["message"].as_str().is_some_and(|m| m.contains("is deprecated"))), "{diags:?}");
 
-    // After `@./` the local functions only. The installed program is not offered.
-    let items = server.request(2, "textDocument/completion", at(&main, 2, 12));
+    // After `@./` the local functions only. The installed program is not offered. Line 3 is `  return @./target;`.
+    let items = server.request(2, "textDocument/completion", at(&main, 3, 12));
     let names = labels(&items);
     assert_eq!(names, ["@./target"], "{items}");
 
     // After a bare `@` the installed programs are still offered next to the local ones.
-    let items = server.request(3, "textDocument/completion", at(&main, 2, 10));
+    let items = server.request(3, "textDocument/completion", at(&main, 3, 10));
     assert!(labels(&items).contains(&"@pr-handling".to_string()), "{items}");
 
     server.shutdown();
@@ -2601,4 +2604,57 @@ fn an_unsaved_buffer_the_loader_skips_is_not_a_function_of_the_program() {
     server.shutdown();
     fs::remove_dir_all(&root).unwrap();
     fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn rename_skips_boolean_literals_and_refuses_them_as_a_new_name() {
+    let root = temp_project("bool-literal");
+    fs::write(
+        root.join("target.rein"),
+        "/** Target. */\nexport default function target(\n  /** Ok? */\n  ok: boolean,\n) {\n  if (ok) {\n    return `yes`;\n  }\n  return `no`;\n}\n",
+    )
+    .unwrap();
+    fs::write(root.join("main.rein"), "/** Entry. */\nexport default function main() {\n  return @./target(ok=true);\n}\n").unwrap();
+    let mut server = start_with_file_renames();
+    let main = open_file(&mut server, &root, "main.rein");
+
+    // The `true` literal is not a symbol, so there is nothing to rename.
+    let prepared = server.request(2, "textDocument/prepareRename", at(&main, 2, 23));
+    assert!(prepared["result"].is_null(), "{prepared}");
+
+    // A parameter cannot take a boolean literal as its new name.
+    let target = open_file(&mut server, &root, "target.rein");
+    let mut params = at(&target, 3, 3);
+    params["newName"] = json!("false");
+    let failed = server.request(3, "textDocument/rename", params);
+    assert!(failed["error"]["message"].as_str().unwrap().contains("boolean literal"), "{failed}");
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_main_without_timeout_gets_a_quick_fix_that_adds_timeout_zero() {
+    let root = temp_project("budget");
+    let home = root.with_extension("home");
+    let main_text = "/** Entry. */\nexport default function main() {\n  return `done`;\n}\n";
+    fs::write(root.join("main.rein"), main_text).unwrap();
+    let mut server = Server::start_with(&[("REIN_HOME", &home), ("REIN_SYSTEM_DIRS", &home.join("none"))]);
+    initialize(&mut server);
+    let main = uri_of(&root, "main.rein");
+    server.open(&main, main_text);
+
+    let part = "`main` has no `@timeout`";
+    let diags = server.wait_diagnostics(&main, |d| has_message(d, part));
+    let diag = diags.iter().find(|d| d["message"].as_str().unwrap().contains(part)).unwrap().clone();
+    let params = json!({"textDocument": {"uri": main}, "range": diag["range"], "context": {"diagnostics": [diag]}});
+    let actions = server.request(2, "textDocument/codeAction", params);
+    let action = &actions["result"][0];
+    assert_eq!(action["title"], "Add `@timeout(0)` above main", "{actions}");
+    let edit = &action["edit"]["changes"][&main][0];
+    assert_eq!(edit["newText"], "@timeout(0)\n", "{actions}");
+    assert_eq!((&edit["range"]["start"]["line"], &edit["range"]["start"]["character"]), (&json!(1), &json!(0)), "{actions}");
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
 }

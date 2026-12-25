@@ -1,36 +1,16 @@
-/* Colors are tokens. The OS sets the dark set unless data-theme says light. */
+/* Colors are tokens: light-dark(light, dark). The OS picks the value unless data-theme sets one. */
 :root {
-  color-scheme: light;
-  --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --field-bg: #fff; --panel: #f8f8f8;
-  --ok: #15803d; --on-ok: #fff; --ok-bg: #dcfce7; --ok-line: #16a34a;
-  --hot: #d97706; --hot-bg: #fde68a;
-  --wait-bg: #fef3c7; --error-bg: #fee2e2; --needed-bg: #fffbeb;
-  --unresolved: #c00;
-  --node-bg: #fff; --node-line: #6b7280; --group-bg: rgba(59, 130, 246, 0.05); --group-line: #93c5fd;
-  --edge: #6b7280; --edge-bg: #e8e8e8; --edge-text: #333;
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #0f1115); --fg: light-dark(#111, #e5e7eb); --muted: light-dark(#666, #a3a3a3); --line: light-dark(#ddd, #3f3f46); --field-bg: light-dark(#fff, #1c1f26); --panel: light-dark(#f8f8f8, #16191f);
+  --ok: light-dark(#15803d, #4ade80); --on-ok: light-dark(#fff, #052e16); --ok-bg: light-dark(#dcfce7, #14532d); --ok-line: light-dark(#16a34a, #22c55e);
+  --hot: light-dark(#d97706, #fbbf24); --hot-bg: light-dark(#fde68a, #78350f);
+  --wait-bg: light-dark(#fef3c7, #713f12); --error-bg: light-dark(#fee2e2, #7f1d1d); --needed-bg: light-dark(#fffbeb, #422006);
+  --unresolved: light-dark(#c00, #f87171);
+  --node-bg: light-dark(#fff, #1c1f26); --node-line: light-dark(#6b7280, #71717a); --group-bg: light-dark(rgba(59, 130, 246, 0.05), rgba(96, 165, 250, 0.06)); --group-line: light-dark(#93c5fd, #1e40af);
+  --edge: light-dark(#6b7280, #a1a1aa); --edge-bg: light-dark(#e8e8e8, #1c1f26); --edge-text: light-dark(#333, #e5e7eb);
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #0f1115; --fg: #e5e7eb; --muted: #a3a3a3; --line: #3f3f46; --field-bg: #1c1f26; --panel: #16191f;
-    --ok: #4ade80; --on-ok: #052e16; --ok-bg: #14532d; --ok-line: #22c55e;
-    --hot: #fbbf24; --hot-bg: #78350f;
-    --wait-bg: #713f12; --error-bg: #7f1d1d; --needed-bg: #422006;
-    --unresolved: #f87171;
-    --node-bg: #1c1f26; --node-line: #71717a; --group-bg: rgba(96, 165, 250, 0.06); --group-line: #1e40af;
-    --edge: #a1a1aa; --edge-bg: #1c1f26; --edge-text: #e5e7eb;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0f1115; --fg: #e5e7eb; --muted: #a3a3a3; --line: #3f3f46; --field-bg: #1c1f26; --panel: #16191f;
-  --ok: #4ade80; --on-ok: #052e16; --ok-bg: #14532d; --ok-line: #22c55e;
-  --hot: #fbbf24; --hot-bg: #78350f;
-  --wait-bg: #713f12; --error-bg: #7f1d1d; --needed-bg: #422006;
-  --unresolved: #f87171;
-  --node-bg: #1c1f26; --node-line: #71717a; --group-bg: rgba(96, 165, 250, 0.06); --group-line: #1e40af;
-  --edge: #a1a1aa; --edge-bg: #1c1f26; --edge-text: #e5e7eb;
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
 .loading { padding: 16px; color: var(--muted); }

@@ -37,6 +37,7 @@ pub const SUPPORT_TICKET: &[(&str, &str)] = &[
 /**
  * Decide how the support agent handles a customer ticket.
  */
+@timeout(0)
 export default function main({ category, vip }: Ticket) {
   if (vip) {
     return @./escalate;

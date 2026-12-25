@@ -1,11 +1,13 @@
 //! Command bodies for `check`, `eval`, `step` and `describe`. The live `rein run` is in `live_run`. `rein graph` is in `graph`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use rein_core::ast::{Function, Input, InputType};
+use rein_core::clock::{self, Clock};
 use rein_core::deprecation::IMPORT_REMOVAL_DATE;
 use rein_core::diagnostic::{line_col, Diagnostic, Severity};
 use rein_core::eval::{self, Outcome};
@@ -20,6 +22,8 @@ const OK: u8 = 0;
 const FAILED: u8 = 1;
 const NEED_INPUT: u8 = 2;
 const REQUEST: u8 = 3;
+/// A run budget passed. 124 is the exit code of GNU `timeout(1)`, which shells and CI read as a timeout.
+pub(crate) const TIMEOUT: u8 = 124;
 
 /// One printed diagnostic line, kept with its sort keys.
 struct Row {
@@ -38,7 +42,10 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     if given.is_file() && given.extension().and_then(|e| e.to_str()) != Some("rein") {
         return fail(false, &format!("not a .rein file: {}", given.display()));
     }
-    let programs = installed_programs(given);
+    let programs = match installed_programs(given) {
+        Ok(programs) => programs,
+        Err(e) => return fail(false, &e.to_string()),
+    };
     if programs.is_empty() {
         return check_one(given, deny_deprecated);
     }
@@ -53,29 +60,83 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
     code
 }
 
+/// A folder that `check` could not read. Its `Display` is the one text the user sees for it.
+#[derive(Debug)]
+struct ReadFailure {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cannot read {}: {}", self.path.display(), self.source)
+    }
+}
+
+/// The entries of `dir`. An error names the folder it failed on.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let failed = |source| ReadFailure { path: dir.to_path_buf(), source };
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        out.push(entry.map_err(failed)?.path());
+    }
+    Ok(out)
+}
+
+/// Whether `p` is a folder. A missing path is not a folder. Any other stat error is an error.
+fn is_folder(p: &Path) -> Result<bool, ReadFailure> {
+    match fs::metadata(p) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: p.to_path_buf(), source }),
+    }
+}
+
+/// Whether `d` holds a `main.rein`. A stat error is an error, not "no".
+fn has_main(d: &Path) -> Result<bool, ReadFailure> {
+    let main = d.join("main.rein");
+    match fs::metadata(&main) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ReadFailure { path: main, source }),
+    }
+}
+
+/// The child folders of `dir`. Files are skipped, a child that cannot be stat'ed is an error.
+fn folders(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    let mut out = Vec::new();
+    for path in entries(dir)? {
+        if is_folder(&path)? {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
 /// The installed programs in `dir`, when `dir` has no `main.rein` of its own: each child folder with a
 /// `main.rein`, and each such child of an `@scope` folder, sorted. Empty for any other path.
-fn installed_programs(dir: &Path) -> Vec<PathBuf> {
-    let has_main = |d: &Path| d.join("main.rein").is_file();
-    if !dir.is_dir() || has_main(dir) {
-        return Vec::new();
+/// A folder that cannot be read is an error, not an empty list.
+fn installed_programs(dir: &Path) -> Result<Vec<PathBuf>, ReadFailure> {
+    if !is_folder(dir)? || has_main(dir)? {
+        return Ok(Vec::new());
     }
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+    for path in folders(dir)? {
         let scoped = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@'));
         if !scoped {
-            if has_main(&path) {
+            if has_main(&path)? {
                 out.push(path);
             }
             continue;
         }
-        if let Ok(inner) = fs::read_dir(&path) {
-            out.extend(inner.flatten().map(|e| e.path()).filter(|p| has_main(p)));
+        for inner in folders(&path)? {
+            if has_main(&inner)? {
+                out.push(inner);
+            }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Checks the project that holds `given`: its rows, then the counts.
@@ -160,28 +221,112 @@ pub fn eval(function: &str, root: Option<PathBuf>, sets: &[String], json: bool) 
 /// Steps the whole flow once. The request comes from flags, or from stdin as JSON. This is only an adapter:
 /// `rein_core::step::step` decides everything. A flow name, from `--flow` or the stdin `flow` field, is
 /// resolved through the scoped `rein/` folders.
-pub fn step(entry: Option<String>, root: Option<PathBuf>, flow: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool, json: bool) -> u8 {
-    let built = build_request(entry, answers, inputs, from_stdin);
-    let flow = flow.or_else(|| built.as_ref().ok().and_then(|r| r.flow.clone()));
+/// The arguments of `rein step`, as the command line gives them.
+pub struct StepArgs {
+    pub entry: Option<String>,
+    pub root: Option<PathBuf>,
+    pub flow: Option<String>,
+    pub answers: Vec<String>,
+    pub inputs: Vec<String>,
+    pub from_stdin: bool,
+    /// The run budget of `--timeout`. It starts the clock of a first call only.
+    pub timeout: Option<String>,
+    /// The clock of the last reply, as JSON, from `--clock`. Without it a call with answers has no run budget.
+    pub clock: Option<String>,
+    pub json: bool,
+}
+
+pub fn step(args: StepArgs) -> u8 {
+    let StepArgs { entry, root, flow, answers, inputs, from_stdin, timeout, clock, json } = args;
+    let (answers, inputs) = (answers.as_slice(), inputs.as_slice());
+    let built = build_timed_request(entry, answers, inputs, from_stdin).and_then(|(request, given)| {
+        let flagged = clock.as_deref().map(|text| serde_json::from_str::<Clock>(text).map_err(|e| format!("invalid --clock: {e}"))).transpose()?;
+        Ok((request, given.or(flagged)))
+    });
+    let flow = flow.or_else(|| built.as_ref().ok().and_then(|(r, _)| r.flow.clone()));
     let program = flow.clone().or_else(|| root.as_ref().map(|r| r.display().to_string()));
-    let (request, response) = match built {
-        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers))),
-        Ok(mut request) => {
-            let response = match load_flow(root, flow) {
-                Ok((project, entry)) => {
+    let (request, response, clock) = match built {
+        Err(message) => (empty_request(), invalid_request(split_json_message(message, answers)), Clock::default()),
+        Ok((mut request, given)) => {
+            // A step that fails before it runs keeps the caller's clock, so the caller still sends it back.
+            let kept = given.clone().unwrap_or_default();
+            match load_flow(root, flow) {
+                Ok((mut project, entry)) => {
+                    // A callback input such as `then=@program` may name a program the source does not name.
+                    let named = request.inputs.values().filter_map(|v| v.strip_prefix('@')).filter(|v| !v.starts_with('.'));
+                    let names = named.map(|v| v.split('/').next().unwrap_or_default().to_string()).collect();
+                    project.link_program_names(names, &scopes::find, &[]);
                     if request.entry == ENTRY {
                         request.entry = entry;
                     }
-                    step_flow(&project, &request)
+                    match timed_step(&project, &request, given, timeout.as_deref()) {
+                        Ok((response, clock)) => (request, response, clock),
+                        Err(message) => (request, invalid_request(message), kept),
+                    }
                 }
-                Err(message) => invalid_request(split_json_message(message, answers)),
-            };
-            (request, response)
+                Err(message) => (request, invalid_request(split_json_message(message, answers)), kept),
+            }
         }
     };
     run_log::step(&request, program.as_deref(), &response);
-    print_step(&response, json || from_stdin);
+    if response.is_timeout() {
+        // A stateless call has no run id, so the event names the program.
+        run_log::Log::process("run").timeout(program.as_deref().unwrap_or_default(), &response);
+    }
+    let as_json = json || from_stdin;
+    if as_json {
+        // Every JSON step carries its clock, so the caller sends it back with its next answers.
+        let mut value = serde_json::to_value(&response).unwrap_or_default();
+        value["clock"] = serde_json::to_value(&clock).unwrap_or_default();
+        println!("{value}");
+    } else {
+        print_step(&response, as_json);
+        // The clock as JSON, for `--clock` on the next call.
+        println!("clock: {}", serde_json::to_string(&clock).unwrap_or_default());
+    }
     step_exit_code(&response)
+}
+
+/// One stateless step with its budgets. The clock is the caller's, sent back with its answers. A first call (no clock,
+/// no answers) starts one now, with the run budget of `--timeout`, else `REIN_TIMEOUT`, else `main`'s `@timeout`. A
+/// call with answers and no clock has no limit, as a run from before clocks has none. The budgets bind the step.
+/// Only saved runs (`rein start` and `rein answer`) enforce budgets that the caller cannot drop, so programs should use saved runs.
+fn timed_step(project: &Project, request: &StepRequest, given: Option<Clock>, flag: Option<&str>) -> Result<(StepResponse, Clock), String> {
+    let now = now_ms();
+    let env = std::env::var("REIN_TIMEOUT").ok();
+    let mut clock = match given {
+        Some(clock) => clock,
+        None if request.answers.is_empty() => Clock::start(now, clock::run_limit(project, &request.entry, flag, env.as_deref())?),
+        None => Clock::default(),
+    };
+    let label = format!("program {}", request.entry);
+    // An answer that comes after the run budget passed is not taken, as a saved run does not take it.
+    let response = match clock::late_answer(&clock, &request.answers, &label, now) {
+        Some(late) => late,
+        None => step_flow(project, request),
+    };
+    let response = clock::enforce(project, &request.entry, &request.answers, &response, &mut clock, &label, now).unwrap_or(response);
+    // The key the run waits on, kept across a timeout or a failed call, so a late answer for it is refused next time.
+    match &response {
+        StepResponse::Done { .. } => {
+            clock.asked = None;
+            clock.asked_budget = None;
+        }
+        other if !other.is_timeout() => {
+            if let Some(key) = other.asked() {
+                clock.asked = Some(key.to_string());
+                let budget = clock::ask_budget(project, &request.entry, &request.answers, other, &mut clock, now);
+                clock.asked_budget = budget;
+            }
+        }
+        _ => {}
+    }
+    Ok((response, clock))
+}
+
+/// The wall-clock time in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// The exit code of `rein step`. A request is a normal next step, so it exits 0; `rein run` and saved runs keep
@@ -222,6 +367,7 @@ pub(crate) fn exit_code(response: &StepResponse) -> u8 {
         StepResponse::Done { .. } => OK,
         StepResponse::Question { .. } => NEED_INPUT,
         StepResponse::Request { .. } => REQUEST,
+        StepResponse::Error { .. } if response.is_timeout() => TIMEOUT,
         StepResponse::Error { .. } => FAILED,
     }
 }
@@ -261,12 +407,28 @@ pub(crate) fn split_json_message(message: String, answers: &[String]) -> String 
 
 /// The request from stdin (JSON, all of it) or from `--entry` and `--answer key=value` flags.
 pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &[String], from_stdin: bool) -> Result<StepRequest, String> {
+    build_timed_request(entry, answers, inputs, from_stdin).map(|(request, _)| request)
+}
+
+/// [`build_request`], and the `clock` the stdin request carries, which the request itself does not hold.
+pub(crate) fn build_timed_request(
+    entry: Option<String>,
+    answers: &[String],
+    inputs: &[String],
+    from_stdin: bool,
+) -> Result<(StepRequest, Option<Clock>), String> {
     if from_stdin {
         if entry.is_some() || !answers.is_empty() || !inputs.is_empty() {
             return Err("--stdin reads the whole request; do not combine it with --entry, --answer or --input".into());
         }
         let text = io::read_to_string(io::stdin()).map_err(|e| format!("cannot read stdin: {e}"))?;
-        return serde_json::from_str(&text).map_err(|e| format!("invalid request JSON: {e}"));
+        let mut value: Value = serde_json::from_str(&text).map_err(|e| format!("invalid request JSON: {e}"))?;
+        let clock = match value.as_object_mut().and_then(|o| o.remove("clock")) {
+            Some(clock) => Some(serde_json::from_value::<Clock>(clock).map_err(|e| format!("invalid clock: {e}"))?),
+            None => None,
+        };
+        let request = serde_json::from_value(value).map_err(|e| format!("invalid request JSON: {e}"))?;
+        return Ok((request, clock));
     }
     let mut map = BTreeMap::new();
     for a in answers {
@@ -276,14 +438,15 @@ pub(crate) fn build_request(entry: Option<String>, answers: &[String], inputs: &
         }
     }
     let given = parse_inputs(inputs)?;
-    Ok(StepRequest {
+    let request = StepRequest {
         version: PROTOCOL_VERSION,
         entry: entry.unwrap_or_else(|| ENTRY.to_string()),
         answers: map,
         flow: None,
         inputs: given,
         walk: false,
-    })
+    };
+    Ok((request, None))
 }
 
 pub(crate) fn flow_json(f: &rein_core::flows::Flow) -> Value {
@@ -354,7 +517,11 @@ pub(crate) fn print_step(response: &StepResponse, as_json: bool) {
             for d in diagnostics {
                 println!("{}:{}:{}: error: {}", d.file, d.line, d.column, d.message);
             }
-            eprintln!("error: {message}");
+            if response.is_timeout() {
+                eprintln!("timeout: {message}");
+            } else {
+                eprintln!("error: {message}");
+            }
         }
     }
 }
@@ -555,6 +722,7 @@ fn request(function: &str, f: &Function, instruction: &str, name: &str, json: bo
         for line in field_lines(spec.fields.as_deref().unwrap_or_default()) {
             println!("{line}");
         }
+        println!("scope: standalone; an await of `{function}` gives its key the caller's call scope");
     }
     REQUEST
 }
@@ -583,6 +751,7 @@ fn input_json(input: &Input) -> Value {
         InputType::Text => "string",
         InputType::Format(f) => f.json_name(),
         InputType::Struct(_) => "struct",
+        InputType::Callback => "callback",
     };
     let mut v = json!({
         "name": input.name.value,
@@ -605,3 +774,7 @@ fn input_json(input: &Input) -> Value {
 fn input_line(input: &Input) -> String {
     format!("{}: {} - {}", input.name.value, input.ty.ts_type(), input.description.value)
 }
+
+#[cfg(test)]
+#[path = "cli/tests.rs"]
+mod tests;

@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 
-use super::{dir_from, file, fnv1a, read, start, status, value, write};
+use super::{dir_from, file, value};
 use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
@@ -74,67 +71,69 @@ fn the_folder_and_file_are_private_to_the_user() {
 }
 
 #[test]
-fn the_digest_algorithm_is_pinned_to_fnv1a() {
-    // Published 64-bit FNV-1a vectors. A change here would break every saved run.
-    assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
-    assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
-    assert_eq!(fnv1a(b"foobar"), 0x85944171f73967e8);
-}
-
-/// Both tests set `REIN_SAVED_RUNS_DIR`, a process-wide variable, so they take turns.
-static FOLDER: Mutex<()> = Mutex::new(());
-
-/// A run of the example program whose saved digest no longer matches the program.
-fn changed_run(folder: &Path) -> (String, BTreeMap<String, String>) {
-    let _ = fs::remove_dir_all(folder);
-    std::env::set_var("REIN_SAVED_RUNS_DIR", folder);
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rein/pr-handling/main.rein");
-    let inputs = BTreeMap::from([("pr".to_string(), "https://github.com/o/r/pull/1".to_string())]);
-    let (old, _, _) = start(program.to_str().unwrap(), inputs.clone());
-    let old = old.expect("the program starts");
-    let mut stale = read(&old).unwrap();
-    stale.digest = "0000000000000000".into();
-    write(&stale).unwrap();
-    (old, inputs)
-}
-
-/// The run ids of the saved files, except `old`.
-fn other_runs(folder: &Path, old: &str) -> Vec<String> {
-    fs::read_dir(folder)
-        .unwrap()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
-        .filter(|run| run != old)
-        .collect()
+fn a_full_disk_is_retried_once_then_the_save_succeeds() {
+    use std::io::{Error, ErrorKind};
+    let mut calls = 0;
+    let out = super::retry_once_if_full(|| {
+        calls += 1;
+        if calls == 1 { Err(Error::from(ErrorKind::StorageFull)) } else { Ok(()) }
+    });
+    assert!(out.is_ok());
+    assert_eq!(calls, 2);
 }
 
 #[test]
-fn a_changed_program_restarts_the_run_with_the_same_inputs() {
-    let _guard = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    let folder = std::env::temp_dir().join(format!("rein-restart-{}", std::process::id()));
-    let (old, inputs) = changed_run(&folder);
+fn a_full_disk_on_the_retry_is_the_error_and_other_errors_are_not_retried() {
+    use std::io::{Error, ErrorKind};
+    let mut calls = 0;
+    let out: std::io::Result<()> = super::retry_once_if_full(|| {
+        calls += 1;
+        Err(Error::from(ErrorKind::StorageFull))
+    });
+    assert_eq!(out.unwrap_err().kind(), ErrorKind::StorageFull);
+    assert_eq!(calls, 2);
 
-    let message = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
-    let runs = other_runs(&folder, &old);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    let new = &runs[0];
-    assert!(message.contains(&format!("start from run `{new}`")), "{message}");
-    assert_eq!(read(new).unwrap().inputs, inputs);
-    fs::remove_dir_all(&folder).unwrap();
+    let mut other = 0;
+    let out: std::io::Result<()> = super::retry_once_if_full(|| {
+        other += 1;
+        Err(Error::from(ErrorKind::PermissionDenied))
+    });
+    assert!(out.is_err());
+    assert_eq!(other, 1);
 }
 
 #[test]
-fn status_on_a_changed_run_names_the_same_restart_every_time() {
-    let _guard = FOLDER.lock().unwrap_or_else(|e| e.into_inner());
-    let folder = std::env::temp_dir().join(format!("rein-restart-twice-{}", std::process::id()));
-    let (old, _) = changed_run(&folder);
+fn a_failed_save_leaves_no_temp_file_behind() {
+    let base = std::env::temp_dir().join(format!("rein-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("saved");
+    super::make_folder(&folder).unwrap();
+    // A non-empty directory where the run file goes makes the rename fail.
+    let target = folder.join("r.json");
+    std::fs::create_dir_all(target.join("blocker")).unwrap();
+    let failed = super::save_once(&folder, "r", "{}", &target).is_err();
+    let leftovers = std::fs::read_dir(&folder).unwrap().count();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(failed);
+    assert_eq!(leftovers, 1, "only the blocking directory should remain");
+}
 
-    let first = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
-    let second = value(Some(&old), &status(&old), false)["message"].as_str().unwrap().to_string();
-    let restarted = format!("{old}-restart");
-    assert_eq!(first, second);
-    assert!(first.contains(&format!("start from run `{restarted}`")), "{first}");
-    assert_eq!(other_runs(&folder, &old), vec![restarted], "{first}");
-    fs::remove_dir_all(&folder).unwrap();
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_last_saved_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("rein-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let folder = base.join("saved");
+    super::make_folder(&folder).unwrap();
+    let target = folder.join("r.json");
+    std::fs::write(&target, "last state").unwrap();
+    // A read-only folder makes the temp file fail to open, so the save fails before the rename.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = super::save_once(&folder, "r", "new state", &target).is_err();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let kept = std::fs::read_to_string(&target).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(failed, "a read-only folder must fail the save (not run as root)");
+    assert_eq!(kept, "last state");
 }
