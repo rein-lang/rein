@@ -34,8 +34,9 @@ fn migrate_timeouts_adds_timeout_zero_once_and_clears_the_warning() {
     fs::write(root.join("main.rein"), PLAIN).unwrap();
     let dir = root.to_str().unwrap();
 
-    // Before: the check warns that `main` has no `@timeout`.
+    // Before: the check fails because `main` has no `@timeout`.
     let before = rein(&["check", dir], &root);
+    assert_eq!(before.status.code(), Some(1));
     assert!(text(&before.stdout).contains("has no `@timeout`") || text(&before.stderr).contains("has no `@timeout`"));
 
     // `--check` lists the file and fails, and changes nothing.
@@ -59,5 +60,21 @@ fn migrate_timeouts_adds_timeout_zero_once_and_clears_the_warning() {
     assert_eq!(again.status.code(), Some(0));
     assert!(text(&again.stdout).contains("0 files changed"), "{}", text(&again.stdout));
     assert_eq!(fs::read_to_string(root.join("main.rein")).unwrap(), migrated);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn migrate_timeouts_changes_the_manifest_entry_not_main() {
+    let root = temp_dir("entry");
+    fs::write(root.join("rein.json"), "{\"entry\":\"start.rein\"}\n").unwrap();
+    fs::write(root.join("start.rein"), PLAIN).unwrap();
+    fs::write(root.join("main.rein"), PLAIN).unwrap();
+    let dir = root.to_str().unwrap();
+
+    let out = rein(&["migrate", "timeouts", dir], &root);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let migrated = "/** Hi. */\n@timeout(0)\nexport default function main() {\n  return `hi`;\n}\n";
+    assert_eq!(fs::read_to_string(root.join("start.rein")).unwrap(), migrated);
+    assert_eq!(fs::read_to_string(root.join("main.rein")).unwrap(), PLAIN);
     fs::remove_dir_all(&root).unwrap();
 }

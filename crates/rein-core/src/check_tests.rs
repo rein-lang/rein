@@ -90,10 +90,10 @@ fn review_caller(args: &str) -> String {
 fn a_call_must_pass_every_parameter_of_the_callee() {
     clean(&review_caller("pr=pr, big=big, ci=ci"));
     let missing = MISSING_TYPED_ARG;
-    expect_diag(&review_caller("pr=pr"), missing, "missing argument `big` in call to `@./review`; write `big=value`");
-    expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `@./review`; write `ci=value`");
-    expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `@./review`");
-    expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `@./review`");
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `big` in call to `review`; write `big=value`");
+    expect_diag(&review_caller("pr=pr"), missing, "missing argument `ci` in call to `review`; write `ci=value`");
+    expect_diag(&review_caller("pr=pr, ci=ci"), missing, "missing argument `big` in call to `review`");
+    expect_diag(&review_caller("big=big, ci=ci"), Severity::Error, "missing argument `pr` in call to `review`");
 }
 
 #[test]
@@ -103,28 +103,39 @@ fn an_optional_string_parameter_may_be_left_out() {
     };
     clean(&call("pr=pr"));
     clean(&call("pr=pr, comment=`x`"));
-    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `@./opt`; write `pr=value`");
+    expect_diag(&call(""), Severity::Error, "missing argument `pr` in call to `opt`; write `pr=value`");
 }
 
 #[test]
 fn a_bare_reference_must_pass_every_parameter() {
     let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
-    expect_diag(src, Severity::Error, "`@./review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
+    expect_diag(src, Severity::Error, "`review` takes 3 arguments, got 0; pass `pr`, `big` and `ci`");
     let typed_only = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
-    expect_diag(typed_only, MISSING_TYPED_ARG, "`@./typed` takes 1 argument, got 0; pass `ok`");
+    expect_diag(typed_only, MISSING_TYPED_ARG, "`typed` takes 1 argument, got 0; pass `ok`");
     let awaited = "import { review } from \"./review\";\n\n/** F. */\nexport default async function f() {\n  /** Ok? */\n  const ok: boolean = await review;\n  if (ok) {\n    return `a`;\n  }\n  return `b`;\n}\n";
-    expect_diag(awaited, Severity::Error, "`@./review` takes 3 arguments, got 0");
+    expect_diag(awaited, Severity::Error, "`review` takes 3 arguments, got 0");
+}
+
+#[test]
+fn a_named_import_is_named_by_its_local_name_in_a_bare_reference() {
+    let src = "import { review } from \"./review\";\n\n/** F. */\nexport default function f() {\n  return review;\n}\n";
+    let diags = check_src(src);
+    assert!(diags.iter().any(|d| d.message.contains("`review` takes")), "{diags:?}");
+    assert!(diags.iter().all(|d| !d.message.contains("@./review")), "{diags:?}");
 }
 
 #[test]
 fn a_typed_argument_is_a_name_of_the_same_type() {
-    let msg = "`big` of `@./review` is `boolean`; pass a parameter or an answer";
+    let msg = "`big` of `review` is `boolean`; pass a parameter or an answer";
     expect_diag(&review_caller("pr=pr, big=`yes`, ci=ci"), Severity::Error, msg);
-    let msg = "`ci` is `\"green\" | \"red\"`, but `big` of `@./review` is `boolean`";
+    let quoted = check_src(&review_caller("pr=pr, big=\"green\", ci=ci"));
+    assert_eq!(quoted.len(), 1, "{quoted:?}");
+    assert!(quoted[0].message.contains(msg), "{quoted:?}");
+    let msg = "`ci` is `\"green\" | \"red\"`, but `big` of `review` is `boolean`";
     expect_diag(&review_caller("pr=pr, big=ci, ci=ci"), Severity::Error, msg);
     expect_diag(&review_caller("pr=pr, big=big, ci=nope"), Severity::Error, "unknown parameter `nope`");
     let wider = review_caller("pr=pr, big=big, ci=ci").replace("\"red\" =", "\"red\" | \"pending\" =");
-    let msg = "`ci` can be `pending`, which `ci` of `@./review` does not have; its members are `green`, `red`";
+    let msg = "`ci` can be `pending`, which `ci` of `review` does not have; its members are `green`, `red`";
     expect_diag(&wider, Severity::Error, msg);
 }
 
@@ -579,7 +590,7 @@ fn template_call_missing_argument_is_checked() {
 export default function f() { return tpl(a=`only one`) }"#,
         ),
         Severity::Error,
-        "missing argument `b` in call to `@./tpl`; write `b=value`",
+        "missing argument `b` in call to `tpl`; write `b=value`",
     );
 }
 
@@ -646,7 +657,7 @@ fn call_of_a_function_without_strings_takes_no_arguments() {
 export default function f() { return other("a") }"#,
         ),
         Severity::Error,
-        "`@./other` takes no arguments; return it without a call",
+        "`other` takes no arguments; return it without a call",
     );
 }
 
@@ -671,7 +682,22 @@ fn template_returned_without_a_call_is_an_error() {
 export default function f() { return tpl }"#,
         ),
         Severity::Error,
-        "`@./tpl` is a template; import it, then call it with arguments, like `tpl(...)`",
+        "`tpl` is a template; import it, then call it with arguments, like `tpl(...)`",
+    );
+}
+
+#[test]
+fn template_returned_by_an_alias_is_named_by_the_alias() {
+    expect_diag(
+        &with(
+            TPL_IMPORT,
+            r#"import { tpl as t } from "./tpl";
+
+/** d */
+export default function f() { return t }"#,
+        ),
+        Severity::Error,
+        "`t` is a template; import it, then call it with arguments, like `t(...)`",
     );
 }
 
@@ -1113,7 +1139,7 @@ fn missing_named_argument_is_an_error() {
 export default function f() { return tpl(b=`only two`) }"#,
         ),
         Severity::Error,
-        "missing argument `a` in call to `@./tpl`; write `a=value`",
+        "missing argument `a` in call to `tpl`; write `a=value`",
     );
 }
 
@@ -1475,11 +1501,38 @@ fn await_reports_each_error_of_a_call_with_return() {
 fn a_literal_of_the_right_type_is_a_typed_argument() {
     clean(&review_caller("pr=pr, big=true, ci=\"green\"").replace("  return", "  if (big || ci === \"red\") {\n    return `x`;\n  }\n\n  return"));
     let blue = check_src(&review_caller("pr=pr, big=big, ci=\"blue\""));
-    let msg = "`blue` is not a member of `ci` of `@./review`; members are `green`, `red`";
+    let msg = "`blue` is not a member of `ci` of `review`; members are `green`, `red`";
     assert!(blue.iter().any(|d| d.severity == Severity::Error && d.message == msg), "{blue:?}");
     assert!(!blue.iter().any(|d| d.message.contains("backticks")), "{blue:?}");
-    expect_diag(&review_caller("pr=pr, big=big, ci=true"), Severity::Error, "unknown parameter `true`");
-    expect_diag(&review_caller("pr=pr, big=\"green\", ci=ci"), Severity::Error, "`big` of `@./review` is `boolean`");
+    let tru = check_src(&review_caller("pr=pr, big=big, ci=true"));
+    assert!(tru.iter().any(|d| d.severity == Severity::Error && d.message.starts_with("`ci` of `review` is `\"green\" | \"red\"`; pass")), "{tru:?}");
+    assert!(!tru.iter().any(|d| d.message.contains("unknown parameter")), "{tru:?}");
+    expect_diag(&review_caller("pr=pr, big=\"green\", ci=ci"), Severity::Error, "`big` of `review` is `boolean`");
+}
+
+#[test]
+fn an_unbound_argument_gets_no_wrong_string_error() {
+    // A positional argument takes the type of the parameter at its place.
+    let positional = check_src(&review_caller("pr, big, ci"));
+    assert!(positional.iter().any(|d| d.message.contains("missing argument `big`")), "{positional:?}");
+    assert!(!positional.iter().any(|d| d.message.contains("is not a string input")), "{positional:?}");
+    // An argument with an unknown name gets only the unknown-parameter error.
+    let unknown = check_src(&review_caller("pr=pr, big=big, ci=ci, nope=big"));
+    assert!(unknown.iter().any(|d| d.severity == Severity::Error), "{unknown:?}");
+    assert!(!unknown.iter().any(|d| d.message.contains("is not a string input")), "{unknown:?}");
+    assert!(!unknown.iter().any(|d| d.message.contains("unused")), "{unknown:?}");
+    // So does an extra positional argument.
+    let extra = check_src(&review_caller("pr, big, ci, true"));
+    assert!(!extra.iter().any(|d| d.message.contains("is not a string input")), "{extra:?}");
+    assert!(!extra.iter().any(|d| d.message.contains("`true`")), "{extra:?}");
+    // A positional argument after a named one is not checked against the parameter at its place.
+    let mixed = check_src(&review_caller("big=big, pr, ci=ci"));
+    assert!(!mixed.iter().any(|d| d.message.contains("is `string`")), "{mixed:?}");
+    // An unbound reference gets no second error, and a positional argument of the wrong type gets the type error.
+    let reference = check_src(&review_caller("pr=pr, big=big, ci=ci, nope=@./x"));
+    assert!(!reference.iter().any(|d| d.message.contains("is a reference")), "{reference:?}");
+    let wrong = check_src(&review_caller("pr, pr, ci"));
+    assert!(wrong.iter().any(|d| d.message.contains("is `string`")), "{wrong:?}");
 }
 
 #[test]
@@ -1487,7 +1540,7 @@ fn a_bare_hand_off_back_to_a_function_with_a_boolean_is_a_missing_typed_argument
     let src = "import { typed } from \"./typed\";\n\n/** F. */\nexport default function f() {\n  return typed;\n}\n";
     let diags = check_src(src);
     assert!(
-        diags.iter().any(|d| d.severity == MISSING_TYPED_ARG && d.message.contains("`@./typed` takes 1 argument, got 0; pass `ok`")),
+        diags.iter().any(|d| d.severity == MISSING_TYPED_ARG && d.message.contains("`typed` takes 1 argument, got 0; pass `ok`")),
         "{diags:?}"
     );
 }
@@ -1616,6 +1669,21 @@ fn a_const_used_before_its_declaration_is_an_error() {
 
 #[test]
 fn a_bad_request_budget_is_an_error() {
-    let src = "export default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
+    let src = "@timeout(0)\nexport default async function main() {\n  /** Ready? */\n  const ready: boolean = await request(`Wait`, { timeout: \"3x\" });\n  if (ready) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
     expect_diag(src, Severity::Error, "Units: s, m (or min), h, d, w");
+}
+
+#[test]
+fn check_function_warns_on_camel_case_names() {
+    // The hookup in check_function, not only naming::camel_case_names, must emit the warning.
+    let src = "/** Ask. */\nexport default function ask(\n  /** Draft? */\n  isDraft: boolean,\n) {\n  if (isDraft) {\n    return `a`;\n  }\n  return `b`;\n}\n";
+    expect_diag(src, Severity::Warning, "`isDraft` is camelCase; names are snake_case: write `is_draft`");
+    // A `.struct.rein` file returns early, after the hookup.
+    let ticket = "/** A ticket. */\nexport default interface Ticket {\n  /** Title. */\n  ticketTitle: string;\n}\n";
+    let diags = check_struct_file(ticket);
+    assert!(
+        diags.iter().any(|d| d.severity == Severity::Warning
+            && d.message == "`ticketTitle` is camelCase; names are snake_case: write `ticket_title`"),
+        "{diags:?}"
+    );
 }

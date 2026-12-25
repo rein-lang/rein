@@ -140,7 +140,7 @@ fn two_text_inputs_program() -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("main.rein"),
-        "interface Input {\n  /** The task to do. */\n  task: string;\n  /** Notes for the agent. */\n  notes: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\nexport default function main({ task, notes, draft }: Input) {\n  if (draft) {\n    return `Stop ${task}.`;\n  }\n  return `Go ${notes}.`;\n}\n",
+        "interface Input {\n  /** The task to do. */\n  task: string;\n  /** Notes for the agent. */\n  notes: string;\n  /** Draft? */\n  draft: boolean;\n}\n\n/** Entry. */\n@timeout(0)\nexport default function main({ task, notes, draft }: Input) {\n  if (draft) {\n    return `Stop ${task}.`;\n  }\n  return `Go ${notes}.`;\n}\n",
     )
     .unwrap();
     dir

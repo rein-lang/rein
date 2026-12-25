@@ -432,6 +432,15 @@ fn open(run: &str) -> Result<(Saved, Project), String> {
 /// The project of a run: its copy, with each linked program from its copy. Only the root and entry of a copy are read.
 fn load_run(saved: &Saved) -> Result<Project, String> {
     let mut project = Project::load(&saved.root).map_err(|e| format!("cannot read {}: {e}", saved.root.display()))?;
+    // A run saved before budgets has an entry with no `@timeout`. Its copy keeps no limit, as the README says, so
+    // the missing-`@timeout` error does not stop it. `shortcut: copies saved before budgets only, drop when none are left`.
+    let entry = project.entry().to_string();
+    if let Some(sf) = project.files.get_mut(&entry) {
+        if sf.function.timeout.is_none() {
+            let span = sf.function.header;
+            sf.function.timeout = Some(rein_core::ast::Spanned { value: "0".to_string(), span });
+        }
+    }
     let linked = saved.linked.clone();
     project.link_programs(&move |name: &str| match linked.get(name) {
         Some(pinned) => Ok(Flow {

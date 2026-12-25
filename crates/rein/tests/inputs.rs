@@ -296,7 +296,10 @@ fn stdin_cannot_be_combined_with_input_flags() {
         Some("{}"),
     );
     assert_eq!(code(&out), 1);
-    assert_eq!(json(&out)["kind"], "error");
+    let v = json(&out);
+    assert_eq!(v["kind"], "error");
+    let message = v["message"].as_str().unwrap();
+    assert!(message.contains("--stdin") && message.contains("--input"), "{message}");
 }
 
 #[test]
@@ -510,7 +513,7 @@ fn eval_need_input_of_a_schema_type_text_mode_is_unchanged() {
 
 #[test]
 fn step_text_mode_struct_answer_lists_fields_without_schema() {
-    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
+    let pick = "import { Ticket } from \"./ticket.schema\";\n\ninterface Pick {\n  /** The ticket. */\n  ticket: Ticket;\n  /** The link. */\n  link: Iri;\n}\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** The ticket to fix. */\n  const pick: Pick = await request(`pick a ticket`);\n  return `Fix ${pick.ticket}.`;\n}\n";
     let flow = Flow::new(&[("main.rein", pick), ("ticket.schema.json", TICKET_JSON)]);
     let out = step_in(flow.path(), &[]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));

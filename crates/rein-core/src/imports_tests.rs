@@ -9,13 +9,13 @@ fn error_of(src: &str) -> String {
 }
 
 fn function_with(imports: &str, body: &str) -> String {
-    format!("{imports}\n/** Entry. */\nexport default function main() {{\n  {body}\n}}\n")
+    format!("{imports}\n/** Entry. */\n@timeout(0)\nexport default function main() {{\n  {body}\n}}\n")
 }
 
 #[test]
 fn named_import_records_the_declared_name_and_path() {
     let (f, diags) =
-        parse("import { fix } from \"./ci/fix\";\n/** d */\nexport default function main() { return fix; }");
+        parse("import { fix } from \"./ci/fix\";\n/** d */\n@timeout(0)\nexport default function main() { return fix; }");
     assert!(diags.is_empty(), "{diags:?}");
     assert_eq!(f.imports.len(), 1);
     let i = &f.imports[0];
@@ -102,7 +102,7 @@ fn call_of_an_import_is_a_call_of_its_reference() {
 
 #[test]
 fn await_of_an_import_is_an_await_of_its_reference() {
-    let src = "import { merge } from \"./merge\";\n/** d */\nexport default async function main() {\n  /** Merged? */\n  const ok: boolean = await merge(pr=`x`);\n  /** Again? */\n  const again: boolean = await merge;\n  return `done`;\n}\n";
+    let src = "import { merge } from \"./merge\";\n/** d */\n@timeout(0)\nexport default async function main() {\n  /** Merged? */\n  const ok: boolean = await merge(pr=`x`);\n  /** Again? */\n  const again: boolean = await merge;\n  return `done`;\n}\n";
     let (f, diags) = parse(src);
     assert!(diags.is_empty(), "{diags:?}");
     let Stmt::Request {
@@ -142,7 +142,7 @@ fn struct_import_is_the_struct_type_of_a_parameter_and_an_answer() {
 
 #[test]
 fn struct_import_as_answer_type_is_a_struct_reference() {
-    let src = "import { Message } from \"./message.struct\";\n/** d */\nexport default async function main() {\n  /** Next? */\n  const next: Message = await request(`x`);\n  return `done`;\n}\n";
+    let src = "import { Message } from \"./message.struct\";\n/** d */\n@timeout(0)\nexport default async function main() {\n  /** Next? */\n  const next: Message = await request(`x`);\n  return `done`;\n}\n";
     let (f, diags) = parse(src);
     assert!(diags.is_empty(), "{diags:?}");
     let answers = f.answer_struct_refs();
@@ -152,9 +152,9 @@ fn struct_import_as_answer_type_is_a_struct_reference() {
 
 #[test]
 fn imports_must_come_first() {
-    let msg = error_of("/** d */\nimport { fix } from \"./ci/fix\";\nexport default function main() { return `x`; }");
+    let msg = error_of("/** d */\nimport { fix } from \"./ci/fix\";\n@timeout(0)\nexport default function main() { return `x`; }");
     assert_eq!(msg, IMPORTS_FIRST_TEXT);
-    let msg = error_of("/** d */\nexport default function main() { return `x`; }\nimport { fix } from \"./ci/fix\";");
+    let msg = error_of("/** d */\n@timeout(0)\nexport default function main() { return `x`; }\nimport { fix } from \"./ci/fix\";");
     assert_eq!(msg, IMPORTS_FIRST_TEXT);
 }
 
@@ -213,7 +213,7 @@ fn side_effect_import_is_an_error_that_names_the_form() {
 fn export_from_is_an_error_that_names_the_form() {
     for src in ["export { fix } from \"./ci/fix\";", "export * from \"./ci/fix\";"] {
         let msg = error_of(&format!(
-            "{src}\n/** d */\nexport default function main() {{ return `x`; }}"
+            "{src}\n/** d */\n@timeout(0)\nexport default function main() {{ return `x`; }}"
         ));
         assert_eq!(
             msg,
@@ -273,7 +273,7 @@ fn two_imports_with_one_local_name_are_an_error() {
 
 #[test]
 fn local_name_cannot_match_a_declaration_of_the_same_file() {
-    let src = "import { Message } from \"./message.struct\";\n/** d */\ninterface Message {\n  /** x */\n  a: string;\n}\nexport default function main({ a }: Message) { return `${a}`; }\n";
+    let src = "import { Message } from \"./message.struct\";\n/** d */\ninterface Message {\n  /** x */\n  a: string;\n}\n@timeout(0)\nexport default function main({ a }: Message) { return `${a}`; }\n";
     assert_eq!(error_of(src), "`Message` is already declared in this file");
 }
 
@@ -293,14 +293,14 @@ fn struct_import_cannot_be_called_or_returned() {
 
 #[test]
 fn function_import_cannot_be_a_parameter_type() {
-    let src = "import { fix } from \"./ci/fix\";\n/** d */\nexport default function main({ a }: fix) { return `x`; }\n";
+    let src = "import { fix } from \"./ci/fix\";\n/** d */\n@timeout(0)\nexport default function main({ a }: fix) { return `x`; }\n";
     let msg = error_of(src);
     assert!(msg.contains("`fix` is a function, not a struct"), "{msg}");
 }
 
 #[test]
 fn function_import_cannot_be_an_answer_type() {
-    let src = "import { fix } from \"./ci/fix\";\n/** d */\nexport default async function main() {\n  /** Next? */\n  const next: fix = await request(`x`);\n  return `x`;\n}\n";
+    let src = "import { fix } from \"./ci/fix\";\n/** d */\n@timeout(0)\nexport default async function main() {\n  /** Next? */\n  const next: fix = await request(`x`);\n  return `x`;\n}\n";
     let msg = error_of(src);
     assert!(msg.contains("`fix` is a function, not a struct"), "{msg}");
 }
@@ -348,7 +348,7 @@ fn schema_import_cannot_be_called_or_a_struct_parameter() {
         "return Ticket(a=`x`);",
     ));
     assert!(msg.contains("`Ticket` is a schema type, not a function"), "{msg}");
-    let src = "import { Ticket } from \"./ticket.schema\";\n/** d */\nexport default function main({ a }: Ticket) { return `x`; }\n";
+    let src = "import { Ticket } from \"./ticket.schema\";\n/** d */\n@timeout(0)\nexport default function main({ a }: Ticket) { return `x`; }\n";
     let msg = error_of(src);
     assert!(msg.contains("`Ticket` is a schema type, not a struct"), "{msg}");
 }

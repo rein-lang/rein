@@ -897,8 +897,8 @@ impl Parser {
         Ok(Arg { name, value, span })
     }
 
-    /// The value of an argument: a string, a template literal, a bare name of a `string` or callback parameter,
-    /// a call, or a reference to pass to a callback parameter.
+    /// The value of an argument: a string, a template literal, a bare name (a parameter, an answer, `true` or
+    /// `false`), a call, or a reference to pass to a callback parameter.
     fn arg_value(&mut self) -> Result<Value, Diagnostic> {
         if let Tok::Ref(value) = self.peek().clone() {
             if *self.next_tok() != Tok::LParen {

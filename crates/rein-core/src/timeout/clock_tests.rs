@@ -177,7 +177,7 @@ fn a_linked_child_deadline_is_the_earlier_of_its_own_budget_and_the_parent_deadl
 #[test]
 fn each_call_of_a_function_gets_its_own_budget() {
     // `main` calls `wait` twice. Each call has its own 1s budget, which starts when that call is first entered.
-    let main = "/** Start. */\nexport default async function main() {\n  /** First? */\n  const a: boolean = await @./wait;\n  /** Second? */\n  const b: boolean = await @./wait;\n  if (a && b) {\n    return `both`;\n  }\n  return `no`;\n}\n";
+    let main = "/** Start. */\n@timeout(0)\nexport default async function main() {\n  /** First? */\n  const a: boolean = await @./wait;\n  /** Second? */\n  const b: boolean = await @./wait;\n  if (a && b) {\n    return `both`;\n  }\n  return `no`;\n}\n";
     let wait = "/** Ask. */\n@timeout(\"1s\")\nexport default async function wait() {\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {\n    return `ok`;\n  }\n  return `no`;\n}\n";
     let project = Project::from_sources(
         PathBuf::from("/p"),

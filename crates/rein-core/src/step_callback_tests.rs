@@ -38,7 +38,7 @@ fn write(name: &str, files: &[(&str, String)]) -> PathBuf {
 }
 
 fn local() -> Project {
-    let main = "/** Entry. */\nexport default function main() {\n  return @./handle(pr=`p`, then=@./after);\n}\n".to_string();
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./handle(pr=`p`, then=@./after);\n}\n".to_string();
     let dir = write("local", &[("main.rein", main), ("handle.rein", handle()), ("merge.rein", merge()), ("after.rein", AFTER.to_string())]);
     Project::load(&dir).unwrap()
 }
@@ -94,8 +94,8 @@ fn a_callback_cannot_be_answered() {
 
 /// The program `handler` picks a PR and hands it to `pr-handling`, with itself as the callback.
 fn programs() -> Project {
-    let handler = "interface Pick {\n  /** The PR link. */\n  pr: string;\n}\n/** Pick a PR. */\nexport default async function main() {\n  /** The next PR. */\n  const pick: Pick = await request(`Pick a PR.`);\n  return @pr-handling(pr=pick.pr, then=@handler);\n}\n".to_string();
-    let pr_handling = format!("{INPUT}/** Handle a PR. */\nexport default function main({{ pr, then }}: Input) {{\n  return @./merge(pr=pr, then=then);\n}}\n");
+    let handler = "interface Pick {\n  /** The PR link. */\n  pr: string;\n}\n/** Pick a PR. */\n@timeout(0)\nexport default async function main() {\n  /** The next PR. */\n  const pick: Pick = await request(`Pick a PR.`);\n  return @pr-handling(pr=pick.pr, then=@handler);\n}\n".to_string();
+    let pr_handling = format!("{INPUT}/** Handle a PR. */\n@timeout(0)\nexport default function main({{ pr, then }}: Input) {{\n  return @./merge(pr=pr, then=then);\n}}\n");
     let handler = write("handler", &[("main.rein", handler)]);
     let pr = write("pr-handling", &[("main.rein", pr_handling), ("merge.rein", merge())]);
     let mut project = Project::load(&handler).unwrap();
@@ -132,7 +132,7 @@ fn a_callback_goes_back_into_the_calling_program_with_fresh_answers() {
 /// A root `main` hands `p` to `pr-handling` with the root `after` as the callback. `pr-handling` has its own `after`.
 #[test]
 fn a_root_callback_runs_the_root_function_when_linked() {
-    let main = "/** Entry. */\nexport default function main() {\n  return @pr-handling(pr=`p`, then=@./after);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @pr-handling(pr=`p`, then=@./after);\n}\n";
     let root_after = "/** Root. */\nexport default function after() {\n  return `Root after.`;\n}\n";
     let root = write("root-after", &[("main.rein", main.to_string()), ("after.rein", root_after.to_string())]);
     let pr = write("pr-after", &[("main.rein", handle()), ("merge.rein", merge()), ("after.rein", AFTER.to_string())]);
@@ -152,7 +152,7 @@ fn a_root_callback_runs_the_root_function_when_linked() {
 
 /// `main` hands `then=@./after` to `handle`, which returns it. `after` awaits `ask`, which asks `sure`.
 fn awaiting() -> Project {
-    let main = "/** Entry. */\nexport default function main() {\n  return @./handle(then=@./after);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./handle(then=@./after);\n}\n";
     let handler = "interface Input {\n  /** Where to go when done. */\n  then: @;\n}\n/** Handle. */\nexport default function handle({ then }: Input) {\n  return then;\n}\n";
     let after = "/** After. */\nexport default async function after() {\n  /** Is it ok? */\n  const ok: boolean = await @./ask;\n  if (!ok) {\n    return `Stop.`;\n  }\n  return `CONTINUED`;\n}\n";
     let ask = "/** Ask. */\nexport default async function ask() {\n  /** Are you sure? */\n  const sure: boolean = await request(`Ask the user if sure.`);\n  return `Ask done.`;\n}\n";
@@ -236,7 +236,7 @@ export default async function handle({ then }: Input) {
 /// `main` gives `after` to `handle`. The callback is awaited inside `worker`, one call below `handle`.
 #[test]
 fn an_await_passing_a_callback_by_name_takes_answers() {
-    let main = "/** Entry. */\nexport default function main() {\n  return @./handle(then=@./after);\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./handle(then=@./after);\n}\n";
     let p = project_of("by-name", &[("main.rein", main), ("handle.rein", HANDLE_BY_NAME), ("worker.rein", WORKER), ("after.rein", ASKS_OK)]);
     assert_eq!(asked_key(&step(&p, &with(&[]))), "handle.r>after.ok");
     let res = step(&p, &with(&[("handle.r>after.ok", "yes")]));
@@ -259,7 +259,7 @@ fn an_entry_awaiting_a_callback_passed_by_name_takes_answers() {
 /// Two awaits deep: `main` awaits `mid(then=@./after)`, and `mid` awaits `worker(then=then)`.
 #[test]
 fn a_callback_passed_by_name_two_awaits_deep_takes_answers() {
-    let main = "/** Entry. */\nexport default async function main() {\n  /** Done? */\n  const r: boolean = await @./mid(then=@./after);\n  return `END`;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Done? */\n  const r: boolean = await @./mid(then=@./after);\n  return `END`;\n}\n";
     let mid = "interface Input {\n  /** Where to go when done. */\n  then: @;\n}\n/** Mid. */\nexport default async function mid({ then }: Input) {\n  /** Inner done? */\n  const q: boolean = await @./worker(then=then);\n  return then;\n}\n";
     let p = project_of("by-name-deep", &[("main.rein", main), ("mid.rein", mid), ("worker.rein", WORKER), ("after.rein", ASKS_OK)]);
     assert_eq!(asked_key(&step(&p, &with(&[]))), "main.r>mid.q>after.ok");
