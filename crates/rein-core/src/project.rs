@@ -396,7 +396,7 @@ impl Project {
             return Err(ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") });
         }
         load_schema(&owner.root, ENTRY, &format!("./{rest}"))
-            .map_err(|reason| ImportTypeError::InProgram { program: program.into(), reason })
+            .map_err(|reason| ImportTypeError::SchemaLoad { program: program.into(), reason })
     }
 
     /// The struct `@program/rest` that function `from` of this project names, and the file it is in, in the program.

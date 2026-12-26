@@ -254,6 +254,8 @@ pub enum ImportTypeError {
     MissingType { program: String, path: String },
     /// The type that program `program` names has the error `reason`.
     InProgram { program: String, reason: String },
+    /// The schema file that program `program` names does not load: `reason` says why.
+    SchemaLoad { program: String, reason: String },
     /// No linked program has this name, so the program is not linked or installed.
     NotLinked(String),
     /// The package does not declare program `program` in its `dependencies`.
@@ -274,7 +276,9 @@ impl std::fmt::Display for ImportTypeError {
                 f,
                 "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
             ),
-            Self::InProgram { program, reason } => write!(f, "program `{program}`: {reason}"),
+            Self::InProgram { program, reason } | Self::SchemaLoad { program, reason } => {
+                write!(f, "program `{program}`: {reason}")
+            }
             Self::NotLinked(program) => write!(f, "cannot find program `{program}`; run `rein list` to list programs"),
             Self::NotDependency { program, package } => write!(
                 f,
