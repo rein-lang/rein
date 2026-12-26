@@ -343,8 +343,14 @@ impl Project {
     /// The project that holds function `from`: this project, or the linked program that `@program/path` names.
     fn holder(&self, from: &str) -> Result<&Project, ImportTypeError> {
         let Some((program, _)) = from.strip_prefix('@').and_then(|f| f.split_once('/')) else { return Ok(self) };
+        Ok(&self.linked_program(program)?.project)
+    }
+
+    /// The linked program `program`, or why there is none: a failed link keeps its reason, and a name that no
+    /// link holds gets the `rein list` hint. Every lookup of a program goes through here.
+    fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
         match self.programs.get(program) {
-            Some(Ok(linked)) => Ok(&linked.project),
+            Some(Ok(linked)) => Ok(linked),
             Some(Err(reason)) => Err(ImportTypeError::LinkFailed(reason.clone())),
             None => Err(ImportTypeError::NotLinked(program.into())),
         }
@@ -381,11 +387,7 @@ impl Project {
         if let Some(e) = p.dependencies.as_ref().and_then(|d| d.undeclared(program)) {
             return Err(e);
         }
-        match self.programs.get(program) {
-            Some(Ok(linked)) => Ok(&linked.project),
-            Some(Err(reason)) => Err(ImportTypeError::LinkFailed(reason.clone())),
-            None => Err(ImportTypeError::NotLinked(program.into())),
-        }
+        Ok(&self.linked_program(program)?.project)
     }
 
     /// The schema that the import path `path`, written in function `from` of project `p`, names. A path such as
@@ -746,11 +748,7 @@ impl Project {
     /// Any other `@program/path` reaches inside the program and does not resolve.
     fn program_binding(&self, key: &str) -> Result<Binding<'_>, String> {
         let (program, path) = key.split_once('/').map_or((key, None), |(p, f)| (p, Some(f)));
-        let linked = match self.programs.get(program) {
-            Some(Ok(linked)) => linked,
-            Some(Err(reason)) => return Err(reason.clone()),
-            None => return Err(ImportTypeError::NotLinked(program.into()).to_string()),
-        };
+        let linked = self.linked_program(program).map_err(|e| e.to_string())?;
         if let Some(path) = path.filter(|p| *p != linked.entry) {
             return Err(format!(
                 "`@{program}/{path}` reaches inside program `{program}`; import its entry from `{program}` instead. \

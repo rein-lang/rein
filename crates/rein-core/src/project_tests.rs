@@ -1564,3 +1564,17 @@ fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
     let project = project_of(&[("f", "/** f */\nexport default function f({ x }: @owner/note) { return `x` }\n")]);
     assert!(has(&project.check()["f"], Severity::Error, "cannot find program `owner`; run `rein list` to list programs"));
 }
+
+#[test]
+fn every_lookup_of_a_program_gives_the_same_error() {
+    let mut project = crate::program_fixture::with_program("return `x`;");
+    project.programs.insert("pr-handling".into(), Err("denied".into()));
+    for program in ["pr-handling", "ghost"] {
+        let hand_off = project.binding_for("main", program).err();
+        let holder = project.program_struct(&format!("@{program}/main"), program, "x").err().map(|e| e.to_string());
+        let owner = project.program_struct("main", program, "x").err().map(|e| e.to_string());
+        assert!(hand_off.is_some(), "{program} gives an error");
+        assert_eq!(hand_off, holder, "{program} as a hand-off and from a linked program");
+        assert_eq!(holder, owner, "{program} from a linked program and as a type import");
+    }
+}
