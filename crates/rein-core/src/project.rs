@@ -53,8 +53,9 @@ pub struct Linked {
 
 pub struct Project {
     pub root: PathBuf,
-    /// The programs named by `@program` references, by name. Filled by [`Project::link_programs`]. A name that did
-    /// not load holds the reason. A reference reaches only a program's entry: `@name` or `@name/<entry>`.
+    /// The programs named by `@program` references or by type imports, such as `review-handler/findings.schema`, by
+    /// name. Filled by [`Project::link_programs`]. A name that did not load holds the reason. A reference reaches only
+    /// a program's entry: `@name` or `@name/<entry>`.
     pub programs: BTreeMap<String, Result<Linked, ImportTypeError>>,
     /// The programs this package declares in its `package.json`, or `None` when it has none. A `@program` hand-off
     /// resolves only when the program that writes it declares that program.
@@ -1293,7 +1294,8 @@ fn is_program_key(key: &str) -> bool {
     !(key.starts_with("./") || key.starts_with("../")) && crate::stdlib::item(key).is_err()
 }
 
-/// The program names that `@program` references in `files` name.
+/// The program names that `@program` references in `files` name, and the programs that type imports name, such as
+/// `review-handler` for `review-handler/findings.schema`.
 fn program_names(files: &BTreeMap<String, SourceFile>) -> BTreeSet<String> {
     // Only a type path that `path_error` accepts names a program: a function path is an error, not a link.
     let types = files
