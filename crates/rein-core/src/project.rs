@@ -520,7 +520,9 @@ impl Project {
     }
 
     /// Records what [`Project::program_types`] found. Only a schema type whose path names another program changes,
-    /// so a field copied from a struct of another program keeps the schema that program loaded.
+    /// so a field copied from a struct of another program keeps the schema that program loaded. A local struct copy
+    /// is bound again from its file, which now holds the loaded schema, so a file that does not import the schema
+    /// gets it too.
     fn apply_program_types(
         &mut self,
         schemas: Vec<SchemaBinding>,
@@ -537,6 +539,7 @@ impl Project {
                 }
             });
         }
+        self.bind_structs();
         for (name, answer, s) in structs {
             let s = s.map_err(|e| e.to_string());
             if let Some(sf) = self.files.get_mut(&name) {

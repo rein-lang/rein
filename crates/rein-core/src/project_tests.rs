@@ -1634,3 +1634,83 @@ fn only_a_valid_type_path_links_its_program_across_a_hundred_imports() {
     project.link_programs_with(&find, &[]);
     assert_eq!(*asked.borrow(), vec!["review-handler".to_string()], "only a type path names a program to link");
 }
+
+#[test]
+fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
+    let home = std::env::temp_dir().join(format!("rein-core-copy-after-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
+    write(
+        "app/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    write(
+        "app/other.rein",
+        "/** Use a note. */\n@timeout(0)\nexport default function other(\n  { findings }: @./note,\n) {\n  return `Use ${findings}.`;\n}\n",
+    );
+    write("app/main.rein", entry);
+    let mut p = Project::load(&home.join("app")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let errors: Vec<String> = p.check()["other"].iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect();
+    let input = p.files["other"].function.inputs.iter().find(|i| i.name.value == "findings").expect("findings is an input");
+    let InputType::Format(FormatType::Schema(r)) = &input.ty else { panic!("findings is a schema field") };
+    let schema = r.loaded.clone().expect("findings has a schema");
+    fs::remove_dir_all(&home).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let schema = schema.expect("findings loads from types");
+    assert!(schema.check("findings", "[x]").is_ok());
+    assert!(schema.check("findings", "x").is_err());
+}
+
+#[test]
+fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
+    const COPIES: usize = 100;
+    let home = std::env::temp_dir().join(format!("rein-core-copies-after-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string"}"#);
+    write(
+        "app/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    let answers: String = (0..COPIES)
+        .map(|i| format!("  /** A note. */\n  const n{i}: @./note = await request(`Write a note.`);\n"))
+        .collect();
+    write(
+        "app/other.rein",
+        &format!("/** Ask for notes. */\n@timeout(0)\nexport default async function other() {{\n{answers}  return `Done.`;\n}}\n"),
+    );
+    write("app/main.rein", entry);
+    let mut p = Project::load(&home.join("app")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let loaded: Vec<Arc<UserSchema>> = (0..COPIES)
+        .map(|i| {
+            let note = p.files["other"].function.answer_struct(&format!("n{i}")).expect("n has a struct").as_ref();
+            let note = note.expect("Note binds");
+            let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+            let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+            r.loaded.clone().expect("findings has a schema").expect("findings loads")
+        })
+        .collect();
+    fs::remove_dir_all(&home).unwrap();
+    assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
+}

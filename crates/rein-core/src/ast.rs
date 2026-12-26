@@ -154,9 +154,12 @@ impl Function {
         self.answer_structs.get(name)
     }
 
-    /// Records what the struct answer `name` names, and adds one input per field, named `name.field`.
+    /// Records what the struct answer `name` names, and adds one input per field, named `name.field`. A bind again
+    /// replaces the fields of the last bind.
     pub fn bind_answer_struct(&mut self, name: &str, found: Result<Struct, String>) {
         let at = self.response(name).map(|i| i.name.span).unwrap_or_default();
+        let prefix = format!("{name}.");
+        self.answer_fields.retain(|i| !i.name.value.starts_with(&prefix));
         if let Ok(s) = &found {
             for field in &s.fields {
                 let name = Spanned { value: format!("{name}.{}", field.name.value), span: at };
@@ -227,9 +230,11 @@ impl Function {
     }
 
     /// Records what the struct parameter names, and adds one input per destructured field, in field order.
-    /// Each input keeps the field's type and doc, at the span of its name in `{ }`.
+    /// Each input keeps the field's type and doc, at the span of its name in `{ }`. A bind again replaces the
+    /// inputs of the last bind, so a struct copy that the link rebinds does not repeat them.
     pub fn bind_struct(&mut self, found: Result<Struct, String>) {
         let Some(param) = self.struct_param().cloned() else { return };
+        self.inputs.retain(|i| !param.fields.iter().any(|n| n.span == i.name.span));
         if let Ok(s) = &found {
             for field in &s.fields {
                 if let Some(at) = param.fields.iter().find(|n| n.value == field.name.value) {
