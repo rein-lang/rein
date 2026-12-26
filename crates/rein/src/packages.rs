@@ -26,7 +26,12 @@ const PROJECT_MANIFEST: &str = "{\n  \"name\": \"rein-programs\",\n  \"private\"
 const NPM_RC: &str = "node-linker=hoisted\n";
 
 /// The same setting for pnpm 11, which reads `nodeLinker` only from this file, not from `.npmrc`.
-const PNPM_WORKSPACE: &str = "nodeLinker: hoisted\n";
+/// `blockExoticSubdeps: false`: a program's peers resolve to git packages the user already installed at top level, and
+/// newer pnpm rejects those by default (ERR_PNPM_EXOTIC_SUBDEP). No new git source is fetched.
+const PNPM_WORKSPACE: &str = "nodeLinker: hoisted\nblockExoticSubdeps: false\n";
+
+/// The line an existing `pnpm-workspace.yaml` without the key gets, so a folder made by an older rein installs too.
+const EXOTIC_LINE: &str = "blockExoticSubdeps: false\n";
 
 /// The files a new npm folder starts with, and a staged store copies: the manifest and the settings.
 const SETTINGS: [&str; 3] = [PACKAGE, ".npmrc", "pnpm-workspace.yaml"];
@@ -122,7 +127,8 @@ fn npm_dir(global: bool) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays.
+/// Writes each settings file that is missing from `dir`. A file that exists is kept, so an edit of it stays. The one
+/// change: a `pnpm-workspace.yaml` with no top-level `blockExoticSubdeps` key gets [`EXOTIC_LINE`], and rein says so.
 /// shortcut: an existing settings file without the linker line keeps the hashed layout, add the line to fix it.
 fn write_settings(dir: &Path) -> Result<(), String> {
     let files = [
@@ -132,11 +138,24 @@ fn write_settings(dir: &Path) -> Result<(), String> {
     ];
     for (name, text) in files {
         let path = dir.join(name);
-        if !path.exists() {
-            fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        }
+        let text = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => text.to_string(),
+            Err(e) => return Err(settings_error("read", &path, &e)),
+            Ok(old) if name == "pnpm-workspace.yaml" && !old.lines().any(|l| l.starts_with("blockExoticSubdeps:")) => {
+                let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+                eprintln!("rein: added `{}` to {}, so pnpm installs peers you already installed", EXOTIC_LINE.trim(), path.display());
+                format!("{old}{sep}{EXOTIC_LINE}")
+            }
+            Ok(_) => continue,
+        };
+        fs::write(&path, text).map_err(|e| settings_error("write", &path, &e))?;
     }
     Ok(())
+}
+
+/// The one message for a settings file that rein cannot read or write, with what to do next.
+fn settings_error(verb: &str, path: &Path, e: &io::Error) -> String {
+    format!("cannot {verb} {}: {e}; check the permissions of the file and its folder", path.display())
 }
 
 fn fail(message: &str) -> u8 {
@@ -180,13 +199,24 @@ mod tests {
         let base = temp("settings");
         write_settings(&base).unwrap();
         assert_eq!(fs::read_to_string(base.join(".npmrc")).unwrap(), "node-linker=hoisted\n");
-        assert_eq!(fs::read_to_string(base.join("pnpm-workspace.yaml")).unwrap(), "nodeLinker: hoisted\n");
+        assert_eq!(fs::read_to_string(base.join("pnpm-workspace.yaml")).unwrap(), PNPM_WORKSPACE);
         assert_eq!(fs::read_to_string(base.join(PACKAGE)).unwrap(), PROJECT_MANIFEST);
         fs::write(base.join(".npmrc"), "registry=x\n").unwrap();
-        fs::write(base.join("pnpm-workspace.yaml"), "packages: []\n").unwrap();
+        fs::write(base.join("pnpm-workspace.yaml"), "packages: []").unwrap();
         write_settings(&base).unwrap();
         assert_eq!(fs::read_to_string(base.join(".npmrc")).unwrap(), "registry=x\n");
-        assert_eq!(fs::read_to_string(base.join("pnpm-workspace.yaml")).unwrap(), "packages: []\n");
+        // An existing file keeps its lines and gets the missing key once; a set key is kept.
+        let workspace = base.join("pnpm-workspace.yaml");
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "packages: []\nblockExoticSubdeps: false\n");
+        write_settings(&base).unwrap();
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "packages: []\nblockExoticSubdeps: false\n");
+        fs::write(&workspace, "blockExoticSubdeps: true\n").unwrap();
+        write_settings(&base).unwrap();
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "blockExoticSubdeps: true\n");
+        // A nested key is not the top-level one.
+        fs::write(&workspace, "x:\n  blockExoticSubdeps: true\n").unwrap();
+        write_settings(&base).unwrap();
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "x:\n  blockExoticSubdeps: true\nblockExoticSubdeps: false\n");
         let _ = fs::remove_dir_all(&base);
     }
 
