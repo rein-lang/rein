@@ -24,6 +24,9 @@ type SchemaBinding = ((String, String), Result<Arc<UserSchema>, ImportTypeError>
 /// A struct parameter (no answer name) or struct answer of a file, and the struct it names.
 type StructBinding = (String, Option<String>, Result<Struct, ImportTypeError>);
 
+/// The schemas of other programs that one link has loaded, by program and import path. Each is read from disk once.
+type ProgramSchemas = BTreeMap<(String, String), Result<Arc<UserSchema>, ImportTypeError>>;
+
 /// The function every project starts from. It is `main.rein` at the project root.
 pub const ENTRY: &str = "main";
 
@@ -211,15 +214,18 @@ impl Project {
         project
     }
 
-    /// Loads each schema import: the `.schema.json` file that its import path names. This and the bind of the
-    /// schemas of other programs, after the link, are the only places that read a schema file. The read happens once
-    /// for each importing file, not once per project, so two files that import the same schema each read it. Each
-    /// schema type gets what its import loaded, so a check later in the run never reads the disk again.
+    /// Loads each schema import of this project that names a file of this project: the `.schema.json` file that its
+    /// import path names. A schema of another program is left to [`Project::bind_program_types`], after the link.
+    /// This and that bind are the only places that read a schema file. A relative import is read once for each
+    /// importing file, not once per project, so two files that import the same schema each read it. Each schema type
+    /// gets what its import loaded, so a check later in the run never reads the disk again.
     fn bind_schemas(&mut self) {
+        let mut cache = ProgramSchemas::new();
         let mut loaded = Vec::new();
         for (name, sf) in &self.files {
             for import in sf.function.imports.iter().filter(|i| i.is_schema()) {
-                loaded.push(((name.clone(), import.path.value.clone()), self.import_schema(self, name, &import.path.value)));
+                let schema = self.import_schema(self, name, &import.path.value, &mut cache);
+                loaded.push(((name.clone(), import.path.value.clone()), schema));
             }
         }
         self.schemas.extend(loaded);
@@ -384,20 +390,40 @@ impl Project {
 
     /// The schema that the import path `path`, written in function `from` of project `p`, names. A path such as
     /// `review-handler/findings.schema` reads the file in that program's root.
-    fn import_schema(&self, p: &Project, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
+    fn import_schema(
+        &self,
+        p: &Project,
+        from: &str,
+        path: &str,
+        cache: &mut ProgramSchemas,
+    ) -> Result<Arc<UserSchema>, String> {
         let Some((program, rest)) = program_type_path(path) else { return load_schema(&p.root, from, path) };
-        self.program_schema(p, program, rest).map_err(|e| e.to_string())
+        self.program_schema(p, program, rest, cache).map_err(|e| e.to_string())
     }
 
-    /// The schema of the type import `program/rest` that project `p` names. It reads the file in that program's root.
-    fn program_schema(&self, p: &Project, program: &str, rest: &str) -> Result<Arc<UserSchema>, ImportTypeError> {
+    /// The schema of the type import `program/rest` that project `p` names. It reads the file in that program's root,
+    /// unless `cache` already holds it: the link reads each such schema once.
+    fn program_schema(
+        &self,
+        p: &Project,
+        program: &str,
+        rest: &str,
+        cache: &mut ProgramSchemas,
+    ) -> Result<Arc<UserSchema>, ImportTypeError> {
         let owner = self.type_owner(p, program)?;
-        let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
-        if !owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
-            return Err(ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") });
+        let key = (program.to_string(), rest.to_string());
+        if let Some(loaded) = cache.get(&key) {
+            return loaded.clone();
         }
-        load_schema(&owner.root, ENTRY, &format!("./{rest}"))
-            .map_err(|reason| ImportTypeError::SchemaLoad { program: program.into(), reason })
+        let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
+        let loaded = if owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
+            load_schema(&owner.root, ENTRY, &format!("./{rest}"))
+                .map_err(|reason| ImportTypeError::SchemaLoad { program: program.into(), reason })
+        } else {
+            Err(ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") })
+        };
+        cache.insert(key, loaded.clone());
+        loaded
     }
 
     /// The struct `@program/rest` that function `from` of this project names, and the file it is in, in the program.
@@ -418,8 +444,10 @@ impl Project {
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
-    /// program and then in this project. They need the linked programs, so they bind after the link.
+    /// program and then in this project. They need the linked programs, so they bind after the link. One cache serves
+    /// the whole link, so each program schema is read once, however many type imports name it.
     fn bind_program_types(&mut self) {
+        let mut cache = ProgramSchemas::new();
         let mut names: Vec<Option<String>> = self.programs.keys().cloned().map(Some).collect();
         names.push(None);
         for name in names {
@@ -430,7 +458,7 @@ impl Project {
                 },
                 None => &*self,
             };
-            let (schemas, structs) = self.program_types(p);
+            let (schemas, structs) = self.program_types(p, &mut cache);
             let p = match &name {
                 Some(n) => match self.programs.get_mut(n) {
                     Some(Ok(l)) => &mut *l.project,
@@ -443,14 +471,14 @@ impl Project {
     }
 
     /// What each type import of project `p` that names another program resolves to: each schema import by its file
-    /// and path, and each struct parameter or answer that is not bound yet.
-    fn program_types(&self, p: &Project) -> (Vec<SchemaBinding>, Vec<StructBinding>) {
+    /// and path, and each struct parameter or answer that is not bound yet. `cache` holds the schemas of the link.
+    fn program_types(&self, p: &Project, cache: &mut ProgramSchemas) -> (Vec<SchemaBinding>, Vec<StructBinding>) {
         let (mut schemas, mut structs) = (Vec::new(), Vec::new());
         for (name, sf) in &p.files {
             let f = &sf.function;
             for import in f.imports.iter().filter(|i| i.is_schema()) {
                 let Some((program, rest)) = program_type_path(&import.path.value) else { continue };
-                let loaded = self.program_schema(p, program, rest);
+                let loaded = self.program_schema(p, program, rest, cache);
                 schemas.push(((name.clone(), import.path.value.clone()), loaded));
             }
             let param = f.struct_param().map(|s| (None, s.ty.clone()));
@@ -464,7 +492,7 @@ impl Project {
                 };
                 if !matches!(bound, Some(Ok(_))) {
                     let found = self.type_owner(p, program).and_then(|owner| {
-                        self.type_struct(p, program, rest).map(|(_, s)| self.copy_of(owner, s))
+                        self.type_struct(p, program, rest).map(|(_, s)| self.copy_of(owner, s, cache))
                     });
                     structs.push((name.clone(), answer, found));
                 }
@@ -474,13 +502,14 @@ impl Project {
     }
 
     /// A copy of struct `s` of project `owner`. The owner may not have bound its schema fields that name another
-    /// program yet, so each of them loads again through the root here.
-    fn copy_of(&self, owner: &Project, s: &Struct) -> Struct {
+    /// program yet, so each of them binds here through the root. A schema that the link already loaded comes from
+    /// `cache`, so copies that name one schema share its single load.
+    fn copy_of(&self, owner: &Project, s: &Struct, cache: &mut ProgramSchemas) -> Struct {
         let mut copy = s.clone();
         for input in &mut copy.fields {
             if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
                 if let Some((program, rest)) = program_type_path(&r.path) {
-                    r.loaded = Some(self.program_schema(owner, program, rest).map_err(|e| e.to_string()));
+                    r.loaded = Some(self.program_schema(owner, program, rest, cache).map_err(|e| e.to_string()));
                 }
             }
         }

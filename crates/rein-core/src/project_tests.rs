@@ -1419,6 +1419,55 @@ fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
     }
 }
 
+#[test]
+fn a_schema_that_many_copied_struct_references_share_loads_once() {
+    const COPIES: usize = 100;
+    let home = std::env::temp_dir().join(format!("rein-core-shared-schema-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string"}"#);
+    write("owner/main.rein", entry);
+    write(
+        "owner/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    let answers: String = (0..COPIES)
+        .map(|i| format!("  /** A note. */\n  const n{i}: Note = await request(`Write a note.`);\n"))
+        .collect();
+    write(
+        "copier/main.rein",
+        &format!("import {{ Note }} from \"owner/note.struct\";\n\n/** Ask for notes. */\n@timeout(0)\nexport default async function main() {{\n{answers}  return `Done.`;\n}}\n"),
+    );
+    write("copier/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"copier/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let asker = &p.linked("copier").expect("the copier is linked").project;
+    let loaded: Vec<Arc<UserSchema>> = (0..COPIES)
+        .map(|i| {
+            let note = asker.files["main"].function.answer_struct(&format!("n{i}")).expect("n has a struct").as_ref();
+            let note = note.expect("Note binds");
+            let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+            let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+            r.loaded.clone().expect("findings has a schema").expect("findings loads")
+        })
+        .collect();
+    fs::remove_dir_all(&home).unwrap();
+    assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
+}
+
 /// The errors of the struct parameters and struct answers of every function of `p` that say `cannot find program`.
 fn cannot_find_program_struct_errors(p: &Project) -> Vec<String> {
     let mut out = Vec::new();
