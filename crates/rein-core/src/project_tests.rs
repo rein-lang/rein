@@ -10,6 +10,15 @@ fn has(diags: &[Diagnostic], severity: Severity, part: &str) -> bool {
         .any(|d| d.severity == severity && d.message.contains(part))
 }
 
+/// Deletes its folder when it drops, so a test that fails before its end leaves no temp folder behind.
+struct TempFolder(PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Writes a small project into a unique temp dir and returns its path.
 fn temp_project(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -1399,6 +1408,7 @@ fn a_bad_timeout_is_an_error() {
 fn chain_binds(copier: &str, owner: &str, types: &str) -> Result<(), String> {
     let home = std::env::temp_dir().join(format!("rein-core-chain-{copier}-{owner}-{types}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1431,7 +1441,6 @@ fn chain_binds(copier: &str, owner: &str, types: &str) -> Result<(), String> {
     let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
     let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
     let loaded = r.loaded.clone().expect("findings has a schema");
-    fs::remove_dir_all(&home).unwrap();
     loaded.map(|_| ())
 }
 
@@ -1455,6 +1464,7 @@ fn a_schema_that_many_copied_struct_references_share_loads_once() {
     const COPIES: usize = 100;
     let home = std::env::temp_dir().join(format!("rein-core-shared-schema-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1495,7 +1505,6 @@ fn a_schema_that_many_copied_struct_references_share_loads_once() {
             r.loaded.clone().expect("findings has a schema").expect("findings loads")
         })
         .collect();
-    fs::remove_dir_all(&home).unwrap();
     assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
 }
 
@@ -1515,6 +1524,7 @@ fn cannot_find_program_struct_errors(p: &Project) -> Vec<String> {
 fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program() {
     let home = std::env::temp_dir().join(format!("rein-core-third-program-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1543,7 +1553,6 @@ fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program
     }
     let alone = Project::load(&home.join("copier")).unwrap();
     let alone_errors = cannot_find_program_struct_errors(&alone);
-    fs::remove_dir_all(&home).unwrap();
     assert!(after_link.is_empty(), "after the link: {after_link:?}");
     assert!(alone_errors.is_empty(), "the linked program alone: {alone_errors:?}");
 }
@@ -1552,6 +1561,7 @@ fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program
 fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
     let home = std::env::temp_dir().join(format!("rein-core-holder-deps-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1575,7 +1585,6 @@ fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
     });
     let from_prog = p.struct_for("@prog/main", "owner/note").map(|(file, _)| file);
     let from_ghost = p.struct_for("@ghost/main", "owner/note").map(|(file, _)| file);
-    fs::remove_dir_all(&home).unwrap();
     assert!(from_prog.as_ref().is_err_and(|e| e.contains("program `owner` is not a dependency of `prog`")), "{from_prog:?}");
     assert!(from_ghost.as_ref().is_err_and(|e| e.contains("cannot find program `ghost`; run `rein list` to list programs")), "{from_ghost:?}");
 }
@@ -1639,6 +1648,7 @@ fn only_a_valid_type_path_links_its_program_across_a_hundred_imports() {
 fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
     let home = std::env::temp_dir().join(format!("rein-core-copy-after-link-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1665,7 +1675,6 @@ fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
     let input = p.files["other"].function.inputs.iter().find(|i| i.name.value == "findings").expect("findings is an input");
     let InputType::Format(FormatType::Schema(r)) = &input.ty else { panic!("findings is a schema field") };
     let schema = r.loaded.clone().expect("findings has a schema");
-    fs::remove_dir_all(&home).unwrap();
     assert!(errors.is_empty(), "{errors:?}");
     let schema = schema.expect("findings loads from types");
     assert!(schema.check("findings", "[x]").is_ok());
@@ -1676,6 +1685,7 @@ fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
 fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_missing_type() {
     let home = std::env::temp_dir().join(format!("rein-core-struct-errors-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1692,7 +1702,6 @@ fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_mi
     });
     let in_program = p.program_struct("main", "owner", "note").err().map(|e| e.to_string());
     let missing = p.program_struct("main", "owner", "gone").err().map(|e| e.to_string());
-    fs::remove_dir_all(&home).unwrap();
     assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: cannot find struct `@owner/note`;")), "{in_program:?}");
     assert!(missing.as_deref().is_some_and(|e| e.starts_with("program `owner` has no type `owner/gone.struct`;")), "{missing:?}");
 }
@@ -1702,6 +1711,7 @@ fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
     const COPIES: usize = 100;
     let home = std::env::temp_dir().join(format!("rein-core-copies-after-link-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
     let write = |rel: &str, text: &str| {
         let p = home.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1736,6 +1746,5 @@ fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
             r.loaded.clone().expect("findings has a schema").expect("findings loads")
         })
         .collect();
-    fs::remove_dir_all(&home).unwrap();
     assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
 }
