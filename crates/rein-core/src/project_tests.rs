@@ -848,6 +848,27 @@ fn unknown_program_is_an_error_naming_it() {
 }
 
 #[test]
+fn a_program_that_cannot_be_read_names_it_once() {
+    let mut p = crate::program_fixture::with_program("return @gone-prog/main(pr=pr);");
+    p.link_programs(&|name| {
+        Ok(crate::flows::Flow {
+            name: name.into(),
+            scope: crate::flows::Scope::User,
+            root: PathBuf::from("/no/such/rein-program"),
+            description: String::new(),
+            entry: "main".into(),
+            shadowed_by: None,
+            version: None,
+            engines_rein: None,
+        })
+    });
+    let msgs = errors(&p);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].contains("program `gone-prog`: cannot read its files: "), "{msgs:?}");
+    assert_eq!(msgs[0].matches("program `gone-prog`").count(), 1, "{msgs:?}");
+}
+
+#[test]
 fn program_hand_off_checks_argument_names_and_function() {
     let p = crate::program_fixture::with_program("return @pr-handling/main(url=pr);");
     let msgs = errors(&p);
@@ -1570,7 +1591,8 @@ fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
 #[test]
 fn every_lookup_of_a_program_gives_the_same_error() {
     let mut project = crate::program_fixture::with_program("return `x`;");
-    project.programs.insert("pr-handling".into(), Err("denied".into()));
+    let denied = ImportTypeError::LinkFailed { program: "pr-handling".into(), reason: "denied".into() };
+    project.programs.insert("pr-handling".into(), Err(denied));
     for program in ["pr-handling", "ghost"] {
         let hand_off = project.binding_for("main", program).err();
         let holder = project.program_struct(&format!("@{program}/main"), program, "x").err().map(|e| e.to_string());

@@ -55,7 +55,7 @@ pub struct Project {
     pub root: PathBuf,
     /// The programs named by `@program` references, by name. Filled by [`Project::link_programs`]. A name that did
     /// not load holds the reason. A reference reaches only a program's entry: `@name` or `@name/<entry>`.
-    pub programs: BTreeMap<String, Result<Linked, String>>,
+    pub programs: BTreeMap<String, Result<Linked, ImportTypeError>>,
     /// The programs this package declares in its `package.json`, or `None` when it has none. A `@program` hand-off
     /// resolves only when the program that writes it declares that program.
     dependencies: Option<crate::dependencies::Dependencies>,
@@ -352,7 +352,7 @@ impl Project {
     fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(linked),
-            Some(Err(reason)) => Err(ImportTypeError::LinkFailed { program: program.into(), reason: reason.clone() }),
+            Some(Err(e)) => Err(e.clone()),
             None => Err(ImportTypeError::NotLinked(program.into())),
         }
     }
@@ -369,8 +369,9 @@ impl Project {
             if self.programs.contains_key(&name) {
                 continue;
             }
-            let loaded = find(&name).and_then(|flow| {
-                let project = Project::load_with(&flow.root, open).map_err(|e| format!("cannot read program `{name}`: {e}"))?;
+            let loaded = find(&name).map_err(ImportTypeError::Lookup).and_then(|flow| {
+                let reason = |e: io::Error| ImportTypeError::LinkFailed { program: name.clone(), reason: format!("cannot read its files: {e}") };
+                let project = Project::load_with(&flow.root, open).map_err(reason)?;
                 Ok(Linked { project: Box::new(project), entry: flow.entry.clone(), flow })
             });
             if let Ok(linked) = &loaded {

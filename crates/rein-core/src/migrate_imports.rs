@@ -241,7 +241,7 @@ fn resolve_program(project: &Project, import_path: &str) -> Result<Target, Strin
     };
     let linked = match project.programs.get(program) {
         Some(Ok(linked)) => linked,
-        Some(Err(reason)) => return Err(reason.clone()),
+        Some(Err(reason)) => return Err(reason.to_string()),
         None => return Err(format!("cannot find program `{program}`")),
     };
     if let Some(rest) = rest.filter(|r| *r != linked.entry) {
