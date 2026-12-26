@@ -2631,3 +2631,47 @@ fn a_main_without_timeout_gets_a_quick_fix_that_adds_timeout_zero() {
     server.shutdown();
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_struct_of_another_program_resolves_in_the_editor() {
+    // The only program reference is a type import, so the editor must still link the program.
+    let root = temp_project("xstruct");
+    let home = root.with_extension("home");
+    let owner = home.join("review-handler");
+    fs::create_dir_all(&owner).unwrap();
+    fs::write(owner.join("main.rein"), "/** Handle. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n").unwrap();
+    fs::write(owner.join("message.struct.rein"), "/** A message. */\nexport default interface Message {\n  /** The summary. */\n  summary: string;\n}\n").unwrap();
+    fs::write(owner.join("rein.json"), r#"{"entry":"main.rein"}"#).unwrap();
+    fs::write(root.join("package.json"), r#"{"name":"ux","dependencies":{"review-handler":"1"}}"#).unwrap();
+    let a_text = "import { Message } from \"review-handler/message.struct\";\n\n/** A. */\n@timeout(0)\nexport default function a({ summary }: Message) {\n  return `S ${summary}`;\n}\n";
+    let b_text = "import { Message } from \"review-handler/message.struct\";\n\n/** B. */\n@timeout(0)\nexport default function b({ summary }: Message) {\n  return `T ${summary}`;\n}\n";
+    fs::write(root.join("a.rein"), a_text).unwrap();
+    fs::write(root.join("b.rein"), b_text).unwrap();
+    let mut server = Server::start_with(&[("REIN_HOME", &home), ("REIN_SYSTEM_DIRS", &home.join("none"))]);
+    initialize(&mut server);
+    let a = uri_of(&root, "a.rein");
+    let b = uri_of(&root, "b.rein");
+    server.open(&a, a_text);
+    server.open(&b, b_text);
+
+    // Hover on the struct name in a parameter type: the program's struct doc and fields.
+    let hover = server.request(2, "textDocument/hover", at(&a, 4, 42));
+    let shown = hover["result"]["contents"]["value"].as_str().unwrap();
+    for part in ["interface Message", "A message.", "summary: string"] {
+        assert!(shown.contains(part), "{shown}");
+    }
+
+    // Definition on the struct name goes to the struct file of the program.
+    let def = server.request(3, "textDocument/definition", at(&a, 4, 42));
+    assert!(def["result"]["uri"].as_str().unwrap().ends_with("/review-handler/message.struct.rein"), "{def}");
+
+    // References to the struct: the parameter type in each function of this project.
+    let mut params = at(&a, 4, 42);
+    params["context"] = json!({"includeDeclaration": false});
+    let refs = server.request(4, "textDocument/references", params);
+    assert_eq!(spots(&root, &refs["result"]), [spot("a.rein", 4, 39, 4, 46), spot("b.rein", 4, 39, 4, 46)], "{refs}");
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&home).unwrap();
+}

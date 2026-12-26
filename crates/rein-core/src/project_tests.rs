@@ -848,6 +848,14 @@ fn unknown_program_is_an_error_naming_it() {
 }
 
 #[test]
+fn a_type_import_alone_names_a_program() {
+    let typed = project_of(&[("main", "import { Message } from \"review-handler/message.struct\";\n\n/** A. */\n@timeout(0)\nexport default function main({ summary }: Message) {\n  return `S ${summary}`;\n}\n")]);
+    assert!(typed.names_programs());
+    let plain = project_of(&[("main", "/** A. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n")]);
+    assert!(!plain.names_programs());
+}
+
+#[test]
 fn a_program_that_cannot_be_read_names_it_once() {
     let mut p = crate::program_fixture::with_program("return @gone-prog/main(pr=pr);");
     p.link_programs(&|name| {

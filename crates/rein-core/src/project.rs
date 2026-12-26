@@ -1016,6 +1016,11 @@ impl Project {
         pairs.collect()
     }
 
+    /// Whether a `@program` reference or a type import names a program. Only then does the editor link programs.
+    pub fn names_programs(&self) -> bool {
+        !program_names(&self.files).is_empty()
+    }
+
     /// Distinct `(from, to)` pairs for every return of an imported function that resolves.
     pub fn references(&self) -> Vec<(String, String)> {
         self.files
