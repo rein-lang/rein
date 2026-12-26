@@ -1577,4 +1577,6 @@ fn every_lookup_of_a_program_gives_the_same_error() {
         assert_eq!(hand_off, holder, "{program} as a hand-off and from a linked program");
         assert_eq!(holder, owner, "{program} from a linked program and as a type import");
     }
+    let failed = project.binding_for("main", "pr-handling").err();
+    assert_eq!(failed.as_deref(), Some("program `pr-handling`: denied"));
 }

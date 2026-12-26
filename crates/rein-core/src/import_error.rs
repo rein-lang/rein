@@ -16,8 +16,8 @@ pub enum ImportTypeError {
     NotDependency { program: String, package: String },
     /// No linked program has this name. The `rein list` hint gives the next step.
     NotLinked(String),
-    /// The program is linked with an error, which is `reason`.
-    LinkFailed(String),
+    /// The program `program` is linked with an error, which is `reason`. The reason may already name the program.
+    LinkFailed { program: String, reason: String },
 }
 
 impl std::fmt::Display for ImportTypeError {
@@ -41,7 +41,8 @@ impl std::fmt::Display for ImportTypeError {
                  such as with `pnpm add {program}`"
             ),
             Self::NotLinked(program) => write!(f, "cannot find program `{program}`; run `rein list` to list programs"),
-            Self::LinkFailed(reason) => write!(f, "{reason}"),
+            Self::LinkFailed { program, reason } if reason.contains(&format!("`{program}`")) => write!(f, "{reason}"),
+            Self::LinkFailed { program, reason } => write!(f, "program `{program}`: {reason}"),
         }
     }
 }

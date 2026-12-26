@@ -30,7 +30,13 @@ fn a_missing_type_names_the_program_and_the_path() {
 }
 
 #[test]
-fn a_link_failure_keeps_its_reason() {
-    let e = ImportTypeError::LinkFailed("cannot read program `owner`: denied".into());
+fn a_link_failure_whose_reason_names_the_program_keeps_the_reason() {
+    let e = ImportTypeError::LinkFailed { program: "owner".into(), reason: "cannot read program `owner`: denied".into() };
     assert_eq!(e.to_string(), "cannot read program `owner`: denied");
+}
+
+#[test]
+fn a_link_failure_whose_reason_does_not_name_the_program_names_it() {
+    let e = ImportTypeError::LinkFailed { program: "owner".into(), reason: "no program found".into() };
+    assert_eq!(e.to_string(), "program `owner`: no program found");
 }

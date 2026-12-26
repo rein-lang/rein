@@ -351,7 +351,7 @@ impl Project {
     fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(linked),
-            Some(Err(reason)) => Err(ImportTypeError::LinkFailed(reason.clone())),
+            Some(Err(reason)) => Err(ImportTypeError::LinkFailed { program: program.into(), reason: reason.clone() }),
             None => Err(ImportTypeError::NotLinked(program.into())),
         }
     }
