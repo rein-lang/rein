@@ -292,8 +292,7 @@ impl Project {
     /// of `<source>.struct.rein`. Returns the project path of that file, such as `ticket.struct`, and the struct.
     pub fn struct_for(&self, from: &str, source: &str) -> Result<(String, &Struct), String> {
         if let Some((program, rest)) = program_type_path(source) {
-            let owner = self.holder(from).map_err(|e| e.to_string())?;
-            let (file, s) = self.type_struct(owner, program, rest).map_err(|e| e.to_string())?;
+            let (file, s) = self.program_struct(from, program, rest).map_err(|e| e.to_string())?;
             return Ok((format!("@{program}/{file}"), s));
         }
         let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
@@ -398,6 +397,11 @@ impl Project {
         }
         load_schema(&owner.root, ENTRY, &format!("./{rest}"))
             .map_err(|reason| ImportTypeError::InProgram { program: program.into(), reason })
+    }
+
+    /// The struct `@program/rest` that function `from` of this project names, and the file it is in, in the program.
+    pub fn program_struct(&self, from: &str, program: &str, rest: &str) -> Result<(String, &Struct), ImportTypeError> {
+        self.type_struct(self.holder(from)?, program, rest)
     }
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
