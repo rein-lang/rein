@@ -215,7 +215,8 @@ impl Project {
     }
 
     /// Loads each schema import of this project that names a file of this project: the `.schema.json` file that its
-    /// import path names. A schema of another program is left to [`Project::bind_program_types`], after the link.
+    /// import path names. A schema of another program is stored here as its error, `NotLinked` or `NotDependency`,
+    /// until [`Project::bind_program_types`] replaces it once the programs are linked.
     /// This and that bind are the only places that read a schema file. A relative import is read once for each
     /// importing file, not once per project, so two files that import the same schema each read it. Each schema type
     /// gets what its import loaded, so a check later in the run never reads the disk again.
