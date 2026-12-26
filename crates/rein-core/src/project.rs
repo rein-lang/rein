@@ -540,7 +540,16 @@ impl Project {
                 }
             });
         }
-        self.bind_structs();
+        // Only a struct field typed by another program can have changed, so only then are the local copies bound again.
+        let typed_by_program = self
+            .files
+            .values()
+            .filter_map(|sf| sf.function.exported_struct())
+            .flat_map(|s| &s.fields)
+            .any(|i| matches!(&i.ty, InputType::Format(FormatType::Schema(r)) if program_type_path(&r.path).is_some()));
+        if typed_by_program {
+            self.bind_structs();
+        }
         for (name, answer, s) in structs {
             let s = s.map_err(|e| e.to_string());
             if let Some(sf) = self.files.get_mut(&name) {
