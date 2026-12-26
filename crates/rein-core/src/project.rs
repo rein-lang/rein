@@ -14,7 +14,7 @@ use crate::check::{check_function, check_if_blank_lines, check_length, check_lin
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
-use crate::imports::{missing_struct, program_type_path};
+use crate::imports::{missing_struct, path_error, program_type_path};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
@@ -1250,7 +1250,12 @@ fn is_program_key(key: &str) -> bool {
 
 /// The program names that `@program` references in `files` name.
 fn program_names(files: &BTreeMap<String, SourceFile>) -> BTreeSet<String> {
-    let types = files.values().flat_map(|sf| &sf.function.imports).filter_map(|i| program_type_path(&i.path.value));
+    // Only a type path that `path_error` accepts names a program: a function path is an error, not a link.
+    let types = files
+        .values()
+        .flat_map(|sf| &sf.function.imports)
+        .filter(|i| path_error(&i.path.value).is_none())
+        .filter_map(|i| program_type_path(&i.path.value));
     files
         .values()
         .flat_map(|sf| keys(&sf.function))

@@ -1,5 +1,7 @@
 use super::*;
 use crate::diagnostic::Severity;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn has(diags: &[Diagnostic], severity: Severity, part: &str) -> bool {
@@ -1579,4 +1581,26 @@ fn every_lookup_of_a_program_gives_the_same_error() {
     }
     let failed = project.binding_for("main", "pr-handling").err();
     assert_eq!(failed.as_deref(), Some("program `pr-handling`: denied"));
+}
+
+#[test]
+fn only_a_valid_type_path_links_its_program_across_a_hundred_imports() {
+    const IMPORTS: usize = 100;
+    let mut source: String = (0..IMPORTS).map(|i| format!("import {{ F{i} }} from \"review-handler/finding{i}.schema\";\n")).collect();
+    source.extend((0..IMPORTS).map(|i| format!("import {{ G{i} }} from \"other/note{i}.schema\";\n")));
+    let mut project = project_of(&[("main", &format!("{source}\n/** f */\nexport default function f() {{ return `x` }}\n"))]);
+    // The parser refuses a function path in an import, so the state that `program_names` must refuse is set after the parse.
+    for import in project.files.values_mut().flat_map(|sf| sf.function.imports.iter_mut()) {
+        if import.path.value.starts_with("other/") {
+            import.path.value = import.path.value.replace(".schema", "/ci/fix");
+        }
+    }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    let find = move |name: &str| {
+        seen.borrow_mut().push(name.to_string());
+        Err(format!("no program `{name}`"))
+    };
+    project.link_programs_with(&find, &[]);
+    assert_eq!(*asked.borrow(), vec!["review-handler".to_string()], "only a type path names a program to link");
 }
