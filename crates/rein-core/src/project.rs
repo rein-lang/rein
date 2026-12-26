@@ -304,15 +304,15 @@ impl Project {
             let (file, s) = self.program_struct(from, program, rest).map_err(|e| e.to_string())?;
             return Ok((format!("@{program}/{file}"), s));
         }
-        self.local_struct(from, source).map_err(|e| e.to_string())
+        self.local_struct(from, source, source).map_err(|e| e.to_string())
     }
 
-    /// The struct of the `.struct.rein` file that the local path `source`, written in `from`, names. This is the only
-    /// place that derives a struct file name.
-    fn local_struct(&self, from: &str, source: &str) -> Result<(String, &Struct), StructError> {
+    /// The struct of the `.struct.rein` file that the local path `source`, written in `from`, names. `written` is the
+    /// path as the user wrote it in messages. This is the only place that derives a struct file name.
+    fn local_struct(&self, from: &str, source: &str, written: &str) -> Result<(String, &Struct), StructError> {
         let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
-        let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: source.into(), file: file.clone() })?;
-        let s = sf.function.exported_struct().ok_or_else(|| StructError::Invalid(missing_struct_message(source)))?;
+        let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: written.into(), file: file.clone() })?;
+        let s = sf.function.exported_struct().ok_or_else(|| StructError::Invalid(missing_struct_message(written)))?;
         Ok((file, s))
     }
 
@@ -441,7 +441,7 @@ impl Project {
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
     fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
         let owner = self.type_owner(p, program)?;
-        owner.local_struct(ENTRY, &format!("./{rest}")).map_err(|e| match e {
+        owner.local_struct(ENTRY, &format!("./{rest}"), &format!("{program}/{rest}")).map_err(|e| match e {
             StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
             StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
         })
