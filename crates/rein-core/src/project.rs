@@ -440,11 +440,7 @@ impl Project {
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
     fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
-        let owner = self.type_owner(p, program)?;
-        owner.local_struct(ENTRY, &format!("./{rest}"), &format!("{program}/{rest}")).map_err(|e| match e {
-            StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
-            StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
-        })
+        struct_of_owner(self.type_owner(p, program)?, program, rest)
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
@@ -496,7 +492,7 @@ impl Project {
                 };
                 if !matches!(bound, Some(Ok(_))) {
                     let found = self.type_owner(p, program).and_then(|owner| {
-                        self.type_struct(p, program, rest).map(|(_, s)| self.copy_of(owner, s, cache))
+                        struct_of_owner(owner, program, rest).map(|(_, s)| self.copy_of(owner, s, cache))
                     });
                     structs.push((name.clone(), answer, found));
                 }
@@ -1198,6 +1194,14 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 enum StructError {
     Missing { source: String, file: String },
     Invalid(String),
+}
+
+/// The shared struct `rest` (without `.struct`) of the installed program `program`, whose project is `owner`.
+fn struct_of_owner<'a>(owner: &'a Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
+    owner.local_struct(ENTRY, &format!("./{rest}"), &format!("{program}/{rest}")).map_err(|e| match e {
+        StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
+        StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
+    })
 }
 
 /// The message for a local struct reference that has no exported struct, or no file.
