@@ -276,18 +276,9 @@ impl std::fmt::Display for ImportTypeError {
     }
 }
 
-/// The error for a type import, such as `review-handler/gone.schema`, whose program has no such type file.
-pub fn missing_program_type(program: &str, path: &str) -> String {
-    ImportTypeError::MissingType { program: program.into(), path: path.into() }.to_string()
-}
-
-/// Names the program `program` in the error `e` of one of its type imports.
-pub fn in_program(program: &str, e: String) -> String {
-    ImportTypeError::InProgram { program: program.into(), reason: e }.to_string()
-}
-
 /// Why a path is not valid in an import, or `None` when it is. A relative path starts with `./` or `../`, names
-/// folders and a file with letters, digits and `_`, and may end with `.struct`. Any other path names a program.
+/// folders and a file with letters, digits and `_`, and may end with `.struct`. Any other path names a program, or
+/// a type file of one, such as `review-handler/findings.schema`.
 pub fn path_error(path: &str) -> Option<String> {
     if let Some(stem) = path.strip_suffix(".rein") {
         return Some(format!("an import has no `.rein` extension; write `\"{stem}\"`"));

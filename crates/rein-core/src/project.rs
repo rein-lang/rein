@@ -13,7 +13,7 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::{in_program, missing_program_type, missing_struct, program_type_path, ImportTypeError};
+use crate::imports::{missing_struct, program_type_path, ImportTypeError};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
@@ -388,18 +388,22 @@ impl Project {
         let owner = self.type_owner(p, program)?;
         let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
         if !owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
-            return Err(missing_program_type(program, path));
+            return Err(ImportTypeError::MissingType { program: program.into(), path: path.into() }.to_string());
         }
-        load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| in_program(program, e))
+        load_schema(&owner.root, ENTRY, &format!("./{rest}"))
+            .map_err(|e| ImportTypeError::InProgram { program: program.into(), reason: e }.to_string())
     }
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
     fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), String> {
         let owner = self.type_owner(p, program)?;
         if !owner.files.contains_key(&format!("{rest}{STRUCT_SUFFIX}")) {
-            return Err(missing_program_type(program, &format!("{program}/{rest}{STRUCT_SUFFIX}")));
+            let path = format!("{program}/{rest}{STRUCT_SUFFIX}");
+            return Err(ImportTypeError::MissingType { program: program.into(), path }.to_string());
         }
-        owner.struct_for(ENTRY, &format!("./{rest}")).map_err(|e| in_program(program, e))
+        owner
+            .struct_for(ENTRY, &format!("./{rest}"))
+            .map_err(|e| ImportTypeError::InProgram { program: program.into(), reason: e }.to_string())
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
