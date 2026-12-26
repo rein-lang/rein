@@ -13,7 +13,8 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::{missing_struct, program_type_path, ImportTypeError};
+use crate::import_error::ImportTypeError;
+use crate::imports::{missing_struct, program_type_path};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 

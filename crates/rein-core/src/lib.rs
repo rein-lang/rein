@@ -9,6 +9,7 @@ pub mod flows;
 pub mod formats;
 pub mod graph;
 pub mod import_check;
+pub mod import_error;
 pub mod imports;
 pub mod lexer;
 pub mod migrate_imports;

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::flows::PACKAGE;
-use crate::imports::ImportTypeError;
+use crate::import_error::ImportTypeError;
 
 /// The declared dependencies of one package.
 #[derive(Debug, Clone, PartialEq, Eq)]

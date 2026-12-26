@@ -3,6 +3,7 @@
 
 use crate::ast::{walk_stmts, Function, Import, Param, Spanned, Stmt, StructRef, STRUCT_SUFFIX};
 use crate::diagnostic::{Diagnostic, Span};
+use crate::import_error::ImportTypeError;
 use crate::lexer::Tok;
 use crate::schema_types::{SchemaRef, SCHEMA_SUFFIX};
 use crate::stdlib;
@@ -243,51 +244,6 @@ pub fn missing_struct(import: &Import) -> String {
         "cannot find struct `{}`; add a `{base}.struct.rein` file that holds `export default interface {}`",
         import.path.value, import.name.value
     )
-}
-
-/// An error in a type import, such as `review-handler/gone.schema`. `Display` gives the message the user reads.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ImportTypeError {
-    /// A path that names a type file of a program, but not a valid one.
-    NotTypePath(String),
-    /// The program has no type file at `path`.
-    MissingType { program: String, path: String },
-    /// The type that program `program` names has the error `reason`.
-    InProgram { program: String, reason: String },
-    /// The schema file that program `program` names does not load: `reason` says why.
-    SchemaLoad { program: String, reason: String },
-    /// No linked program has this name, so the program is not linked or installed.
-    NotLinked(String),
-    /// The package does not declare program `program` in its `dependencies`.
-    NotDependency { program: String, package: String },
-    /// The program is linked with an error, which is `reason`.
-    LinkFailed(String),
-}
-
-impl std::fmt::Display for ImportTypeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotTypePath(path) => write!(
-                f,
-                "`\"{path}\"` is not a type path: a program is named like `\"review-handler\"`, and each folder \
-                 and file name after it uses letters, digits and `_` only, such as `\"review-handler/findings.schema\"`"
-            ),
-            Self::MissingType { program, path } => write!(
-                f,
-                "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
-            ),
-            Self::InProgram { program, reason } | Self::SchemaLoad { program, reason } => {
-                write!(f, "program `{program}`: {reason}")
-            }
-            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; run `rein list` to list programs"),
-            Self::NotDependency { program, package } => write!(
-                f,
-                "program `{program}` is not a dependency of `{package}`; add it to `dependencies` in package.json, \
-                 such as with `pnpm add {program}`"
-            ),
-            Self::LinkFailed(reason) => write!(f, "{reason}"),
-        }
-    }
 }
 
 /// Why a path is not valid in an import, or `None` when it is. A relative path starts with `./` or `../`, names
