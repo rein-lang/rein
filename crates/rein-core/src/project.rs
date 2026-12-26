@@ -352,7 +352,7 @@ impl Project {
 
     /// The linked program `program`, or why there is none: a failed link keeps its reason, and a name that no
     /// link holds gets the `rein list` hint. Every lookup of a program goes through here.
-    fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
+    pub fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(linked),
             Some(Err(e)) => Err(e.clone()),

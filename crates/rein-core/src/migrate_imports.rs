@@ -239,11 +239,7 @@ fn resolve_program(project: &Project, import_path: &str) -> Result<Target, Strin
         Some((program, rest)) => (program, Some(rest)),
         None => (import_path, None),
     };
-    let linked = match project.programs.get(program) {
-        Some(Ok(linked)) => linked,
-        Some(Err(reason)) => return Err(reason.to_string()),
-        None => return Err(format!("cannot find program `{program}`")),
-    };
+    let linked = project.linked_program(program).map_err(|e| e.to_string())?;
     if let Some(rest) = rest.filter(|r| *r != linked.entry) {
         return Err(format!(
             "`@{program}/{rest}` is not the entry of `{program}`; import `{program}` instead"
