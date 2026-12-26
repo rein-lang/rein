@@ -32,7 +32,16 @@ pub struct WatchArgs {
 }
 
 pub fn run(a: &WatchArgs) -> u8 {
-    match serve(a) {
+    finish(serve(a, "rein watch", page))
+}
+
+/// `rein situation-room`: the same agents feed as `rein watch`, on the mission-control page.
+pub fn run_situation_room(a: &WatchArgs) -> u8 {
+    finish(serve(a, "rein situation-room", situation_page))
+}
+
+fn finish(result: Result<(), String>) -> u8 {
+    match result {
         Ok(()) => 0,
         Err(message) => {
             eprintln!("error: {message}");
@@ -41,7 +50,7 @@ pub fn run(a: &WatchArgs) -> u8 {
     }
 }
 
-fn serve(a: &WatchArgs) -> Result<(), String> {
+fn serve(a: &WatchArgs, name: &str, page: fn() -> String) -> Result<(), String> {
     let Some(dir) = run_log::dir() else {
         return Err("the run log is off: REIN_RUNS_DIR is empty".to_string());
     };
@@ -49,12 +58,12 @@ fn serve(a: &WatchArgs) -> Result<(), String> {
         TcpListener::bind(("127.0.0.1", a.port)).map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", a.port))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let url = format!("http://127.0.0.1:{port}/");
-    println!("rein watch: {url} (Ctrl-C stops it)");
+    println!("{name}: {url} (Ctrl-C stops it)");
     if !a.no_open {
         graph_cmd::open(&url);
     }
     for stream in listener.incoming().flatten() {
-        if let Err(e) = http::answer(stream, port, |method, path, _| respond(&dir, method, path)) {
+        if let Err(e) = http::answer(stream, port, |method, path, _| respond(&dir, method, path, page)) {
             eprintln!("warning: {e}");
         }
     }
@@ -62,12 +71,22 @@ fn serve(a: &WatchArgs) -> Result<(), String> {
 }
 
 /// The page, and the agents as JSON. Any other route is not found.
-fn respond(dir: &Path, method: &str, path: &str) -> http::Reply {
+fn respond(dir: &Path, method: &str, path: &str, page: fn() -> String) -> http::Reply {
     match (method, path) {
         ("GET", "/") => ("200 OK", "text/html", page()),
         ("GET", "/api/agents") => ("200 OK", "application/json", agents(dir, now_ms()).to_string()),
         _ => ("404 Not Found", "text/plain", "not found\n".to_string()),
     }
+}
+
+/// The Situation Room page: its style (two parts), its script and the Mermaid build, inlined into one document.
+fn situation_page() -> String {
+    include_str!("situation_page.html")
+        .replace(
+            "__CSS__",
+            &format!("{}{}", include_str!("situation_page.css"), include_str!("situation_page_panels.css")),
+        )
+        .replace("__SCRIPT__", &include_str!("situation_page.js").replace("__MERMAID__", graph_cmd::MERMAID))
 }
 
 /// The page: its style, its script and the Mermaid build the script loads, inlined into one document.

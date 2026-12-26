@@ -12,7 +12,7 @@ A Rein program asks one question at a time. The agent answers, and the program g
 
 - **No skipped steps.** The agent gets the next step only after it answers.
 - **The same result each run.** The same answers lead to the same step.
-- **See what happened.** `rein watch` shows the agents that run now and the step each one waits on. `rein graph` and `rein debug` show the path.
+- **See what happened.** `rein watch` shows the agents that run now and the step each one waits on. `rein situation-room` shows the same on a live page. `rein graph` and `rein debug` show the path.
 - **Change it safely.** `rein check` reports each place that needs a new case.
 - **Install, share and update like an app.** `rein install -g <package>`, `rein list` and `rein update`.
 - **The agent finds its apps.** `rein agent-context` and `rein hook` give the agent the list of visible programs. The agent starts the one that matches the task.
@@ -140,6 +140,7 @@ rein run support-ticket                 # run one program by name, answer on std
 rein graph support-ticket               # its decision graph as Mermaid (--format dot|json, -o graph.svg)
 rein serve --mcp                        # the MCP host for agents (see https://github.com/rein-lang/rein-lang.com/blob/main/language/interface.md)
 rein watch                              # a page of the agents that use rein now
+rein situation-room                     # the same agents on a live mission-control page
 ```
 
 To install, update, or remove a program, see [Install a program](https://github.com/rein-lang/rein-lang.com/blob/main/language/install-programs.md).
