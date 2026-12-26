@@ -303,13 +303,16 @@ impl Project {
             let (file, s) = self.program_struct(from, program, rest).map_err(|e| e.to_string())?;
             return Ok((format!("@{program}/{file}"), s));
         }
-        let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
-        let base = source.rsplit('/').next().unwrap_or(source);
-        self.files
-            .get(&name)
-            .and_then(|sf| sf.function.exported_struct())
-            .map(|s| (name.clone(), s))
-            .ok_or_else(|| format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file"))
+        self.local_struct(from, source).map_err(|e| e.to_string())
+    }
+
+    /// The struct of the `.struct.rein` file that the local path `source`, written in `from`, names. This is the only
+    /// place that derives a struct file name.
+    fn local_struct(&self, from: &str, source: &str) -> Result<(String, &Struct), StructError> {
+        let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
+        let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: source.into(), file: file.clone() })?;
+        let s = sf.function.exported_struct().ok_or_else(|| StructError::Invalid(missing_struct_message(source)))?;
+        Ok((file, s))
     }
 
     /// The function files. A `.struct.rein` file holds a struct, so it is left out.
@@ -437,13 +440,10 @@ impl Project {
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
     fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
         let owner = self.type_owner(p, program)?;
-        if !owner.files.contains_key(&format!("{rest}{STRUCT_SUFFIX}")) {
-            let path = format!("{program}/{rest}{STRUCT_SUFFIX}");
-            return Err(ImportTypeError::MissingType { program: program.into(), path });
-        }
-        owner
-            .struct_for(ENTRY, &format!("./{rest}"))
-            .map_err(|reason| ImportTypeError::InProgram { program: program.into(), reason })
+        owner.local_struct(ENTRY, &format!("./{rest}")).map_err(|e| match e {
+            StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
+            StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
+        })
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
@@ -1181,6 +1181,28 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// Why a local struct reference does not resolve. `Missing` is a `.struct.rein` file that is not there, and `file`
+/// is its project path; `Invalid` is any other failure, with its message.
+enum StructError {
+    Missing { source: String, file: String },
+    Invalid(String),
+}
+
+/// The message for a local struct reference that has no exported struct, or no file.
+fn missing_struct_message(source: &str) -> String {
+    let base = source.rsplit('/').next().unwrap_or(source);
+    format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file")
+}
+
+impl std::fmt::Display for StructError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { source, .. } => f.write_str(&missing_struct_message(source)),
+            Self::Invalid(reason) => f.write_str(reason),
+        }
+    }
 }
 
 /// Why a schema import did not load. `Missing` is a file that is not there; `Invalid` is any other failure.

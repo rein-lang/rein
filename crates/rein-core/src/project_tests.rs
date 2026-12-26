@@ -1673,6 +1673,31 @@ fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
 }
 
 #[test]
+fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_missing_type() {
+    let home = std::env::temp_dir().join(format!("rein-core-struct-errors-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\ninterface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    write("root/main.rein", "import { Note } from \"owner/note.struct\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let in_program = p.program_struct("main", "owner", "note").err().map(|e| e.to_string());
+    let missing = p.program_struct("main", "owner", "gone").err().map(|e| e.to_string());
+    fs::remove_dir_all(&home).unwrap();
+    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: cannot find struct `@./note`;")), "{in_program:?}");
+    assert!(missing.as_deref().is_some_and(|e| e.starts_with("program `owner` has no type `owner/gone.struct`;")), "{missing:?}");
+}
+
+#[test]
 fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
     const COPIES: usize = 100;
     let home = std::env::temp_dir().join(format!("rein-core-copies-after-link-{}", std::process::id()));
