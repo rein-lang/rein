@@ -719,7 +719,7 @@ impl Project {
         let linked = match self.programs.get(program) {
             Some(Ok(linked)) => linked,
             Some(Err(reason)) => return Err(reason.clone()),
-            None => return Err(unknown_program(program)),
+            None => return Err(ImportTypeError::NotLinked(program.into()).to_string()),
         };
         if let Some(path) = path.filter(|p| *p != linked.entry) {
             return Err(format!(
@@ -1237,11 +1237,6 @@ fn bound_path(b: &Binding<'_>) -> Option<String> {
         Binding::Function(path) | Binding::Template { path: Some(path), .. } => Some(path.clone()),
         _ => None,
     }
-}
-
-/// Why a `@program` has no program behind it.
-fn unknown_program(name: &str) -> String {
-    format!("cannot find program `{name}`; run `rein list` to list programs")
 }
 
 /// The names of some parameters, in order.
