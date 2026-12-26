@@ -1,5 +1,7 @@
 use super::*;
 use crate::diagnostic::{Severity, DEPRECATED_CODE};
+use crate::flows::{Flow, Scope};
+use crate::project::Linked;
 use crate::project_fixture::{project, TICKET_SCHEMA};
 use std::path::PathBuf;
 
@@ -11,6 +13,26 @@ fn project_of(files: &[(&str, &str)]) -> Project {
         .map(|(n, t)| (root.join(format!("{n}.rein")), t.to_string()))
         .collect();
     Project::from_sources(root, sources)
+}
+
+/// A project whose `main` is `main`, with the linked program `owner` written from the (name, source) pairs in `owner`.
+fn with_owner(main: &str, owner: &[(&str, &str)]) -> Project {
+    let mut project = project_of(&[("main", main)]);
+    let root = PathBuf::from("/owner");
+    let sources = owner.iter().map(|(n, t)| (root.join(format!("{n}.rein")), t.to_string())).collect();
+    let flow = Flow {
+        name: "owner".into(),
+        scope: Scope::User,
+        root: root.clone(),
+        description: String::new(),
+        entry: "main".into(),
+        shadowed_by: None,
+        version: None,
+        engines_rein: None,
+    };
+    let linked = Linked { project: Box::new(Project::from_sources(root, sources)), entry: "main".into(), flow };
+    project.programs.insert("owner".into(), Ok(linked));
+    project
 }
 
 fn main_with(imports: &str, body: &str) -> String {
@@ -119,6 +141,26 @@ fn struct_reference_suggests_a_struct_import_with_the_declared_name() {
         msgs[0].contains("write `import { Msg } from \"./message.struct\";` and use `Msg`"),
         "{msgs:?}"
     );
+}
+
+#[test]
+fn program_struct_type_suggests_the_struct_import_from_its_file() {
+    let owner_main = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    let memo = "/** A memo. */\nexport default interface Memo {\n  /** One line. */\n  summary: string;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main({ summary }: @owner/note) {\n  return `${summary}`;\n}\n";
+    let project = with_owner(main, &[("main", owner_main), ("note.struct", memo)]);
+    let msgs = deprecations(&project);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].starts_with("`@owner/note` is deprecated"), "{msgs:?}");
+    assert!(msgs[0].contains("write `import { Memo } from \"owner/note.struct\";` and use `Memo`"), "{msgs:?}");
+}
+
+#[test]
+fn unresolved_program_struct_type_capitalizes_the_last_segment() {
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main({ summary }: @owner/note) {\n  return `${summary}`;\n}\n";
+    let project = project_of(&[("main", main)]);
+    let msgs = deprecations(&project);
+    assert!(msgs[0].contains("write `import { Note } from \"owner/note.struct\";`"), "{msgs:?}");
 }
 
 #[test]

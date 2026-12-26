@@ -4,6 +4,7 @@
 
 use crate::ast::{Binding, Import};
 use crate::diagnostic::{Diagnostic, Span};
+use crate::imports::program_type_path;
 use crate::lexer::{self, Tok};
 use crate::project::{Project, SourceFile};
 use crate::schema_types::SCHEMA_SUFFIX;
@@ -36,7 +37,8 @@ pub fn check(project: &Project, from: &str, sf: &SourceFile) -> Vec<Diagnostic> 
 
 /// The warning for one `@` reference. It suggests the named import that replaces it.
 fn reference_warning(project: &Project, from: &str, path: &str, span: Span, struct_type: bool) -> Diagnostic {
-    let is_struct = struct_type && !is_program(path);
+    // A struct type is a local path, or a type path of a program such as `owner/note`. A bare program name is not one.
+    let is_struct = struct_type && (program_type_path(path).is_some() || !is_program(path));
     let import_path = if is_struct {
         format!("{path}.struct")
     } else {
@@ -65,6 +67,12 @@ fn declared_name(project: &Project, from: &str, reference: &str, is_struct: bool
     if reference.ends_with(SCHEMA_SUFFIX) {
         return project.schema_for(from, reference).ok().map(|s| s.title.clone());
     }
+    if is_struct {
+        return project
+            .struct_for(from, reference)
+            .ok()
+            .map(|(_, s)| s.name.value.clone());
+    }
     if is_program(reference) {
         let linked = match project.programs.get(program_or_path(reference)) {
             Some(Ok(linked)) => linked,
@@ -78,12 +86,6 @@ fn declared_name(project: &Project, from: &str, reference: &str, is_struct: bool
             .as_ref()
             .map(|n| n.value.clone());
     }
-    if is_struct {
-        return project
-            .struct_for(from, reference)
-            .ok()
-            .map(|(_, s)| s.name.value.clone());
-    }
     match project.binding_for(from, reference).ok()? {
         Binding::Function(target) | Binding::Template { path: Some(target), .. } => {
             project.get(&target)?.function.name.as_ref().map(|n| n.value.clone())
@@ -95,19 +97,18 @@ fn declared_name(project: &Project, from: &str, reference: &str, is_struct: bool
 /// The name to suggest when the target does not resolve: the last path segment. A struct is capitalized, and a
 /// program is camel-cased from its name, so `pr-handling` gives `prHandling`.
 fn fallback_name(path: &str, is_struct: bool) -> String {
-    if is_program(path) {
-        return camel_case(program_or_path(path));
-    }
     let last = path
         .split('/')
         .rev()
         .find(|s| !s.is_empty() && *s != "." && *s != "..")
         .unwrap_or(path);
     if is_struct {
-        capitalize(last)
-    } else {
-        last.to_string()
+        return capitalize(last);
     }
+    if is_program(path) {
+        return camel_case(program_or_path(path));
+    }
+    last.to_string()
 }
 
 /// A bare path, such as `pr-handling`, names an installed program. A `./` or `../` path names a file.
