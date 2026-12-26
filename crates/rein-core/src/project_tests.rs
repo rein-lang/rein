@@ -1497,7 +1497,7 @@ fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
     let from_ghost = p.struct_for("@ghost/main", "owner/note").map(|(file, _)| file);
     fs::remove_dir_all(&home).unwrap();
     assert!(from_prog.as_ref().is_err_and(|e| e.contains("program `owner` is not a dependency of `prog`")), "{from_prog:?}");
-    assert!(from_ghost.as_ref().is_err_and(|e| e.contains("cannot find program `ghost`; it is not linked or installed")), "{from_ghost:?}");
+    assert!(from_ghost.as_ref().is_err_and(|e| e.contains("cannot find program `ghost`; run `rein list` to list programs")), "{from_ghost:?}");
 }
 
 #[test]

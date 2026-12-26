@@ -18,10 +18,10 @@ use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
-type SchemaBinding = ((String, String), Result<Arc<UserSchema>, String>);
+type SchemaBinding = ((String, String), Result<Arc<UserSchema>, ImportTypeError>);
 
 /// A struct parameter (no answer name) or struct answer of a file, and the struct it names.
-type StructBinding = (String, Option<String>, Result<Struct, String>);
+type StructBinding = (String, Option<String>, Result<Struct, ImportTypeError>);
 
 /// The function every project starts from. It is `main.rein` at the project root.
 pub const ENTRY: &str = "main";
@@ -211,9 +211,9 @@ impl Project {
     }
 
     /// Loads each schema import: the `.schema.json` file that its import path names. This and the bind of the
-    /// schemas of other programs, after the link, are the only places that read a schema file. The read happens once for each importing file, not once per project, so two files that
-    /// import the same schema each read it. Each schema type gets what its import loaded, so a check later in the
-    /// run never reads the disk again.
+    /// schemas of other programs, after the link, are the only places that read a schema file. The read happens once
+    /// for each importing file, not once per project, so two files that import the same schema each read it. Each
+    /// schema type gets what its import loaded, so a check later in the run never reads the disk again.
     fn bind_schemas(&mut self) {
         let mut loaded = Vec::new();
         for (name, sf) in &self.files {
@@ -292,7 +292,8 @@ impl Project {
     /// of `<source>.struct.rein`. Returns the project path of that file, such as `ticket.struct`, and the struct.
     pub fn struct_for(&self, from: &str, source: &str) -> Result<(String, &Struct), String> {
         if let Some((program, rest)) = program_type_path(source) {
-            let (file, s) = self.type_struct(self.holder(from)?, program, rest)?;
+            let owner = self.holder(from).map_err(|e| e.to_string())?;
+            let (file, s) = self.type_struct(owner, program, rest).map_err(|e| e.to_string())?;
             return Ok((format!("@{program}/{file}"), s));
         }
         let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
@@ -328,18 +329,18 @@ impl Project {
     /// Why the program that holds function `from` may not hand off to the program `key` names, or `None` when it may.
     /// `from` is a function of this project, or `@program/path` in a linked program. A program without a
     /// `package.json` may hand off to any program.
-    fn undeclared(&self, from: &str, key: &str) -> Option<String> {
+    fn undeclared(&self, from: &str, key: &str) -> Option<ImportTypeError> {
         let owner = self.holder(from).ok()?;
         owner.dependencies.as_ref()?.undeclared(key.split('/').next().unwrap_or(key))
     }
 
     /// The project that holds function `from`: this project, or the linked program that `@program/path` names.
-    fn holder(&self, from: &str) -> Result<&Project, String> {
+    fn holder(&self, from: &str) -> Result<&Project, ImportTypeError> {
         let Some((program, _)) = from.strip_prefix('@').and_then(|f| f.split_once('/')) else { return Ok(self) };
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(&linked.project),
-            Some(Err(reason)) => Err(reason.clone()),
-            None => Err(ImportTypeError::NotLinked(program.into()).to_string()),
+            Some(Err(reason)) => Err(ImportTypeError::LinkFailed(reason.clone())),
+            None => Err(ImportTypeError::NotLinked(program.into())),
         }
     }
 
@@ -370,14 +371,14 @@ impl Project {
     /// The project of the installed program `program` that a type import written in project `p` names, or why
     /// there is none. `self` holds the linked programs: it is the root project. The importer must declare the
     /// program in its `package.json`, as for a hand-off.
-    fn type_owner<'a>(&'a self, p: &Project, program: &str) -> Result<&'a Project, String> {
-        if let Some(reason) = p.dependencies.as_ref().and_then(|d| d.undeclared(program)) {
-            return Err(reason);
+    fn type_owner<'a>(&'a self, p: &Project, program: &str) -> Result<&'a Project, ImportTypeError> {
+        if let Some(e) = p.dependencies.as_ref().and_then(|d| d.undeclared(program)) {
+            return Err(e);
         }
         match self.programs.get(program) {
             Some(Ok(linked)) => Ok(&linked.project),
-            Some(Err(reason)) => Err(reason.clone()),
-            None => Err(unknown_program(program)),
+            Some(Err(reason)) => Err(ImportTypeError::LinkFailed(reason.clone())),
+            None => Err(ImportTypeError::NotLinked(program.into())),
         }
     }
 
@@ -385,25 +386,30 @@ impl Project {
     /// `review-handler/findings.schema` reads the file in that program's root.
     fn import_schema(&self, p: &Project, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
         let Some((program, rest)) = program_type_path(path) else { return load_schema(&p.root, from, path) };
+        self.program_schema(p, program, rest).map_err(|e| e.to_string())
+    }
+
+    /// The schema of the type import `program/rest` that project `p` names. It reads the file in that program's root.
+    fn program_schema(&self, p: &Project, program: &str, rest: &str) -> Result<Arc<UserSchema>, ImportTypeError> {
         let owner = self.type_owner(p, program)?;
         let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
         if !owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
-            return Err(ImportTypeError::MissingType { program: program.into(), path: path.into() }.to_string());
+            return Err(ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") });
         }
         load_schema(&owner.root, ENTRY, &format!("./{rest}"))
-            .map_err(|e| ImportTypeError::InProgram { program: program.into(), reason: e }.to_string())
+            .map_err(|reason| ImportTypeError::InProgram { program: program.into(), reason })
     }
 
     /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
-    fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), String> {
+    fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
         let owner = self.type_owner(p, program)?;
         if !owner.files.contains_key(&format!("{rest}{STRUCT_SUFFIX}")) {
             let path = format!("{program}/{rest}{STRUCT_SUFFIX}");
-            return Err(ImportTypeError::MissingType { program: program.into(), path }.to_string());
+            return Err(ImportTypeError::MissingType { program: program.into(), path });
         }
         owner
             .struct_for(ENTRY, &format!("./{rest}"))
-            .map_err(|e| ImportTypeError::InProgram { program: program.into(), reason: e }.to_string())
+            .map_err(|reason| ImportTypeError::InProgram { program: program.into(), reason })
     }
 
     /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
@@ -437,10 +443,10 @@ impl Project {
         let (mut schemas, mut structs) = (Vec::new(), Vec::new());
         for (name, sf) in &p.files {
             let f = &sf.function;
-            for import in f.imports.iter().filter(|i| i.is_schema() && program_type_path(&i.path.value).is_some()) {
-                let path = import.path.value.clone();
-                let loaded = self.import_schema(p, name, &path);
-                schemas.push(((name.clone(), path), loaded));
+            for import in f.imports.iter().filter(|i| i.is_schema()) {
+                let Some((program, rest)) = program_type_path(&import.path.value) else { continue };
+                let loaded = self.program_schema(p, program, rest);
+                schemas.push(((name.clone(), import.path.value.clone()), loaded));
             }
             let param = f.struct_param().map(|s| (None, s.ty.clone()));
             let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
@@ -468,8 +474,8 @@ impl Project {
         let mut copy = s.clone();
         for input in &mut copy.fields {
             if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
-                if program_type_path(&r.path).is_some() {
-                    r.loaded = Some(self.import_schema(owner, ENTRY, &r.path));
+                if let Some((program, rest)) = program_type_path(&r.path) {
+                    r.loaded = Some(self.program_schema(owner, program, rest).map_err(|e| e.to_string()));
                 }
             }
         }
@@ -483,7 +489,7 @@ impl Project {
         schemas: Vec<SchemaBinding>,
         structs: Vec<StructBinding>,
     ) {
-        self.schemas.extend(schemas);
+        self.schemas.extend(schemas.into_iter().map(|(key, loaded)| (key, loaded.map_err(|e| e.to_string()))));
         let (schemas, files) = (&self.schemas, &mut self.files);
         for (name, sf) in files.iter_mut() {
             sf.function.for_each_input_mut(&mut |input| {
@@ -495,6 +501,7 @@ impl Project {
             });
         }
         for (name, answer, s) in structs {
+            let s = s.map_err(|e| e.to_string());
             if let Some(sf) = self.files.get_mut(&name) {
                 match answer {
                     None => sf.function.bind_struct(s),
@@ -560,6 +567,7 @@ impl Project {
                     None if is_program_key(&key) => {
                         let reason = self
                             .undeclared(&from, &key)
+                            .map(|e| e.to_string())
                             .or_else(|| self.program_binding(&key).err())
                             .unwrap_or_default();
                         out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
@@ -596,7 +604,7 @@ impl Project {
                     return None;
                 }
                 let (program, rest) = program_type_path(&r.value)?;
-                self.type_struct(self, program, rest).err().map(|e| Diagnostic::error(r.span, e))
+                self.type_struct(self, program, rest).err().map(|e| Diagnostic::error(r.span, e.to_string()))
             })
             .collect()
     }
@@ -684,7 +692,7 @@ impl Project {
     pub fn binding_for(&self, from: &str, key: &str) -> Result<Binding<'_>, String> {
         if is_program_key(key) {
             if let Some(reason) = self.undeclared(from, key) {
-                return Err(reason);
+                return Err(reason.to_string());
             }
             return self.program_binding(key);
         }

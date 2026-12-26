@@ -256,6 +256,10 @@ pub enum ImportTypeError {
     InProgram { program: String, reason: String },
     /// No linked program has this name, so the program is not linked or installed.
     NotLinked(String),
+    /// The package does not declare program `program` in its `dependencies`.
+    NotDependency { program: String, package: String },
+    /// The program is linked with an error, which is `reason`.
+    LinkFailed(String),
 }
 
 impl std::fmt::Display for ImportTypeError {
@@ -271,7 +275,13 @@ impl std::fmt::Display for ImportTypeError {
                 "program `{program}` has no type `{path}`; check the name, or install a version of `{program}` that has it"
             ),
             Self::InProgram { program, reason } => write!(f, "program `{program}`: {reason}"),
-            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; it is not linked or installed"),
+            Self::NotLinked(program) => write!(f, "cannot find program `{program}`; run `rein list` to list programs"),
+            Self::NotDependency { program, package } => write!(
+                f,
+                "program `{program}` is not a dependency of `{package}`; add it to `dependencies` in package.json, \
+                 such as with `pnpm add {program}`"
+            ),
+            Self::LinkFailed(reason) => write!(f, "{reason}"),
         }
     }
 }
