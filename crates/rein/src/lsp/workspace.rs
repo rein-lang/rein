@@ -59,9 +59,9 @@ pub fn build_project(docs: &Docs, root: &Path) -> Project {
         Some((path, text.clone()))
     }));
     let mut project = Project::from_sources(root.to_path_buf(), by_path.into_iter().collect());
-    // The scopes are searched only when a `@program` reference names a program. Scopes resolve from the project root,
-    // as `rein check` run there does. The server's own directory is unrelated.
-    if !project.program_refs().is_empty() {
+    // The scopes are searched only when a `@program` reference or a type import names a program. Scopes resolve
+    // from the project root, as `rein check` run there does. The server's own directory is unrelated.
+    if project.names_programs() {
         let visible = crate::scopes::discover_from(root);
         // Open buffers of other programs replace their files on disk, as they do in this project.
         let open: Vec<(PathBuf, String)> =

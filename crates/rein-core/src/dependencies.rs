@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::flows::PACKAGE;
+use crate::import_error::ImportTypeError;
 
 /// The declared dependencies of one package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,16 +45,12 @@ pub fn read(root: &Path) -> Option<Dependencies> {
 }
 
 impl Dependencies {
-    /// Why this package may not hand off to `program`, or `None` when it declares it.
-    pub fn undeclared(&self, program: &str) -> Option<String> {
+    /// Why this package may not hand off to, or import a type of, `program`, or `None` when it declares it.
+    pub fn undeclared(&self, program: &str) -> Option<ImportTypeError> {
         if self.names.contains(program) {
             return None;
         }
-        let package = &self.package;
-        Some(format!(
-            "program `{program}` is not a dependency of `{package}`; add it to `dependencies` in package.json, \
-             such as with `pnpm add {program}`"
-        ))
+        Some(ImportTypeError::NotDependency { program: program.into(), package: self.package.clone() })
     }
 }
 

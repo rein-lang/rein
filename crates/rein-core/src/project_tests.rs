@@ -1,11 +1,22 @@
 use super::*;
 use crate::diagnostic::Severity;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn has(diags: &[Diagnostic], severity: Severity, part: &str) -> bool {
     diags
         .iter()
         .any(|d| d.severity == severity && d.message.contains(part))
+}
+
+/// Deletes its folder when it drops, so a test that fails before its end leaves no temp folder behind.
+struct TempFolder(PathBuf);
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Writes a small project into a unique temp dir and returns its path.
@@ -846,6 +857,35 @@ fn unknown_program_is_an_error_naming_it() {
 }
 
 #[test]
+fn a_type_import_alone_names_a_program() {
+    let typed = project_of(&[("main", "import { Message } from \"review-handler/message.struct\";\n\n/** A. */\n@timeout(0)\nexport default function main({ summary }: Message) {\n  return `S ${summary}`;\n}\n")]);
+    assert!(typed.names_programs());
+    let plain = project_of(&[("main", "/** A. */\n@timeout(0)\nexport default function main() {\n  return `x`;\n}\n")]);
+    assert!(!plain.names_programs());
+}
+
+#[test]
+fn a_program_that_cannot_be_read_names_it_once() {
+    let mut p = crate::program_fixture::with_program("return @gone-prog/main(pr=pr);");
+    p.link_programs(&|name| {
+        Ok(crate::flows::Flow {
+            name: name.into(),
+            scope: crate::flows::Scope::User,
+            root: PathBuf::from("/no/such/rein-program"),
+            description: String::new(),
+            entry: "main".into(),
+            shadowed_by: None,
+            version: None,
+            engines_rein: None,
+        })
+    });
+    let msgs = errors(&p);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].contains("program `gone-prog`: cannot read its files: "), "{msgs:?}");
+    assert_eq!(msgs[0].matches("program `gone-prog`").count(), 1, "{msgs:?}");
+}
+
+#[test]
 fn program_hand_off_checks_argument_names_and_function() {
     let p = crate::program_fixture::with_program("return @pr-handling/main(url=pr);");
     let msgs = errors(&p);
@@ -1281,7 +1321,7 @@ fn schema_path_without_dot_slash_names_the_written_path_in_the_error() {
     let err = load_schema(Path::new("/proj"), "main", "ticket.schema")
         .err()
         .expect("a path without `./` does not load");
-    assert_eq!(err, "a file path is relative: write `import { name } from \"./ticket.schema\"`");
+    assert_eq!(err.to_string(), "a file path is relative: write `import { name } from \"./ticket.schema\"`");
 }
 
 #[test]
@@ -1361,4 +1401,350 @@ fn main_without_timeout_is_an_error_and_timeout_zero_is_not() {
 fn a_bad_timeout_is_an_error() {
     let bad = main_only("/** Hi. */\n@timeout(\"10x\")\nexport default function main() {\n  return `hi`;\n}\n");
     assert!(has(&bad, Severity::Error, "Units: s, m (or min), h, d, w"), "{bad:?}");
+}
+
+/// `copier` answers with the `Note` struct of `owner`, whose `findings` field takes its type from `types`. Returns
+/// the schema that field loads in the copier's answer, or the error it holds.
+fn chain_binds(copier: &str, owner: &str, types: &str) -> Result<(), String> {
+    let home = std::env::temp_dir().join(format!("rein-core-chain-{copier}-{owner}-{types}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write(&format!("{types}/main.rein"), entry);
+    write(&format!("{types}/findings.schema.json"), r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
+    write(&format!("{owner}/main.rein"), entry);
+    write(
+        &format!("{owner}/note.struct.rein"),
+        &format!("import {{ Findings }} from \"{types}/findings.schema\";\n\n/** A note. */\nexport default interface Note {{\n  /** One line. */\n  summary: string;\n  /** The findings. */\n  findings: Findings;\n}}\n"),
+    );
+    write(
+        &format!("{copier}/main.rein"),
+        &format!("import {{ Note }} from \"{owner}/note.struct\";\n\n/** Ask for a note. */\n@timeout(0)\nexport default async function main() {{\n  /** The note. */\n  const n: Note = await request(`Write a note.`);\n  return `Post ${{n.summary}}.`;\n}}\n"),
+    );
+    write(&format!("{copier}/tag.schema.json"), r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        &format!("import {{ Tag }} from \"{copier}/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {{\n  return `Tag ${{tag}}.`;\n}}\n"),
+    );
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let asker = &p.linked(copier).expect("the copier is linked").project;
+    let note = asker.files["main"].function.answer_struct("n").expect("n has a struct").as_ref().expect("Note binds");
+    let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+    let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+    let loaded = r.loaded.clone().expect("findings has a schema");
+    loaded.map(|_| ())
+}
+
+#[test]
+fn a_struct_copied_through_three_programs_binds_whatever_the_name_order() {
+    for (copier, owner, types) in [
+        ("aa-asker", "zz-notes", "mm-types"),
+        ("zz-asker", "aa-notes", "mm-types"),
+        ("mm-asker", "aa-notes", "zz-types"),
+        ("aa-asker", "mm-notes", "zz-types"),
+        ("zz-asker", "mm-notes", "aa-types"),
+        ("mm-asker", "zz-notes", "aa-types"),
+    ] {
+        let loaded = chain_binds(copier, owner, types);
+        assert!(loaded.is_ok(), "{copier} copies {owner}'s Note, typed by {types}: {loaded:?}");
+    }
+}
+
+#[test]
+fn a_schema_that_many_copied_struct_references_share_loads_once() {
+    const COPIES: usize = 100;
+    let home = std::env::temp_dir().join(format!("rein-core-shared-schema-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string"}"#);
+    write("owner/main.rein", entry);
+    write(
+        "owner/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    let answers: String = (0..COPIES)
+        .map(|i| format!("  /** A note. */\n  const n{i}: Note = await request(`Write a note.`);\n"))
+        .collect();
+    write(
+        "copier/main.rein",
+        &format!("import {{ Note }} from \"owner/note.struct\";\n\n/** Ask for notes. */\n@timeout(0)\nexport default async function main() {{\n{answers}  return `Done.`;\n}}\n"),
+    );
+    write("copier/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"copier/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let asker = &p.linked("copier").expect("the copier is linked").project;
+    let loaded: Vec<Arc<UserSchema>> = (0..COPIES)
+        .map(|i| {
+            let note = asker.files["main"].function.answer_struct(&format!("n{i}")).expect("n has a struct").as_ref();
+            let note = note.expect("Note binds");
+            let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+            let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+            r.loaded.clone().expect("findings has a schema").expect("findings loads")
+        })
+        .collect();
+    assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
+}
+
+/// The errors of the struct parameters and struct answers of every function of `p` that say `cannot find program`.
+fn cannot_find_program_struct_errors(p: &Project) -> Vec<String> {
+    let mut out = Vec::new();
+    for sf in p.files.values() {
+        let f = &sf.function;
+        out.extend(f.input_struct.iter().filter_map(|s| s.as_ref().err().cloned()));
+        out.extend(f.answer_structs.values().filter_map(|s| s.as_ref().err().cloned()));
+    }
+    out.retain(|e| e.contains("cannot find program"));
+    out
+}
+
+#[test]
+fn a_linked_programs_struct_of_a_third_program_never_reports_cannot_find_program() {
+    let home = std::env::temp_dir().join(format!("rein-core-third-program-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    write(
+        "copier/main.rein",
+        "import { Note } from \"owner/note.struct\";\n\n/** Handle a note. */\n@timeout(0)\nexport default async function main(\n  { summary }: @owner/note,\n) {\n  /** The reply. */\n  const reply: @owner/note = await request(`Write a note.`);\n  return `Post ${summary} ${reply.summary}.`;\n}\n",
+    );
+    write("copier/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"copier/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let mut after_link = cannot_find_program_struct_errors(&p);
+    for linked in p.programs.values().flatten() {
+        after_link.extend(cannot_find_program_struct_errors(&linked.project));
+    }
+    let alone = Project::load(&home.join("copier")).unwrap();
+    let alone_errors = cannot_find_program_struct_errors(&alone);
+    assert!(after_link.is_empty(), "after the link: {after_link:?}");
+    assert!(alone_errors.is_empty(), "the linked program alone: {alone_errors:?}");
+}
+
+#[test]
+fn a_type_path_from_a_linked_program_checks_that_programs_dependencies() {
+    let home = std::env::temp_dir().join(format!("rein-core-holder-deps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("root/package.json", r#"{"name": "root", "dependencies": {"prog": "1", "owner": "1"}}"#);
+    write(
+        "root/main.rein",
+        "import { Tag } from \"prog/tag.schema\";\n\n/** Start. */\n@timeout(0)\nexport default function main(\n  /** A tag. */\n  tag: Tag,\n) {\n  return `Tag ${tag}.`;\n}\n",
+    );
+    write("prog/package.json", r#"{"name": "prog", "dependencies": {}}"#);
+    write("prog/main.rein", entry);
+    write("prog/tag.schema.json", r#"{"title": "Tag", "type": "string"}"#);
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\nexport default interface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let from_prog = p.struct_for("@prog/main", "owner/note").map(|(file, _)| file);
+    let from_ghost = p.struct_for("@ghost/main", "owner/note").map(|(file, _)| file);
+    assert!(from_prog.as_ref().is_err_and(|e| e.contains("program `owner` is not a dependency of `prog`")), "{from_prog:?}");
+    assert!(from_ghost.as_ref().is_err_and(|e| e.contains("cannot find program `ghost`; run `rein list` to list programs")), "{from_ghost:?}");
+}
+
+#[test]
+fn an_unlinked_struct_of_another_program_is_reported_once() {
+    let project = project_of(&[(
+        "f",
+        "import { Note } from \"owner/note.struct\";\n\n/** f */\nexport default function f({ summary }: Note) { return `x` }\n",
+    )]);
+    let reported: Vec<String> = project.check()["f"].iter().map(|d| d.message.clone()).filter(|m| m.contains("cannot find program")).collect();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+}
+
+#[test]
+fn a_struct_of_another_program_in_an_unlinked_project_is_an_error_naming_it() {
+    let project = project_of(&[("f", "/** f */\nexport default function f({ x }: @owner/note) { return `x` }\n")]);
+    assert!(has(&project.check()["f"], Severity::Error, "cannot find program `owner`; run `rein list` to list programs"));
+}
+
+#[test]
+fn every_lookup_of_a_program_gives_the_same_error() {
+    let mut project = crate::program_fixture::with_program("return `x`;");
+    let denied = ImportTypeError::LinkFailed { program: "pr-handling".into(), reason: "denied".into() };
+    project.programs.insert("pr-handling".into(), Err(denied));
+    for program in ["pr-handling", "ghost"] {
+        let hand_off = project.binding_for("main", program).err();
+        let holder = project.program_struct(&format!("@{program}/main"), program, "x").err().map(|e| e.to_string());
+        let owner = project.program_struct("main", program, "x").err().map(|e| e.to_string());
+        assert!(hand_off.is_some(), "{program} gives an error");
+        assert_eq!(hand_off, holder, "{program} as a hand-off and from a linked program");
+        assert_eq!(holder, owner, "{program} from a linked program and as a type import");
+    }
+    let failed = project.binding_for("main", "pr-handling").err();
+    assert_eq!(failed.as_deref(), Some("program `pr-handling`: denied"));
+}
+
+#[test]
+fn only_a_valid_type_path_links_its_program_across_a_hundred_imports() {
+    const IMPORTS: usize = 100;
+    let mut source: String = (0..IMPORTS).map(|i| format!("import {{ F{i} }} from \"review-handler/finding{i}.schema\";\n")).collect();
+    source.extend((0..IMPORTS).map(|i| format!("import {{ G{i} }} from \"other/note{i}.schema\";\n")));
+    let mut project = project_of(&[("main", &format!("{source}\n/** f */\nexport default function f() {{ return `x` }}\n"))]);
+    // The parser refuses a function path in an import, so the state that `program_names` must refuse is set after the parse.
+    for import in project.files.values_mut().flat_map(|sf| sf.function.imports.iter_mut()) {
+        if import.path.value.starts_with("other/") {
+            import.path.value = import.path.value.replace(".schema", "/ci/fix");
+        }
+    }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    let find = move |name: &str| {
+        seen.borrow_mut().push(name.to_string());
+        Err(format!("no program `{name}`"))
+    };
+    project.link_programs_with(&find, &[]);
+    assert_eq!(*asked.borrow(), vec!["review-handler".to_string()], "only a type path names a program to link");
+}
+
+#[test]
+fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
+    let home = std::env::temp_dir().join(format!("rein-core-copy-after-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string", "pattern": "^\\[.*\\]$"}"#);
+    write(
+        "app/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    write(
+        "app/other.rein",
+        "/** Use a note. */\n@timeout(0)\nexport default function other(\n  { findings }: @./note,\n) {\n  return `Use ${findings}.`;\n}\n",
+    );
+    write("app/main.rein", entry);
+    let mut p = Project::load(&home.join("app")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let errors: Vec<String> = p.check()["other"].iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect();
+    let input = p.files["other"].function.inputs.iter().find(|i| i.name.value == "findings").expect("findings is an input");
+    let InputType::Format(FormatType::Schema(r)) = &input.ty else { panic!("findings is a schema field") };
+    let schema = r.loaded.clone().expect("findings has a schema");
+    assert!(errors.is_empty(), "{errors:?}");
+    let schema = schema.expect("findings loads from types");
+    assert!(schema.check("findings", "[x]").is_ok());
+    assert!(schema.check("findings", "x").is_err());
+}
+
+#[test]
+fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_missing_type() {
+    let home = std::env::temp_dir().join(format!("rein-core-struct-errors-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("owner/main.rein", entry);
+    write("owner/note.struct.rein", "/** A note. */\ninterface Note {\n  /** One line. */\n  summary: string;\n}\n");
+    write("root/main.rein", "import { Note } from \"owner/note.struct\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let in_program = p.program_struct("main", "owner", "note").err().map(|e| e.to_string());
+    let missing = p.program_struct("main", "owner", "gone").err().map(|e| e.to_string());
+    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: cannot find struct `@owner/note`;")), "{in_program:?}");
+    assert!(missing.as_deref().is_some_and(|e| e.starts_with("program `owner` has no type `owner/gone.struct`;")), "{missing:?}");
+}
+
+#[test]
+fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
+    const COPIES: usize = 100;
+    let home = std::env::temp_dir().join(format!("rein-core-copies-after-link-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let entry = "/** Handle it. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n";
+    write("types/main.rein", entry);
+    write("types/findings.schema.json", r#"{"title": "Findings", "type": "string"}"#);
+    write(
+        "app/note.struct.rein",
+        "import { Findings } from \"types/findings.schema\";\n\n/** A note. */\nexport default interface Note {\n  /** The findings. */\n  findings: Findings;\n}\n",
+    );
+    let answers: String = (0..COPIES)
+        .map(|i| format!("  /** A note. */\n  const n{i}: @./note = await request(`Write a note.`);\n"))
+        .collect();
+    write(
+        "app/other.rein",
+        &format!("/** Ask for notes. */\n@timeout(0)\nexport default async function other() {{\n{answers}  return `Done.`;\n}}\n"),
+    );
+    write("app/main.rein", entry);
+    let mut p = Project::load(&home.join("app")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    let loaded: Vec<Arc<UserSchema>> = (0..COPIES)
+        .map(|i| {
+            let note = p.files["other"].function.answer_struct(&format!("n{i}")).expect("n has a struct").as_ref();
+            let note = note.expect("Note binds");
+            let findings = note.fields.iter().find(|f| f.name.value == "findings").unwrap();
+            let InputType::Format(FormatType::Schema(r)) = &findings.ty else { panic!("findings is a schema field") };
+            r.loaded.clone().expect("findings has a schema").expect("findings loads")
+        })
+        .collect();
+    assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
 }

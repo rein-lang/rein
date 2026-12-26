@@ -13,9 +13,19 @@ use crate::ast::{
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::flows::Flow;
-use crate::imports::missing_struct;
+use crate::import_error::ImportTypeError;
+use crate::imports::{missing_struct, path_error, program_type_path};
 use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
+
+/// A schema import, by its file and path, and what it loads.
+type SchemaBinding = ((String, String), Result<Arc<UserSchema>, ImportTypeError>);
+
+/// A struct parameter (no answer name) or struct answer of a file, and the struct it names.
+type StructBinding = (String, Option<String>, Result<Struct, ImportTypeError>);
+
+/// The schemas of other programs that one link has loaded, by program and import path. Each is read from disk once.
+type ProgramSchemas = BTreeMap<(String, String), Result<Arc<UserSchema>, ImportTypeError>>;
 
 /// The function every project starts from. It is `main.rein` at the project root.
 pub const ENTRY: &str = "main";
@@ -43,9 +53,10 @@ pub struct Linked {
 
 pub struct Project {
     pub root: PathBuf,
-    /// The programs named by `@program` references, by name. Filled by [`Project::link_programs`]. A name that did
-    /// not load holds the reason. A reference reaches only a program's entry: `@name` or `@name/<entry>`.
-    pub programs: BTreeMap<String, Result<Linked, String>>,
+    /// The programs named by `@program` references or by type imports, such as `review-handler/findings.schema`, by
+    /// name. Filled by [`Project::link_programs`]. A name that did not load holds the reason. A reference reaches only
+    /// a program's entry: `@name` or `@name/<entry>`.
+    pub programs: BTreeMap<String, Result<Linked, ImportTypeError>>,
     /// The programs this package declares in its `package.json`, or `None` when it has none. A `@program` hand-off
     /// resolves only when the program that writes it declares that program.
     dependencies: Option<crate::dependencies::Dependencies>,
@@ -204,18 +215,22 @@ impl Project {
         project
     }
 
-    /// Loads each schema import: the `.schema.json` file that its import path names. This is the only place that
-    /// reads a schema file. The read happens once for each importing file, not once per project, so two files that
-    /// import the same schema each read it. Each schema type gets what its import loaded, so a check later in the
-    /// run never reads the disk again.
+    /// Loads each schema import of this project that names a file of this project: the `.schema.json` file that its
+    /// import path names. A schema of another program is stored here as its error, `NotLinked` or `NotDependency`,
+    /// until [`Project::bind_program_types`] replaces it once the programs are linked.
+    /// This and that bind are the only places that read a schema file. A relative import is read once for each
+    /// importing file, not once per project, so two files that import the same schema each read it. Each schema type
+    /// gets what its import loaded, so a check later in the run never reads the disk again.
     fn bind_schemas(&mut self) {
+        let mut cache = ProgramSchemas::new();
+        let mut loaded = Vec::new();
         for (name, sf) in &self.files {
             for import in sf.function.imports.iter().filter(|i| i.is_schema()) {
-                let loaded = load_schema(&self.root, name, &import.path.value);
-                self.schemas
-                    .insert((name.clone(), import.path.value.clone()), loaded);
+                let schema = self.import_schema(self, name, &import.path.value, &mut cache);
+                loaded.push(((name.clone(), import.path.value.clone()), schema));
             }
         }
+        self.schemas.extend(loaded);
         let (schemas, files) = (&self.schemas, &mut self.files);
         for (name, sf) in files.iter_mut() {
             sf.function.for_each_input_mut(&mut |input| {
@@ -242,6 +257,10 @@ impl Project {
             let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
             for (answer, r) in param.into_iter().chain(answers) {
                 if let StructRef::Ref(r) = &r {
+                    // A struct of another program binds after the link, in `bind_program_types`, through the root project.
+                    if program_type_path(&r.value).is_some() {
+                        continue;
+                    }
                     // A named import of the struct names the import form in its error. A `@` reference keeps its text.
                     let named = f.imports.iter().find(|i| i.is_struct() && i.reference() == r.value);
                     let bound = self.struct_for(name, &r.value).map(|(_, s)| s.clone());
@@ -281,13 +300,20 @@ impl Project {
     /// The struct that the parameter type `@<source>`, written in `from`, names: the `export default interface`
     /// of `<source>.struct.rein`. Returns the project path of that file, such as `ticket.struct`, and the struct.
     pub fn struct_for(&self, from: &str, source: &str) -> Result<(String, &Struct), String> {
-        let name = format!("{}{STRUCT_SUFFIX}", join(from, source)?);
-        let base = source.rsplit('/').next().unwrap_or(source);
-        self.files
-            .get(&name)
-            .and_then(|sf| sf.function.exported_struct())
-            .map(|s| (name.clone(), s))
-            .ok_or_else(|| format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file"))
+        if let Some((program, rest)) = program_type_path(source) {
+            let (file, s) = self.program_struct(from, program, rest).map_err(|e| e.to_string())?;
+            return Ok((format!("@{program}/{file}"), s));
+        }
+        self.local_struct(from, source, source).map_err(|e| e.to_string())
+    }
+
+    /// The struct of the `.struct.rein` file that the local path `source`, written in `from`, names. `written` is the
+    /// path as the user wrote it in messages. This is the only place that derives a struct file name.
+    fn local_struct(&self, from: &str, source: &str, written: &str) -> Result<(String, &Struct), StructError> {
+        let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
+        let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: written.into(), file: file.clone() })?;
+        let s = sf.function.exported_struct().ok_or_else(|| StructError::Invalid(missing_struct_message(written)))?;
+        Ok((file, s))
     }
 
     /// The function files. A `.struct.rein` file holds a struct, so it is left out.
@@ -314,12 +340,25 @@ impl Project {
     /// Why the program that holds function `from` may not hand off to the program `key` names, or `None` when it may.
     /// `from` is a function of this project, or `@program/path` in a linked program. A program without a
     /// `package.json` may hand off to any program.
-    fn undeclared(&self, from: &str, key: &str) -> Option<String> {
-        let owner = match from.strip_prefix('@').and_then(|f| f.split_once('/')) {
-            Some((program, _)) => &self.linked(program)?.project,
-            None => self,
-        };
+    fn undeclared(&self, from: &str, key: &str) -> Option<ImportTypeError> {
+        let owner = self.holder(from).ok()?;
         owner.dependencies.as_ref()?.undeclared(key.split('/').next().unwrap_or(key))
+    }
+
+    /// The project that holds function `from`: this project, or the linked program that `@program/path` names.
+    fn holder(&self, from: &str) -> Result<&Project, ImportTypeError> {
+        let Some((program, _)) = from.strip_prefix('@').and_then(|f| f.split_once('/')) else { return Ok(self) };
+        Ok(&self.linked_program(program)?.project)
+    }
+
+    /// The linked program `program`, or why there is none: a failed link keeps its reason, and a name that no
+    /// link holds gets the `rein list` hint. Every lookup of a program goes through here.
+    pub fn linked_program(&self, program: &str) -> Result<&Linked, ImportTypeError> {
+        match self.programs.get(program) {
+            Some(Ok(linked)) => Ok(linked),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(ImportTypeError::NotLinked(program.into())),
+        }
     }
 
     fn linked(&self, program: &str) -> Option<&Linked> {
@@ -334,14 +373,187 @@ impl Project {
             if self.programs.contains_key(&name) {
                 continue;
             }
-            let loaded = find(&name).and_then(|flow| {
-                let project = Project::load_with(&flow.root, open).map_err(|e| format!("cannot read program `{name}`: {e}"))?;
+            let loaded = find(&name).map_err(ImportTypeError::Lookup).and_then(|flow| {
+                let reason = |e: io::Error| ImportTypeError::LinkFailed { program: name.clone(), reason: format!("cannot read its files: {e}") };
+                let project = Project::load_with(&flow.root, open).map_err(reason)?;
                 Ok(Linked { project: Box::new(project), entry: flow.entry.clone(), flow })
             });
             if let Ok(linked) = &loaded {
                 queue.extend(program_names(&linked.project.files));
             }
             self.programs.insert(name, loaded);
+        }
+        self.bind_program_types();
+    }
+
+    /// The project of the installed program `program` that a type import written in project `p` names, or why
+    /// there is none. `self` holds the linked programs: it is the root project. The importer must declare the
+    /// program in its `package.json`, as for a hand-off.
+    fn type_owner<'a>(&'a self, p: &Project, program: &str) -> Result<&'a Project, ImportTypeError> {
+        if let Some(e) = p.dependencies.as_ref().and_then(|d| d.undeclared(program)) {
+            return Err(e);
+        }
+        Ok(&self.linked_program(program)?.project)
+    }
+
+    /// The schema that the import path `path`, written in function `from` of project `p`, names. A path such as
+    /// `review-handler/findings.schema` reads the file in that program's root.
+    fn import_schema(
+        &self,
+        p: &Project,
+        from: &str,
+        path: &str,
+        cache: &mut ProgramSchemas,
+    ) -> Result<Arc<UserSchema>, String> {
+        let Some((program, rest)) = program_type_path(path) else {
+            return load_schema(&p.root, from, path).map_err(|e| e.to_string());
+        };
+        self.program_schema(p, program, rest, cache).map_err(|e| e.to_string())
+    }
+
+    /// The schema of the type import `program/rest` that project `p` names. It reads the file in that program's root,
+    /// unless `cache` already holds it: the link reads each such schema once.
+    fn program_schema(
+        &self,
+        p: &Project,
+        program: &str,
+        rest: &str,
+        cache: &mut ProgramSchemas,
+    ) -> Result<Arc<UserSchema>, ImportTypeError> {
+        let owner = self.type_owner(p, program)?;
+        let key = (program.to_string(), rest.to_string());
+        if let Some(loaded) = cache.get(&key) {
+            return loaded.clone();
+        }
+        let loaded = load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| match e {
+            SchemaError::Missing { .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") },
+            SchemaError::Invalid(reason) => ImportTypeError::SchemaLoad { program: program.into(), reason },
+        });
+        cache.insert(key, loaded.clone());
+        loaded
+    }
+
+    /// The struct `@program/rest` that function `from` of this project names, and the file it is in, in the program.
+    pub fn program_struct(&self, from: &str, program: &str, rest: &str) -> Result<(String, &Struct), ImportTypeError> {
+        self.type_struct(self.holder(from)?, program, rest)
+    }
+
+    /// The shared struct `rest` (without `.struct`) of the installed program `program`, as project `p` imports it.
+    fn type_struct<'a>(&'a self, p: &Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
+        struct_of_owner(self.type_owner(p, program)?, program, rest)
+    }
+
+    /// Binds the type imports that name another program, such as `review-handler/findings.schema`, in each linked
+    /// program and then in this project. They need the linked programs, so they bind after the link. One cache serves
+    /// the whole link, so each program schema is read once, however many type imports name it.
+    fn bind_program_types(&mut self) {
+        let mut cache = ProgramSchemas::new();
+        let mut names: Vec<Option<String>> = self.programs.keys().cloned().map(Some).collect();
+        names.push(None);
+        for name in names {
+            let p = match &name {
+                Some(n) => match self.linked(n) {
+                    Some(l) => &*l.project,
+                    None => continue,
+                },
+                None => &*self,
+            };
+            let (schemas, structs) = self.program_types(p, &mut cache);
+            let p = match &name {
+                Some(n) => match self.programs.get_mut(n) {
+                    Some(Ok(l)) => &mut *l.project,
+                    _ => continue,
+                },
+                None => &mut *self,
+            };
+            p.apply_program_types(schemas, structs);
+        }
+    }
+
+    /// What each type import of project `p` that names another program resolves to: each schema import by its file
+    /// and path, and each struct parameter or answer that is not bound yet. `cache` holds the schemas of the link.
+    fn program_types(&self, p: &Project, cache: &mut ProgramSchemas) -> (Vec<SchemaBinding>, Vec<StructBinding>) {
+        let (mut schemas, mut structs) = (Vec::new(), Vec::new());
+        for (name, sf) in &p.files {
+            let f = &sf.function;
+            for import in f.imports.iter().filter(|i| i.is_schema()) {
+                let Some((program, rest)) = program_type_path(&import.path.value) else { continue };
+                let loaded = self.program_schema(p, program, rest, cache);
+                schemas.push(((name.clone(), import.path.value.clone()), loaded));
+            }
+            let param = f.struct_param().map(|s| (None, s.ty.clone()));
+            let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (Some(a), r));
+            for (answer, r) in param.into_iter().chain(answers) {
+                let StructRef::Ref(r) = &r else { continue };
+                let Some((program, rest)) = program_type_path(&r.value) else { continue };
+                let bound = match &answer {
+                    None => f.input_struct.as_ref(),
+                    Some(a) => f.answer_struct(a),
+                };
+                if !matches!(bound, Some(Ok(_))) {
+                    let found = self.type_owner(p, program).and_then(|owner| {
+                        struct_of_owner(owner, program, rest).map(|(_, s)| self.copy_of(owner, s, cache))
+                    });
+                    structs.push((name.clone(), answer, found));
+                }
+            }
+        }
+        (schemas, structs)
+    }
+
+    /// A copy of struct `s` of project `owner`. The owner may not have bound its schema fields that name another
+    /// program yet, so each of them binds here through the root. A schema that the link already loaded comes from
+    /// `cache`, so copies that name one schema share its single load.
+    fn copy_of(&self, owner: &Project, s: &Struct, cache: &mut ProgramSchemas) -> Struct {
+        let mut copy = s.clone();
+        for input in &mut copy.fields {
+            if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
+                if let Some((program, rest)) = program_type_path(&r.path) {
+                    r.loaded = Some(self.program_schema(owner, program, rest, cache).map_err(|e| e.to_string()));
+                }
+            }
+        }
+        copy
+    }
+
+    /// Records what [`Project::program_types`] found. Only a schema type whose path names another program changes,
+    /// so a field copied from a struct of another program keeps the schema that program loaded. A local struct copy
+    /// is bound again from its file, which now holds the loaded schema, so a file that does not import the schema
+    /// gets it too.
+    fn apply_program_types(
+        &mut self,
+        schemas: Vec<SchemaBinding>,
+        structs: Vec<StructBinding>,
+    ) {
+        self.schemas.extend(schemas.into_iter().map(|(key, loaded)| (key, loaded.map_err(|e| e.to_string()))));
+        let (schemas, files) = (&self.schemas, &mut self.files);
+        for (name, sf) in files.iter_mut() {
+            sf.function.for_each_input_mut(&mut |input| {
+                if let InputType::Format(FormatType::Schema(r)) = &mut input.ty {
+                    if let Some(found) = program_type_path(&r.path).and(schemas.get(&(name.clone(), r.path.clone()))) {
+                        r.loaded = Some(found.clone());
+                    }
+                }
+            });
+        }
+        // Only a struct field typed by another program can have changed, so only then are the local copies bound again.
+        let typed_by_program = self
+            .files
+            .values()
+            .filter_map(|sf| sf.function.exported_struct())
+            .flat_map(|s| &s.fields)
+            .any(|i| matches!(&i.ty, InputType::Format(FormatType::Schema(r)) if program_type_path(&r.path).is_some()));
+        if typed_by_program {
+            self.bind_structs();
+        }
+        for (name, answer, s) in structs {
+            let s = s.map_err(|e| e.to_string());
+            if let Some(sf) = self.files.get_mut(&name) {
+                match answer {
+                    None => sf.function.bind_struct(s),
+                    Some(a) => sf.function.bind_answer_struct(&a, s),
+                }
+            }
         }
     }
 
@@ -401,6 +613,7 @@ impl Project {
                     None if is_program_key(&key) => {
                         let reason = self
                             .undeclared(&from, &key)
+                            .map(|e| e.to_string())
                             .or_else(|| self.program_binding(&key).err())
                             .unwrap_or_default();
                         out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
@@ -420,6 +633,26 @@ impl Project {
             }
         }
         out
+    }
+
+    /// Errors for the struct references of `f` that name another program and stay unbound. Only a project that was
+    /// never linked has one: the link binds it in `bind_program_types`, so this reports the unlinked case. A named
+    /// import of the struct reports it at the import, in `import_check`, so the reference is skipped here.
+    fn unbound_program_structs(&self, f: &Function) -> Vec<Diagnostic> {
+        let param = f.struct_param().filter(|_| f.input_struct.is_none()).map(|p| p.ty.clone());
+        let answers = f.answer_struct_refs().into_iter().filter(|(a, _)| f.answer_struct(a).is_none()).map(|(_, r)| r);
+        param
+            .into_iter()
+            .chain(answers)
+            .filter_map(|r| {
+                let StructRef::Ref(r) = r else { return None };
+                if f.imports.iter().any(|i| i.is_struct() && i.reference() == r.value) {
+                    return None;
+                }
+                let (program, rest) = program_type_path(&r.value)?;
+                self.type_struct(self, program, rest).err().map(|e| Diagnostic::error(r.span, e.to_string()))
+            })
+            .collect()
     }
 
     /// The function to run after a hand-off from `from` to `target`. A target in another program is already
@@ -505,7 +738,7 @@ impl Project {
     pub fn binding_for(&self, from: &str, key: &str) -> Result<Binding<'_>, String> {
         if is_program_key(key) {
             if let Some(reason) = self.undeclared(from, key) {
-                return Err(reason);
+                return Err(reason.to_string());
             }
             return self.program_binding(key);
         }
@@ -525,11 +758,7 @@ impl Project {
     /// Any other `@program/path` reaches inside the program and does not resolve.
     fn program_binding(&self, key: &str) -> Result<Binding<'_>, String> {
         let (program, path) = key.split_once('/').map_or((key, None), |(p, f)| (p, Some(f)));
-        let linked = match self.programs.get(program) {
-            Some(Ok(linked)) => linked,
-            Some(Err(reason)) => return Err(reason.clone()),
-            None => return Err(unknown_program(program)),
-        };
+        let linked = self.linked_program(program).map_err(|e| e.to_string())?;
         if let Some(path) = path.filter(|p| *p != linked.entry) {
             return Err(format!(
                 "`@{program}/{path}` reaches inside program `{program}`; import its entry from `{program}` instead. \
@@ -591,6 +820,7 @@ impl Project {
                 let resolve = |path: &str| self.kind_for(name, path);
                 diags.extend(check_function(&sf.function, name, &resolve));
                 diags.extend(self.missing_programs(name, &sf.function));
+                diags.extend(self.unbound_program_structs(&sf.function));
                 diags.extend(crate::import_check::check(self, name, &sf.function));
                 diags.extend(crate::deprecation::check(self, name, sf));
                 if !is_struct(name) {
@@ -795,6 +1025,11 @@ impl Project {
         pairs.collect()
     }
 
+    /// Whether a `@program` reference or a type import names a program. Only then does the editor link programs.
+    pub fn names_programs(&self) -> bool {
+        !program_names(&self.files).is_empty()
+    }
+
     /// Distinct `(from, to)` pairs for every return of an imported function that resolves.
     pub fn references(&self) -> Vec<(String, String)> {
         self.files
@@ -954,24 +1189,69 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// Why a local struct reference does not resolve. `Missing` is a `.struct.rein` file that is not there, and `file`
+/// is its project path; `Invalid` is any other failure, with its message.
+enum StructError {
+    Missing { source: String, file: String },
+    Invalid(String),
+}
+
+/// The shared struct `rest` (without `.struct`) of the installed program `program`, whose project is `owner`.
+fn struct_of_owner<'a>(owner: &'a Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
+    owner.local_struct(ENTRY, &format!("./{rest}"), &format!("{program}/{rest}")).map_err(|e| match e {
+        StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
+        StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
+    })
+}
+
+/// The message for a local struct reference that has no exported struct, or no file.
+fn missing_struct_message(source: &str) -> String {
+    let base = source.rsplit('/').next().unwrap_or(source);
+    format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file")
+}
+
+impl std::fmt::Display for StructError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { source, .. } => f.write_str(&missing_struct_message(source)),
+            Self::Invalid(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// Why a schema import did not load. `Missing` is a file that is not there; `Invalid` is any other failure.
+enum SchemaError {
+    Missing { path: String, file: String },
+    Invalid(String),
+}
+
+impl std::fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { path, file } => write!(f, "cannot find schema `{path}`; add a `{file}` file"),
+            Self::Invalid(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// The schema type that the import path `path` of function `from` names. The path has no `.schema.json` extension in
 /// the import, so its file is `<same path>.schema.json` in the project. Errors when the file is missing or invalid,
-/// and the error names the file.
-fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
-    check_relative(path)?;
-    let resolved = resolve(from, path)?;
+/// and the error names the file. This is the only place that derives the schema file name.
+fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, SchemaError> {
+    check_relative(path).map_err(SchemaError::Invalid)?;
+    let resolved = resolve(from, path).map_err(SchemaError::Invalid)?;
     let base = resolved.strip_suffix(SCHEMA_SUFFIX).unwrap_or(&resolved);
     let file = format!("{base}{SCHEMA_FILE_EXT}");
     let text = match fs::read_to_string(root.join(&file)) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(format!("cannot find schema `{path}`; add a `{file}` file"));
+            return Err(SchemaError::Missing { path: path.into(), file });
         }
-        Err(e) => return Err(format!("cannot read schema `{file}`: {e}")),
+        Err(e) => return Err(SchemaError::Invalid(format!("cannot read schema `{file}`: {e}"))),
     };
     UserSchema::load(&text)
         .map(Arc::new)
-        .map_err(|e| format!("`{file}`: {e}"))
+        .map_err(|e| SchemaError::Invalid(format!("`{file}`: {e}")))
 }
 
 /// Walks `dir`. `seen` holds canonical directories already visited, so a symlink loop ends.
@@ -1027,13 +1307,21 @@ fn is_program_key(key: &str) -> bool {
     !(key.starts_with("./") || key.starts_with("../")) && crate::stdlib::item(key).is_err()
 }
 
-/// The program names that `@program` references in `files` name.
+/// The program names that `@program` references in `files` name, and the programs that type imports name, such as
+/// `review-handler` for `review-handler/findings.schema`.
 fn program_names(files: &BTreeMap<String, SourceFile>) -> BTreeSet<String> {
+    // Only a type path that `path_error` accepts names a program: a function path is an error, not a link.
+    let types = files
+        .values()
+        .flat_map(|sf| &sf.function.imports)
+        .filter(|i| path_error(&i.path.value).is_none())
+        .filter_map(|i| program_type_path(&i.path.value));
     files
         .values()
         .flat_map(|sf| keys(&sf.function))
         .filter(|k| is_program_key(k))
         .map(|k| k.split('/').next().unwrap_or_default().to_string())
+        .chain(types.map(|(program, _)| program.to_string()))
         .collect()
 }
 
@@ -1043,11 +1331,6 @@ fn bound_path(b: &Binding<'_>) -> Option<String> {
         Binding::Function(path) | Binding::Template { path: Some(path), .. } => Some(path.clone()),
         _ => None,
     }
-}
-
-/// Why a `@program` has no program behind it.
-fn unknown_program(name: &str) -> String {
-    format!("cannot find program `{name}`; run `rein list` to list programs")
 }
 
 /// The names of some parameters, in order.

@@ -37,7 +37,7 @@ fn every_dependency_field_declares_a_program() {
 #[test]
 fn an_undeclared_program_names_the_package_and_the_fix() {
     let dir = package(Some(r#"{"name": "rein-github-notifications-handler"}"#));
-    let reason = read(&dir).unwrap().undeclared("rein-dependabot-handler").unwrap();
+    let reason = read(&dir).unwrap().undeclared("rein-dependabot-handler").unwrap().to_string();
     assert_eq!(
         reason,
         "program `rein-dependabot-handler` is not a dependency of `rein-github-notifications-handler`; add it to \

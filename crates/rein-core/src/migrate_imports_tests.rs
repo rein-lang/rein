@@ -236,6 +236,18 @@ fn a_default_import_named_like_a_field_stays_with_a_warning() {
 }
 
 #[test]
+fn a_default_import_of_an_unlinked_program_gives_the_rein_list_hint() {
+    let main = "import pr from \"ghost\";\n\n/** Go. */\n@timeout(0)\nexport default function main() {\n  return pr;\n}\n";
+    let out = migrate(main, &[]);
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(
+        out.warnings[0].message.contains("`ghost` is not migrated: cannot find program `ghost`; run `rein list` to list programs"),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
 fn a_migrated_destructured_field_clash_passes_the_import_check() {
     let main = format!("{INPUT}\n/** Go. */\n@timeout(0)\nexport default function main({{ review }}: Input) {{\n  return @./review;\n}}\n");
     let others = [("review", REVIEW)];
