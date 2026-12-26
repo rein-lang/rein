@@ -401,7 +401,9 @@ impl Project {
         path: &str,
         cache: &mut ProgramSchemas,
     ) -> Result<Arc<UserSchema>, String> {
-        let Some((program, rest)) = program_type_path(path) else { return load_schema(&p.root, from, path) };
+        let Some((program, rest)) = program_type_path(path) else {
+            return load_schema(&p.root, from, path).map_err(|e| e.to_string());
+        };
         self.program_schema(p, program, rest, cache).map_err(|e| e.to_string())
     }
 
@@ -419,13 +421,10 @@ impl Project {
         if let Some(loaded) = cache.get(&key) {
             return loaded.clone();
         }
-        let base = rest.strip_suffix(SCHEMA_SUFFIX).unwrap_or(rest);
-        let loaded = if owner.root.join(format!("{base}{SCHEMA_FILE_EXT}")).is_file() {
-            load_schema(&owner.root, ENTRY, &format!("./{rest}"))
-                .map_err(|reason| ImportTypeError::SchemaLoad { program: program.into(), reason })
-        } else {
-            Err(ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") })
-        };
+        let loaded = load_schema(&owner.root, ENTRY, &format!("./{rest}")).map_err(|e| match e {
+            SchemaError::Missing { .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{rest}") },
+            SchemaError::Invalid(reason) => ImportTypeError::SchemaLoad { program: program.into(), reason },
+        });
         cache.insert(key, loaded.clone());
         loaded
     }
@@ -1176,24 +1175,39 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// Why a schema import did not load. `Missing` is a file that is not there; `Invalid` is any other failure.
+enum SchemaError {
+    Missing { path: String, file: String },
+    Invalid(String),
+}
+
+impl std::fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { path, file } => write!(f, "cannot find schema `{path}`; add a `{file}` file"),
+            Self::Invalid(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// The schema type that the import path `path` of function `from` names. The path has no `.schema.json` extension in
 /// the import, so its file is `<same path>.schema.json` in the project. Errors when the file is missing or invalid,
-/// and the error names the file.
-fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, String> {
-    check_relative(path)?;
-    let resolved = resolve(from, path)?;
+/// and the error names the file. This is the only place that derives the schema file name.
+fn load_schema(root: &Path, from: &str, path: &str) -> Result<Arc<UserSchema>, SchemaError> {
+    check_relative(path).map_err(SchemaError::Invalid)?;
+    let resolved = resolve(from, path).map_err(SchemaError::Invalid)?;
     let base = resolved.strip_suffix(SCHEMA_SUFFIX).unwrap_or(&resolved);
     let file = format!("{base}{SCHEMA_FILE_EXT}");
     let text = match fs::read_to_string(root.join(&file)) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(format!("cannot find schema `{path}`; add a `{file}` file"));
+            return Err(SchemaError::Missing { path: path.into(), file });
         }
-        Err(e) => return Err(format!("cannot read schema `{file}`: {e}")),
+        Err(e) => return Err(SchemaError::Invalid(format!("cannot read schema `{file}`: {e}"))),
     };
     UserSchema::load(&text)
         .map(Arc::new)
-        .map_err(|e| format!("`{file}`: {e}"))
+        .map_err(|e| SchemaError::Invalid(format!("`{file}`: {e}")))
 }
 
 /// Walks `dir`. `seen` holds canonical directories already visited, so a symlink loop ends.

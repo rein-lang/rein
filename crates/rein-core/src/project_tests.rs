@@ -1304,7 +1304,7 @@ fn schema_path_without_dot_slash_names_the_written_path_in_the_error() {
     let err = load_schema(Path::new("/proj"), "main", "ticket.schema")
         .err()
         .expect("a path without `./` does not load");
-    assert_eq!(err, "a file path is relative: write `import { name } from \"./ticket.schema\"`");
+    assert_eq!(err.to_string(), "a file path is relative: write `import { name } from \"./ticket.schema\"`");
 }
 
 #[test]
