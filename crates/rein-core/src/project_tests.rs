@@ -1682,6 +1682,15 @@ fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
 }
 
 #[test]
+fn a_broken_local_import_of_a_linked_program_is_an_error_with_its_cause() {
+    let target = "import { gone } from \"./gone\";\n\n/** Handle a PR. */\n@timeout(0)\nexport default function main() {\n  return gone;\n}\n";
+    let main = "import { main as handle } from \"pr-handling\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {\n  return handle;\n}\n";
+    let diags = crate::program_fixture::with_target(main.into(), target.into()).check();
+    let text = "`@pr-handling/main` hands off to `@./gone`: cannot find function `@./gone`";
+    assert!(has(&diags["main"], Severity::Error, text), "{:?}", diags["main"]);
+}
+
+#[test]
 fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_missing_type() {
     let home = std::env::temp_dir().join(format!("rein-core-struct-errors-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
@@ -1702,7 +1711,7 @@ fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_mi
     });
     let in_program = p.program_struct("main", "owner", "note").err().map(|e| e.to_string());
     let missing = p.program_struct("main", "owner", "gone").err().map(|e| e.to_string());
-    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: cannot find struct `@owner/note`;")), "{in_program:?}");
+    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: ") && e.ends_with("(in `note.struct.rein`)")), "{in_program:?}");
     assert!(missing.as_deref().is_some_and(|e| e.starts_with("program `owner` has no type `owner/gone.struct`;")), "{missing:?}");
 }
 

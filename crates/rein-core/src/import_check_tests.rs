@@ -96,6 +96,34 @@ fn struct_import_must_name_the_declared_struct() {
     );
 }
 
+/// The errors of `main`, which imports `Message` from `./message.struct`, when that file holds `source`.
+fn errors_of_struct_file(source: &str, param: &str) -> Vec<String> {
+    let main = format!(
+        "import {{ Message }} from \"./message.struct\";\n/** Entry. */\n@timeout(0)\nexport default function main({param}) {{\n  return `x`;\n}}\n"
+    );
+    let diags = project_of(&[("message.struct", source), ("main", &main)]).check();
+    let errors = diags["main"].iter().filter(|d| d.severity == Severity::Error);
+    errors.map(|d| d.message.clone()).collect()
+}
+
+#[test]
+fn struct_import_of_a_file_that_does_not_give_a_struct_says_why() {
+    let broken = "/** A message. */\nexport default interface Message {\n  opening string;\n}\n";
+    let cause = crate::parser::parse(broken).1[0].message.clone();
+    let cases = [
+        (broken, format!("{cause} (in `message.struct.rein`)")),
+        (FIX, "`message.struct.rein` has no `export default interface`".to_string()),
+    ];
+    for (source, reason) in cases {
+        // Used as a parameter type, the struct is also bound when the project loads, so both paths must agree.
+        for param in ["", "{ opening }: Message"] {
+            let errors = errors_of_struct_file(source, param);
+            assert!(errors.contains(&reason), "{param:?}: {errors:?}");
+            assert!(!errors.iter().any(|e| e.contains("cannot find struct")), "{param:?}: {errors:?}");
+        }
+    }
+}
+
 #[test]
 fn struct_import_with_the_declared_name_is_clean() {
     let project = project_of(&[
