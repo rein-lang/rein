@@ -1174,6 +1174,17 @@ fn argument_that_is_not_a_string_input_is_an_error() {
 }
 
 #[test]
+fn a_boolean_literal_is_not_a_string_argument() {
+    for literal in ["true", "false"] {
+        let message = format!("`{literal}` is not a string input");
+        // A `string` parameter, then a template argument.
+        for body in [format!("return @./merge(pr={literal});"), format!("return @./tpl(a={literal}, b=`b`);")] {
+            expect_diag(&with_pr(&body), Severity::Error, &message);
+        }
+    }
+}
+
+#[test]
 fn template_call_accepts_a_string_input_as_an_argument() {
     // `./tpl` takes two `string` parameters.
     clean(&with_pr("return @./tpl(a=pr, b=`b`);"));
