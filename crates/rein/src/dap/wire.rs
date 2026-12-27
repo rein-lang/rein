@@ -16,7 +16,8 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
         if line.is_empty() {
             break;
         }
-        if let Some(value) = line.strip_prefix("Content-Length:") {
+        // Found anywhere in the line: after a message with no header, its body runs into the next header.
+        if let Some((_, value)) = line.split_once("Content-Length:") {
             length = value.trim().parse::<usize>().ok();
         }
     }

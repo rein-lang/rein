@@ -381,3 +381,41 @@ fn scopes_show_inputs_answers_and_the_current_step() {
         "{current:?}"
     );
 }
+
+#[test]
+fn no_debug_ignores_stop_on_entry() {
+    let mut session = started(json!({"noDebug": true, "stopOnEntry": true}));
+    let out = session.handle(&request("configurationDone", json!({})));
+    assert_eq!(asked(&out), "main.draft");
+}
+
+#[test]
+fn configuration_done_before_launch_starts_the_walk_at_launch() {
+    let mut session = Session::default();
+    session.handle(&request("configurationDone", json!({})));
+    let out = session.handle(&request("launch", json!({"program": example("main.rein"), "inputs": {"pr": "p"}})));
+    assert_eq!(out[0]["command"], "launch");
+    assert_eq!(asked(&out), "main.draft");
+}
+
+#[test]
+fn a_step_stop_asks_its_question() {
+    let mut session = started(json!({"stopOnEntry": true}));
+    session.handle(&request("configurationDone", json!({})));
+    session.handle(&request("next", json!({"threadId": 1})));
+    let out = answer(&mut session, "main.draft", "no");
+    assert_eq!(events(&out, "stopped")[0]["body"]["reason"], "step");
+    assert_eq!(asked(&out), "main.task");
+}
+
+#[test]
+fn a_breakpoint_on_a_line_that_never_stops_is_not_verified() {
+    let mut session = Session::default();
+    let line = line_with("main.rein", "switch (task)");
+    let out = session.handle(&request(
+        "setBreakpoints",
+        json!({"source": {"path": example("main.rein")}, "breakpoints": [{"line": line}, {"line": 1}]}),
+    ));
+    let verified: Vec<bool> = out[0]["body"]["breakpoints"].as_array().unwrap().iter().map(|b| b["verified"].as_bool().unwrap()).collect();
+    assert_eq!(verified, [true, false]);
+}

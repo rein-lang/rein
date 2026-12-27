@@ -3,6 +3,10 @@
 //! gives its text, and where a function hands off. Each falls back to the function's first line when no
 //! statement matches.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
 use rein_core::ast::{walk_stmts, walk_vars, Awaited, Binding, Expr, Piece, ReturnValue, Stmt};
 use rein_core::diagnostic::line_col;
 use rein_core::project::{Project, SourceFile};
@@ -123,6 +127,25 @@ pub fn handoff(project: &Project, caller: &str, callee: &str) -> usize {
         }
     });
     passed.map_or_else(|| header(sf), |offset| line_of(sf, offset))
+}
+
+/// Every line of the file at `path` where a walk can stop: the header, where each input is first tested, and each
+/// request and return. `None` when the file cannot be read as a function.
+pub fn stoppable(path: &Path) -> Option<BTreeSet<usize>> {
+    let text = fs::read_to_string(path).ok()?;
+    let project = Project::from_sources(path.parent()?.to_path_buf(), vec![(path.to_path_buf(), text)]);
+    let (_, sf) = project.functions().next()?;
+    let mut lines = BTreeSet::from([header(sf)]);
+    lines.extend(sf.function.inputs.iter().map(|i| question(sf, &i.name.value)));
+    walk_stmts(&sf.function.body, &mut |s| {
+        let span = match s {
+            Stmt::Request { span, .. } => span,
+            Stmt::Return(r) => &r.span,
+            _ => return,
+        };
+        lines.insert(line_of(sf, span.start));
+    });
+    Some(lines)
 }
 
 /// Whether a condition tests the parameter `name`.

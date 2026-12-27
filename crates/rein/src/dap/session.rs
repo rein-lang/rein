@@ -90,6 +90,8 @@ pub struct Session {
     no_debug: bool,
     breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     waiting: Option<Waiting>,
+    /// Whether `configurationDone` came before `launch`, so `launch` starts the walk.
+    configured: bool,
     frames: Vec<Frame>,
     /// The variables of the `Current step` scope.
     current: Vec<(String, String)>,
@@ -113,7 +115,12 @@ impl Session {
                 self.out.push(event);
             }
             "launch" => match self.launch(&args) {
-                Ok(()) => self.reply(request, json!({})),
+                Ok(()) => {
+                    self.reply(request, json!({}));
+                    if self.configured {
+                        self.start();
+                    }
+                }
                 Err(message) => self.refuse(request, message),
             },
             "setBreakpoints" => {
@@ -122,12 +129,11 @@ impl Session {
             }
             "configurationDone" => {
                 self.reply(request, json!({}));
-                let mode = if self.stop_on_entry {
-                    Mode::Entry
+                if self.project.is_some() {
+                    self.start();
                 } else {
-                    Mode::Continue
-                };
-                self.resume(mode, false);
+                    self.configured = true;
+                }
             }
             "threads" => self.reply(
                 request,
@@ -174,6 +180,20 @@ impl Session {
         std::mem::take(&mut self.out)
     }
 
+    /// The failed response to a message that cannot be read.
+    pub fn reject(&mut self, message: impl Into<String>) -> Value {
+        self.sender.fail(&Value::Null, message)
+    }
+
+    fn start(&mut self) {
+        let mode = if self.stop_on_entry {
+            Mode::Entry
+        } else {
+            Mode::Continue
+        };
+        self.resume(mode, false);
+    }
+
     fn reply(&mut self, request: &Value, body: Value) {
         let message = self.sender.ok(request, body);
         self.out.push(message);
@@ -206,6 +226,8 @@ impl Session {
             .get("noDebug")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // Without the debugger there is no entry stop, and an entry walk would wait for one.
+        self.stop_on_entry &= !self.no_debug;
         self.project = Some(Rc::new(project));
         self.seen = 1;
         Ok(())
@@ -228,9 +250,14 @@ impl Session {
             .unwrap_or_default();
         self.breakpoints
             .insert(canonical(Path::new(path)), lines.iter().copied().collect());
+        // `None` when the file cannot be read as a function. Then no line is refused.
+        let stoppable = lines::stoppable(Path::new(path));
         let verified: Vec<Value> = lines
             .iter()
-            .map(|line| json!({"verified": true, "line": line}))
+            .map(|line| {
+                let verified = stoppable.as_ref().is_none_or(|s| s.contains(line));
+                json!({"verified": verified, "line": line})
+            })
             .collect();
         json!({"breakpoints": verified})
     }
@@ -433,11 +460,11 @@ impl Session {
         };
         if hit {
             self.stop("breakpoint");
-        } else if mode != Mode::Continue && !skip {
-            self.stop(if mode == Mode::Entry { "entry" } else { "step" });
+        } else if mode == Mode::Entry && !skip {
+            self.stop("entry");
         } else {
             if !skip {
-                self.stop("pause");
+                self.stop(if mode == Mode::Next { "step" } else { "pause" });
             }
             let ask = self.sender.event("rein/ask", at.body);
             self.out.push(ask);

@@ -101,3 +101,14 @@ fn scripted_session_runs_pr_handling_to_its_instruction() {
     assert_eq!(log.last().unwrap()["command"], "disconnect");
     assert!(log.iter().any(|m| m["event"] == "terminated"));
 }
+
+#[test]
+fn a_message_that_cannot_be_read_is_refused_and_the_session_goes_on() {
+    let mut script = b"Content-Length: 3\r\n\r\nno!X-Other: 1\r\n\r\n{}".to_vec();
+    script.extend(framed(&[request(1, "threads", json!({}))]));
+    let mut out = Vec::new();
+    assert_eq!(run(io::Cursor::new(script), &mut out), 0);
+    let log = read_all(&out);
+    let results: Vec<bool> = log.iter().map(|m| m["success"].as_bool().unwrap()).collect();
+    assert_eq!(results, [false, false, true], "{log:?}");
+}

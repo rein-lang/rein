@@ -30,6 +30,13 @@ pub fn run(mut input: impl BufRead, mut output: impl Write) -> u8 {
                 }
             }
             Ok(None) => return 0,
+            // A message that cannot be read is refused. The session goes on.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                if let Err(e) = wire::write(&mut output, &session.reject(e.to_string())) {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            }
             Err(e) => {
                 eprintln!("error: {e}");
                 return 1;
