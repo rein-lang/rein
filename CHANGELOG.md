@@ -2,6 +2,12 @@
 
 All notable changes to rein are listed here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `--timeout` and `REIN_TIMEOUT` replace the `@timeout` of `main`. Before, the `@timeout` of `main` still ended the run, also with `--timeout 0` (#390).
+
 ## [0.1.40] - 2026-12-23
 
 ### Changed

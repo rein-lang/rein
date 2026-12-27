@@ -158,6 +158,11 @@ fn binding(project: &Project, entry: &str, answers: &Answers, step: &StepRespons
         if owner.contains(CALL) && waiting != owner && !waiting.starts_with(&format!("{owner}.")) {
             continue;
         }
+        // The entry's `@timeout` is the default of the run budget (see `run_limit`). `--timeout` and `REIN_TIMEOUT`
+        // replace it, so it must not bind a second time as a function budget.
+        if owner == entry {
+            continue;
+        }
         let function = owner.rsplit_once(CALL).map_or(owner.as_str(), |(_, f)| f);
         let Some(limit) = project.get(function).and_then(|sf| sf.function.timeout.as_ref()).and_then(budget_ms) else {
             continue;

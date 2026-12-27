@@ -12,6 +12,18 @@ fn waiting(main_budget: &str) -> Project {
     Project::from_sources(PathBuf::from("/p"), vec![(PathBuf::from("/p/main.rein"), src)])
 }
 
+/// A `main` with no limit that calls `child`, which has `child_budget` and waits on a request.
+fn calling(child_budget: &str) -> Project {
+    let main = "/** Start. */\n@timeout(0)\nexport default function main() {\n  return @./child;\n}\n";
+    let child = format!(
+        "/** Ask. */\n@timeout({child_budget})\nexport default async function child() {{\n  /** Ok? */\n  const ok: boolean = await request(`Ask`);\n  if (ok) {{\n    return `ok`;\n  }}\n  return `no`;\n}}\n"
+    );
+    Project::from_sources(
+        PathBuf::from("/p"),
+        vec![(PathBuf::from("/p/main.rein"), main.to_string()), (PathBuf::from("/p/child.rein"), child)],
+    )
+}
+
 fn step_of(project: &Project, answers: &Answers) -> StepResponse {
     let req = StepRequest {
         version: PROTOCOL_VERSION,
@@ -60,16 +72,16 @@ fn request_budget_starts_when_the_request_is_first_returned() {
 
 #[test]
 fn function_budget_starts_at_the_first_step_that_enters_it() {
-    let project = waiting("\"2s\"");
+    let project = calling("\"2s\"");
     let answers = Answers::new();
     let first = step_of(&project, &answers);
-    // No run limit: only the function budget of `main` binds. It starts at 10000, so it ends at 12000.
+    // No run limit: only the function budget of `child` binds. It starts at 10000, so it ends at 12000.
     let mut clock = Clock::start(0, None);
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 10_000).is_none());
-    assert_eq!(clock.starts.get("fn:main"), Some(&10_000));
+    assert_eq!(clock.starts.get("fn:child"), Some(&10_000));
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 12_000).expect("timed out");
     let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
-    assert_eq!(budget.as_deref(), Some("function main"));
+    assert_eq!(budget.as_deref(), Some("function child"));
 }
 
 #[test]
@@ -88,7 +100,7 @@ fn an_earlier_run_deadline_still_fires_inside_a_longer_request_budget() {
 #[test]
 fn the_earliest_deadline_is_the_one_that_fires() {
     // The function budget is 1s but the run allows 10s: the function fires first, and the run's limit is not named.
-    let project = waiting("\"1s\"");
+    let project = calling("\"1s\"");
     let answers = Answers::new();
     let first = step_of(&project, &answers);
     let mut clock = Clock::start(0, Some(10_000));
@@ -96,7 +108,21 @@ fn the_earliest_deadline_is_the_one_that_fires() {
     assert!(enforce(&project, "main", &answers, &first, &mut clock, "run r", 0).is_none());
     let timeout = enforce(&project, "main", &answers, &first, &mut clock, "run r", 1_000).expect("timed out");
     let StepResponse::Error { budget, .. } = timeout else { panic!("not an error") };
-    assert_eq!(budget.as_deref(), Some("function main"));
+    assert_eq!(budget.as_deref(), Some("function child"));
+}
+
+#[test]
+fn the_run_budget_replaces_the_timeout_of_main() {
+    // `--timeout 0` gives no run limit, and `--timeout 1h` a longer one. The 1s of `main` binds neither.
+    let project = waiting("\"1s\"");
+    let answers = Answers::new();
+    let first = step_of(&project, &answers);
+    let mut open = Clock::start(0, None);
+    assert!(enforce(&project, "main", &answers, &first, &mut open, "run r", 0).is_none());
+    assert_eq!(next_deadline(&project, "main", &answers, &first, &mut open, 0), Some(3_000));
+    let mut long = Clock::start(0, Some(3_600_000));
+    assert!(enforce(&project, "main", &answers, &first, &mut long, "run r", 0).is_none());
+    assert!(enforce(&project, "main", &answers, &first, &mut long, "run r", 2_000).is_none());
 }
 
 #[test]
