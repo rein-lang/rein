@@ -754,7 +754,7 @@ pub fn key_parts(key: &str) -> Option<(&str, &str)> {
 }
 
 /// The function part of an owner: `fn` for `fn#2`, the visit that a later entry of `fn` in one call gets.
-fn bare_function(owner: &str) -> &str {
+pub(crate) fn bare_function(owner: &str) -> &str {
     owner.rsplit_once('#').filter(|(_, n)| n.parse::<usize>().is_ok()).map_or(owner, |(f, _)| f)
 }
 

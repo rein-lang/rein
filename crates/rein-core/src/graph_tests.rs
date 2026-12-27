@@ -298,3 +298,26 @@ fn const_is_a_condition_labelled_by_its_doc() {
         .iter()
         .any(|n| n.label == "Not ready?\nwaiting: boolean" && n.kind == NodeKind::Condition));
 }
+
+#[test]
+fn walk_marks_the_later_visit_of_a_retry_cycle() {
+    let p = project(&[
+        ("main.rein", "import { retry } from \"./retry\";\n\n/** Main. */\n@timeout(0)\nexport default async function main() {\n  /** Again? */\n  const again: boolean = await request(`x`);\n  if (again) {\n    return retry;\n  }\n  return `done`;\n}\n"),
+        ("retry.rein", "import { main } from \"./main\";\n\n/** Retry. */\nexport default function retry() {\n  return main;\n}\n"),
+    ]);
+    let mut req = crate::step::StepRequest {
+        version: crate::step::PROTOCOL_VERSION,
+        entry: "main".into(),
+        answers: Default::default(),
+        flow: None,
+        inputs: Default::default(),
+        walk: false,
+    };
+    req.answers.insert("main.again".into(), "yes".into());
+    req.answers.insert("main#2.again".into(), "no".into());
+    let response = crate::step::step(&p, &req);
+    assert!(matches!(response, StepResponse::Done { .. }), "{response:?}");
+    let g = walk(&p, "main", &response);
+    let current = g.current.expect("current").node;
+    assert_eq!(g.nodes.iter().find(|n| n.id == current).unwrap().label, "done");
+}
