@@ -4,7 +4,7 @@ use crate::ast::{
     Arg, Awaited, Call, Callee, Case, DocBlock, Expr, Function, Import, Input, InputType, Param, Piece, ReturnValue, Spanned,
     Stmt, Struct, StructParam, StructRef, TemplateLit, Value,
 };
-use crate::diagnostic::{Diagnostic, Span, MISSING_FUNCTION_CODE};
+use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
 use crate::formats::Format;
 use crate::doc::parse_doc;
 use crate::imports;
@@ -15,13 +15,18 @@ use crate::schema_types::FormatType;
 /// Parses one function file. Stops at the first error and returns the
 /// tree built so far, plus that one error.
 pub fn parse(src: &str) -> (Function, Vec<Diagnostic>) {
+    parse_file(src, false)
+}
+
+/// Parses a file. `struct_file` says it is a `.struct.rein` file.
+pub fn parse_file(src: &str, struct_file: bool) -> (Function, Vec<Diagnostic>) {
     let mut f = Function::default();
     let toks = match lex(src) {
         Ok(toks) => toks,
         Err(d) => return (f, vec![d]),
     };
     let local_types = interface_names(&toks);
-    let mut p = Parser { toks, pos: 0, imports: Vec::new(), items: false, local_types };
+    let mut p = Parser { toks, pos: 0, imports: Vec::new(), items: false, local_types, struct_file };
     let diags = match p.file(&mut f) {
         Ok(()) => vec![],
         Err(d) => vec![d],
@@ -39,6 +44,8 @@ struct Parser {
     items: bool,
     /// The names of the file's `interface`s, found before parsing, so a use can come before its declaration.
     local_types: HashSet<String>,
+    /// True for a `.struct.rein` file, which holds one `export default interface` and no function.
+    struct_file: bool,
 }
 
 /// The names that follow an `interface` keyword anywhere in the file.
@@ -63,6 +70,7 @@ const ONE_TIMEOUT: &str = "a function has one `@timeout`";
 const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
 const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
 const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
+
 fn no_default(span: Span) -> Diagnostic {
     Diagnostic::error(span, "Rein has no `default`; add a `case` for every member")
 }
@@ -236,7 +244,7 @@ impl Parser {
                         ),
                     ));
                 }
-                _ if f.exported_struct().is_some() => {
+                _ if self.struct_file && f.exported_struct().is_some() => {
                     return Err(Diagnostic::error(
                         self.span(),
                         format!(
@@ -246,8 +254,11 @@ impl Parser {
                     ));
                 }
                 _ => {
-                    let mut d = self.unexpected("`export default function`");
-                    d.code = Some(MISSING_FUNCTION_CODE);
+                    let expected = if self.struct_file { "`export default interface`" } else { "`export default function`" };
+                    let mut d = self.unexpected(expected);
+                    if *self.peek() == Tok::Eof {
+                        d.code = Some(MISSING_EXPORT_CODE);
+                    }
                     return Err(d);
                 }
             }
@@ -350,11 +361,12 @@ impl Parser {
             f.description = Some(doc.description.clone());
             f.doc = Some(doc);
         }
-        if self.is_word("async") {
+        if self.is_word("async") && (!self.struct_file || *self.next_tok() == Tok::Function) {
             f.async_span = Some(self.bump());
             f.is_async = true;
         }
-        self.expect(Tok::Function, "`function` or `interface`")?;
+        let expected = if self.struct_file && !f.is_async { "`interface`" } else { "`function`" };
+        self.expect(Tok::Function, expected)?;
         let name = self.ident("function name")?;
         f.header = export.to(name.span);
         f.name = Some(name);

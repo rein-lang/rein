@@ -11,11 +11,11 @@ use crate::ast::{
     ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
-use crate::diagnostic::{Diagnostic, Span, MISSING_FUNCTION_CODE};
+use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
 use crate::imports::{path_error, program_type_path};
-use crate::parser::parse;
+use crate::parser::parse_file;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
@@ -185,7 +185,7 @@ impl Project {
             let Some(name) = name_under(&root, &path) else { continue };
             let (text, function, parse_diagnostics) = match read {
                 Ok(text) => {
-                    let (function, parse_diagnostics) = parse(&text);
+                    let (function, parse_diagnostics) = parse_file(&text, is_struct(&name));
                     (text, function, parse_diagnostics)
                 }
                 Err(e) => (
@@ -325,10 +325,10 @@ impl Project {
     fn local_struct(&self, from: &str, source: &str, written: &str) -> Result<(String, &Struct), StructError> {
         let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
         let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: written.into(), file: file.clone() })?;
-        // The parse error that only says the file has no export is no cause: the file need not have a function.
+        // The parse error of a file that ends with no export is no cause. Any other parse error is the cause.
         let s = sf.function.exported_struct().ok_or_else(|| StructError::NoExport {
             file: file.clone(),
-            cause: sf.parse_diagnostics.first().filter(|d| d.code != Some(MISSING_FUNCTION_CODE)).map(|d| d.message.clone()),
+            cause: sf.parse_diagnostics.first().filter(|d| d.code != Some(MISSING_EXPORT_CODE)).map(|d| d.message.clone()),
         })?;
         Ok((file, s))
     }
@@ -710,7 +710,8 @@ impl Project {
                 }
             }
         }
-        out.dedup();
+        let mut seen = BTreeSet::new();
+        out.retain(|d| seen.insert(d.message.clone()));
         out
     }
 

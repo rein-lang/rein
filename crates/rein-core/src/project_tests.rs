@@ -1813,9 +1813,11 @@ fn a_linked_program_reports_each_fault_in_the_structs_it_uses() {
     let with_gone = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: @./gone = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
     let with_nope = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: Nope = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
     let garbage = "/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\ngarbage here\n";
+    let stray_first = "garbage here\n/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\n";
     let schema = "import { Findings } from \"./gone.schema\";\n\n/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: Findings;\n}\n";
     let rows = [
         (with_msg, Some(garbage), "`@pp/msg.struct`: expected end of file, found name `garbage`; a struct file holds one `export default interface`"),
+        (with_msg, Some(stray_first), "expected `export default interface`, found name `garbage`"),
         (with_msg, Some(schema), "cannot find schema `./gone.schema`"),
         (with_gone, None, "`@pp/a`: cannot find struct"),
         (with_nope, None, "`@pp/a`: "),
@@ -1833,15 +1835,16 @@ fn a_linked_program_reports_each_fault_in_the_structs_it_uses() {
 }
 
 #[test]
-fn two_answers_with_the_same_missing_program_struct_give_one_error() {
+fn three_answers_with_two_missing_program_structs_give_one_error_per_name() {
     let app = app_calling("pp");
     let entry = "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n";
-    let two_gone = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: @./gone = await request(`Give the message.`);\n  /** Which other message? */\n  const n: @./gone = await request(`Give the other message.`);\n  return `Do ${m.x} and ${n.x}.`;\n}\n";
-    let files = [("app/main.rein", app.as_str()), ("pp/main.rein", entry), ("pp/a.rein", two_gone)];
-    let (p, _folder) = linked_app("two-gone", &files);
+    let three_gone = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: @./gone = await request(`Give the message.`);\n  /** Which other message? */\n  const n: @./gone2 = await request(`Give the other message.`);\n  /** Which last message? */\n  const o: @./gone = await request(`Give the last message.`);\n  return `Do ${m.x} and ${n.x} and ${o.x}.`;\n}\n";
+    let files = [("app/main.rein", app.as_str()), ("pp/main.rein", entry), ("pp/a.rein", three_gone)];
+    let (p, _folder) = linked_app("three-gone", &files);
     let errors = app_errors(&p);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("cannot find struct"), "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors.iter().filter(|e| e.contains("cannot find struct") && e.contains("gone2")).count(), 1, "{errors:?}");
+    assert_eq!(errors.iter().filter(|e| e.contains("cannot find struct") && !e.contains("gone2")).count(), 1, "{errors:?}");
 }
 
 #[test]

@@ -112,8 +112,10 @@ fn struct_import_of_a_file_that_does_not_give_a_struct_says_why() {
     let not_exported = "/** A message. */\ninterface Message {\n  /** Opening? */\n  opening: string;\n}\n";
     let no_export = "`message.struct.rein` has no `export default interface`; \
                      write `export default interface Name { ... }` in it";
+    let stray_first = "garbage here\n/** A message. */\nexport default interface Message {\n  /** Opening? */\n  opening: string;\n}\n";
     let cases = [
         (broken, "`message.struct.rein` has no valid `export default interface`: expected `:`, found name `string`"),
+        (stray_first, "`message.struct.rein` has no valid `export default interface`: expected `export default interface`, found name `garbage`"),
         (not_exported, no_export),
         ("", no_export),
         (FIX, no_export),
@@ -133,7 +135,7 @@ fn a_struct_file_that_exports_a_struct_names_the_expected_keywords() {
     let source = "/** A message. */\nexport default struct Message {\n  /** Opening? */\n  opening: string;\n}\n";
     for param in ["", "{ opening }: Message"] {
         let errors = errors_of_struct_file(source, param);
-        assert!(errors.iter().any(|e| e.contains("expected `function` or `interface`, found name `struct`")), "{param:?}: {errors:?}");
+        assert!(errors.iter().any(|e| e.contains("expected `interface`, found name `struct`")), "{param:?}: {errors:?}");
     }
 }
 

@@ -263,17 +263,48 @@ fn one_function_per_file() {
 #[test]
 fn stray_text_after_a_struct_interface_names_the_struct_file_rule() {
     let src = "/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\ngarbage here\n";
+    let (_, diags) = parse_file(src, true);
+    assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(
-        one_error(src),
+        diags[0].message,
         "expected end of file, found name `garbage`; a struct file holds one `export default interface`"
     );
 }
 
 #[test]
-fn a_file_with_no_export_has_the_missing_function_code() {
-    let (_, diags) = parse("const x = 1;\n");
+fn an_empty_file_has_the_missing_export_code_for_both_kinds() {
+    let (_, diags) = parse_file("", false);
     assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code, Some(crate::diagnostic::MISSING_FUNCTION_CODE));
+    assert_eq!(diags[0].code, Some(crate::diagnostic::MISSING_EXPORT_CODE));
+    assert_eq!(diags[0].message, "expected `export default function`, found end of file");
+    let (_, diags) = parse_file("", true);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code, Some(crate::diagnostic::MISSING_EXPORT_CODE));
+    assert_eq!(diags[0].message, "expected `export default interface`, found end of file");
+}
+
+#[test]
+fn garbage_has_no_missing_export_code_for_both_kinds() {
+    for struct_file in [false, true] {
+        let (_, diags) = parse_file("garbage here", struct_file);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, None, "{diags:?}");
+    }
+}
+
+#[test]
+fn a_function_file_with_an_interface_then_a_function_names_the_function_rule() {
+    let src = "/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\nfunction main() {}\n";
+    assert_eq!(one_error(src), "expected `export default function`, found `function`");
+}
+
+#[test]
+fn async_before_interface_names_the_keyword_for_each_kind() {
+    let src = "/** A message. */\nexport default async interface Msg {\n  /** The text. */\n  x: string;\n}\n";
+    let (_, diags) = parse_file(src, true);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].message, "expected `interface`, found name `async`");
+    assert_eq!(one_error(src), "expected `function`, found name `interface`");
 }
 
 #[test]
