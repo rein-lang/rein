@@ -261,6 +261,22 @@ fn one_function_per_file() {
 }
 
 #[test]
+fn stray_text_after_a_struct_interface_names_the_struct_file_rule() {
+    let src = "/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\ngarbage here\n";
+    assert_eq!(
+        one_error(src),
+        "expected end of file, found name `garbage`; a struct file holds one `export default interface`"
+    );
+}
+
+#[test]
+fn a_file_with_no_export_has_the_missing_function_code() {
+    let (_, diags) = parse("const x = 1;\n");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].code, Some(crate::diagnostic::MISSING_FUNCTION_CODE));
+}
+
+#[test]
 fn loops_and_variables_have_helpful_errors() {
     let head = "/** d */\nexport default function f(a: boolean) {\n";
     assert_eq!(

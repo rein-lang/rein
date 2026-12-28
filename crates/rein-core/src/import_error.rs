@@ -22,6 +22,10 @@ pub enum ImportTypeError {
     Lookup(String),
     /// Function `from`, such as `@gone/main`, of program `program` has the error `reason`, which the program must fix.
     BrokenProgram { program: String, from: String, reason: String },
+    /// Function `from` hands off to the program function `target`, which has the error `reason`.
+    HandOff { from: String, target: String, reason: String },
+    /// Function `from` imports the type at `path` from another program, which has the error `reason`.
+    ImportedType { from: String, path: String, reason: String },
 }
 
 impl std::fmt::Display for ImportTypeError {
@@ -52,6 +56,8 @@ impl std::fmt::Display for ImportTypeError {
                 "program `{program}` has an error in `{from}`: {reason}; \
                  fix it in that program, or install a version of `{program}` that has the fix"
             ),
+            Self::HandOff { from, target, reason } => write!(f, "`{from}` hands off to `@{target}`: {reason}"),
+            Self::ImportedType { from, path, reason } => write!(f, "`{from}` imports `{path}`: {reason}"),
         }
     }
 }

@@ -129,6 +129,15 @@ fn struct_import_of_a_file_that_does_not_give_a_struct_says_why() {
 }
 
 #[test]
+fn a_struct_file_that_exports_a_struct_names_the_expected_keywords() {
+    let source = "/** A message. */\nexport default struct Message {\n  /** Opening? */\n  opening: string;\n}\n";
+    for param in ["", "{ opening }: Message"] {
+        let errors = errors_of_struct_file(source, param);
+        assert!(errors.iter().any(|e| e.contains("expected `function` or `interface`, found name `struct`")), "{param:?}: {errors:?}");
+    }
+}
+
+#[test]
 fn struct_import_with_the_declared_name_is_clean() {
     let project = project_of(&[
         ("message.struct", "/** A message. */\nexport default interface Message {\n  /** Opening? */\n  opening: string;\n}\n"),

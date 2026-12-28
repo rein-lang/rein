@@ -38,6 +38,18 @@ fn a_broken_program_names_the_program_the_file_and_the_fix() {
 }
 
 #[test]
+fn a_hand_off_error_names_the_function_and_the_target() {
+    let e = ImportTypeError::HandOff { from: "@owner/main".into(), target: "other/main".into(), reason: "cannot find function".into() };
+    assert_eq!(e.to_string(), "`@owner/main` hands off to `@other/main`: cannot find function");
+}
+
+#[test]
+fn an_imported_type_error_names_the_file_and_the_path() {
+    let e = ImportTypeError::ImportedType { from: "@owner/main".into(), path: "third/note.struct".into(), reason: "cannot find struct".into() };
+    assert_eq!(e.to_string(), "`@owner/main` imports `third/note.struct`: cannot find struct");
+}
+
+#[test]
 fn a_missing_type_names_the_program_and_the_path() {
     let e = ImportTypeError::MissingType { program: "owner".into(), path: "owner/gone.schema".into() };
     assert!(e.to_string().starts_with("program `owner` has no type `owner/gone.schema`;"), "{e}");

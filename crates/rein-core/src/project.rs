@@ -11,11 +11,11 @@ use crate::ast::{
     ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, MISSING_FUNCTION_CODE};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
 use crate::imports::{path_error, program_type_path};
-use crate::parser::{is_missing_function, parse};
+use crate::parser::parse;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
@@ -328,7 +328,7 @@ impl Project {
         // The parse error that only says the file has no export is no cause: the file need not have a function.
         let s = sf.function.exported_struct().ok_or_else(|| StructError::NoExport {
             file: file.clone(),
-            cause: sf.parse_diagnostics.first().filter(|d| !is_missing_function(d)).map(|d| d.message.clone()),
+            cause: sf.parse_diagnostics.first().filter(|d| d.code != Some(MISSING_FUNCTION_CODE)).map(|d| d.message.clone()),
         })?;
         Ok((file, s))
     }
@@ -645,6 +645,7 @@ impl Project {
         queue.extend(self.struct_files(name, f).into_iter().filter(|s| s.starts_with('@')));
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
+        let error = |e: ImportTypeError| Diagnostic::error(Span::default(), e.to_string());
         while let Some(from) = queue.pop_front() {
             if !seen.insert(from.clone()) {
                 continue;
@@ -652,10 +653,7 @@ impl Project {
             let Some(sf) = self.get(&from) else { continue };
             let Some((program, path)) = from.strip_prefix('@').and_then(|rest| rest.split_once('/')) else { continue };
             let Some(linked) = self.linked(program) else { continue };
-            let broken = |reason: String| {
-                let error = ImportTypeError::BrokenProgram { program: program.into(), from: from.clone(), reason };
-                Diagnostic::error(Span::default(), error.to_string())
-            };
+            let broken = |reason: String| error(ImportTypeError::BrokenProgram { program: program.into(), from: from.clone(), reason });
             // A file with a syntax error has a partial tree, so only its error is reported, as in `check`. The checker
             // already reports the error of an entry that `name` itself refers to, so that entry is skipped here.
             if let Some(d) = sf.parse_diagnostics.first() {
@@ -669,7 +667,7 @@ impl Project {
                 match bindings.get(&key) {
                     Some(b) => queue.extend(bound_path(b).map(|t| self.qualify(&from, &t))),
                     None if is_program_key(&key) => out.extend(self.unresolved(&from, &key).map(|reason| {
-                        Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}"))
+                        error(ImportTypeError::HandOff { from: from.clone(), target: key.clone(), reason })
                     })),
                     None => out.extend(self.unresolved(&from, &key).map(&broken)),
                 }
@@ -696,9 +694,9 @@ impl Project {
                 // A type of a third program fails in that program. `from` only imports it, so it is not to blame.
                 let external = if is_function { is_program_key(import.reference()) } else { program_type_path(import.reference()).is_some() };
                 if external && is_function {
-                    out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
+                    out.push(error(ImportTypeError::HandOff { from: from.clone(), target: import.reference().into(), reason }));
                 } else if external {
-                    out.push(Diagnostic::error(Span::default(), format!("`{from}` imports `{}`: {reason}", import.path.value)));
+                    out.push(error(ImportTypeError::ImportedType { from: from.clone(), path: import.path.value.clone(), reason }));
                 } else {
                     out.push(broken(reason));
                 }
@@ -706,12 +704,13 @@ impl Project {
             queue.extend(self.struct_files(&from, &sf.function));
             for (r, reason) in unbound_structs(&sf.function) {
                 if matches!(r, StructRef::Ref(_)) && program_type_path(&r.name().value).is_some() {
-                    out.push(Diagnostic::error(Span::default(), format!("`{from}` imports `{}`: {reason}", r.name().value)));
+                    out.push(error(ImportTypeError::ImportedType { from: from.clone(), path: r.name().value.clone(), reason }));
                 } else {
                     out.push(broken(reason));
                 }
             }
         }
+        out.dedup();
         out
     }
 

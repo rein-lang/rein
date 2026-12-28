@@ -4,7 +4,7 @@ use crate::ast::{
     Arg, Awaited, Call, Callee, Case, DocBlock, Expr, Function, Import, Input, InputType, Param, Piece, ReturnValue, Spanned,
     Stmt, Struct, StructParam, StructRef, TemplateLit, Value,
 };
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, MISSING_FUNCTION_CODE};
 use crate::formats::Format;
 use crate::doc::parse_doc;
 use crate::imports;
@@ -63,14 +63,6 @@ const ONE_TIMEOUT: &str = "a function has one `@timeout`";
 const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
 const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
 const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
-/// What a function file must start with. A `.struct.rein` file need not have it.
-const FUNCTION_EXPECTED: &str = "`export default function`";
-
-/// Whether `d` says only that the file has no `export default function`. A `.struct.rein` file needs no such function.
-pub(crate) fn is_missing_function(d: &Diagnostic) -> bool {
-    d.message.starts_with(&format!("expected {FUNCTION_EXPECTED}, found "))
-}
-
 fn no_default(span: Span) -> Diagnostic {
     Diagnostic::error(span, "Rein has no `default`; add a `case` for every member")
 }
@@ -235,7 +227,6 @@ impl Parser {
             }
             match self.peek() {
                 Tok::Eof if f.name.is_some() || f.exported_struct().is_some() => break,
-                Tok::Eof => return Err(self.unexpected(FUNCTION_EXPECTED)),
                 _ if f.name.is_some() => {
                     return Err(Diagnostic::error(
                         self.span(),
@@ -245,7 +236,20 @@ impl Parser {
                         ),
                     ));
                 }
-                _ => return Err(self.unexpected(FUNCTION_EXPECTED)),
+                _ if f.exported_struct().is_some() => {
+                    return Err(Diagnostic::error(
+                        self.span(),
+                        format!(
+                            "expected end of file, found {}; a struct file holds one `export default interface`",
+                            self.peek().describe()
+                        ),
+                    ));
+                }
+                _ => {
+                    let mut d = self.unexpected("`export default function`");
+                    d.code = Some(MISSING_FUNCTION_CODE);
+                    return Err(d);
+                }
             }
         }
         // An inline struct parameter binds now. A `@./` struct binds when the project loads.
@@ -350,7 +354,7 @@ impl Parser {
             f.async_span = Some(self.bump());
             f.is_async = true;
         }
-        self.expect(Tok::Function, "`function`")?;
+        self.expect(Tok::Function, "`function` or `interface`")?;
         let name = self.ident("function name")?;
         f.header = export.to(name.span);
         f.name = Some(name);

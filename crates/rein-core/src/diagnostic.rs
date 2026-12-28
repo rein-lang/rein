@@ -33,6 +33,9 @@ pub enum Severity {
 /// The `code` of a deprecation warning. The language server shows it and links it to the docs.
 pub const DEPRECATED_CODE: &str = "deprecated-reference";
 
+/// The `code` of the parse error of a file with no `export default function`. A `.struct.rein` file needs no such function.
+pub const MISSING_FUNCTION_CODE: &str = "missing-function";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
