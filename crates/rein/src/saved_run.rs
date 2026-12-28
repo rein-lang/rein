@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use crate::cli::{exit_code, load_flow};
 use crate::run_log::Log;
+use crate::saved_run_error::SavedRunError;
 use crate::scopes;
 
 const ENDED: &str = "the run has ended; start a new one";
@@ -270,7 +271,9 @@ pub fn answer_asked(run: &str, value: String) -> (String, StepResponse) {
 
 /// Deletes a run, its file and its copy of the program.
 pub fn stop(run: &str) -> Result<(), String> {
-    fs::remove_file(file(run)?).map_err(|_| unknown(run))?;
+    let path = file(run)?;
+    fs::remove_file(path)
+        .map_err(|e| SavedRunError::from_run_file(run, e, |name, cause| SavedRunError::Unremovable { run: name, cause }))?;
     match fs::remove_dir_all(program_dir(run)?) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove the copy of run `{run}`: {e}")),
         _ => Ok(()),
@@ -283,12 +286,18 @@ pub const DEFAULT_LIMIT: usize = 20;
 /// The newest saved runs, newest started first, with the step each waits on and its program. Only the runs within
 /// `limit` are opened. A run within `limit` that does not open is an error entry in its place. The second value is
 /// a notice when runs were left out, else `None`.
-pub fn list(limit: usize) -> (Vec<Value>, Option<String>) {
-    let Ok(folder) = dir() else { return (Vec::new(), None) };
-    let Ok(entries) = fs::read_dir(folder) else { return (Vec::new(), None) };
-    let runs: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
+pub fn list(limit: usize) -> Result<(Vec<Value>, Option<String>), SavedRunError> {
+    let folder = dir().map_err(SavedRunError::NoStore)?;
+    let store = |e: io::Error| SavedRunError::Store { folder: folder.display().to_string(), cause: e.to_string() };
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
+        Err(e) => return Err(store(e)),
+    };
+    let names = entries.map(|entry| entry.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>().map_err(store)?;
+    let runs: Vec<String> = names
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
         .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
         .collect();
     let total = runs.len();
@@ -296,28 +305,39 @@ pub fn list(limit: usize) -> (Vec<Value>, Option<String>) {
     let left = total - shown.len();
     let next = limit.max(DEFAULT_LIMIT / 2).saturating_mul(2).min(total);
     let notice = (left > 0).then(|| match left {
-        1 => format!("1 older saved run is not shown; a higher limit shows it, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
-        _ => format!("{left} older saved runs are not shown; a higher limit shows them, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
+        1 => format!("1 older saved run is not shown; a higher limit shows more, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
+        _ => format!("{left} older saved runs are not shown; a higher limit shows more, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
     });
     let listed = shown
         .iter()
-        .map(|run| match open(run) {
-            Ok((mut saved, project)) => {
-                let next = evaluate(&project, &mut saved, now_ms());
-                let mut v = value(Some(run), &next, false);
-                v["program"] = saved.program.clone().into();
-                v["clock"] = deadline_json(&saved, now_ms());
-                v
-            }
-            Err(message) => value(Some(run), &invalid_request(message), false),
+        .filter_map(|run| {
+            let opened = match read(run) {
+                Ok(saved) => load_run(&saved).map(|project| (saved, project)),
+                // The run was stopped after the listing began, so it is left out.
+                Err(SavedRunError::Unknown(_)) => return None,
+                Err(e) => Err(e.to_string()),
+            };
+            Some(match opened {
+                Ok((mut saved, project)) => {
+                    let next = evaluate(&project, &mut saved, now_ms());
+                    let mut v = value(Some(run), &next, false);
+                    v["program"] = saved.program.clone().into();
+                    v["clock"] = deadline_json(&saved, now_ms());
+                    v
+                }
+                Err(message) => value(Some(run), &invalid_request(message), false),
+            })
         })
         .collect();
-    (listed, notice)
+    Ok((listed, notice))
 }
 
 /// Reads a `--limit` value: a whole number, 0 or more.
-pub fn parse_limit(text: &str) -> Result<usize, String> {
-    text.parse().map_err(|_| "must be a whole number, 0 or more".to_string())
+pub fn parse_limit(text: &str) -> Result<usize, SavedRunError> {
+    text.parse().map_err(|e: std::num::ParseIntError| match e.kind() {
+        std::num::IntErrorKind::PosOverflow => SavedRunError::LimitTooBig,
+        _ => SavedRunError::LimitNotWhole,
+    })
 }
 
 /// The step as JSON, with the run id added as `run`. Without `verbose`, the saved `answers` and the `trace` are left out.
@@ -479,12 +499,10 @@ fn load_run(saved: &Saved) -> Result<Project, String> {
     Ok(project)
 }
 
-fn read(run: &str) -> Result<Saved, String> {
-    let text = fs::read_to_string(file(run)?).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => unknown(run),
-        _ => format!("cannot read run `{run}`: {e}"),
-    })?;
-    serde_json::from_str(&text).map_err(|e| format!("cannot read run `{run}`: {e}"))
+fn read(run: &str) -> Result<Saved, SavedRunError> {
+    let text = fs::read_to_string(file(run)?)
+        .map_err(|e| SavedRunError::from_run_file(run, e, |name, cause| SavedRunError::Unreadable { run: name, cause }))?;
+    serde_json::from_str(&text).map_err(|e| SavedRunError::Corrupt { run: run.to_string(), cause: e.to_string() })
 }
 
 fn write(saved: &Saved) -> Result<(), String> {
@@ -573,8 +591,8 @@ fn make_folder(folder: &Path) -> Result<(), String> {
 }
 
 /// The file of a run id. Only letters, digits and `-` are allowed, so an id cannot leave the folder.
-fn file(run: &str) -> Result<PathBuf, String> {
-    Ok(dir()?.join(format!("{}.json", checked_id(run)?)))
+fn file(run: &str) -> Result<PathBuf, SavedRunError> {
+    Ok(dir().map_err(SavedRunError::NoStore)?.join(format!("{}.json", checked_id(run)?)))
 }
 
 /// The folder of a run's copy of the program. It is named without `.json`, so `list` skips it.
@@ -582,16 +600,12 @@ fn program_dir(run: &str) -> Result<PathBuf, String> {
     Ok(dir()?.join(format!("{}.program", checked_id(run)?)))
 }
 
-fn checked_id(run: &str) -> Result<&str, String> {
+fn checked_id(run: &str) -> Result<&str, SavedRunError> {
     let valid = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !valid {
-        return Err(format!("invalid run id `{run}`"));
+        return Err(SavedRunError::InvalidId(run.to_string()));
     }
     Ok(run)
-}
-
-fn unknown(run: &str) -> String {
-    format!("unknown run `{run}`; rein_list or `rein runs` shows the newest saved runs, and a higher limit (`rein runs --limit N`) shows older ones")
 }
 
 /// `REIN_SAVED_RUNS_DIR`, else `$XDG_STATE_HOME/rein/saved-runs`, else `~/.local/state/rein/saved-runs`.

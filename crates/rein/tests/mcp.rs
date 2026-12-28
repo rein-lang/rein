@@ -166,6 +166,20 @@ fn rein_list_takes_a_limit_and_shows_both_runs_without_one() {
 }
 
 #[test]
+fn rein_list_on_a_saved_runs_folder_that_is_a_file_is_an_mcp_error() {
+    let saved = saved_dir("store-file");
+    std::fs::write(&saved, "not a folder").unwrap();
+    let (mut server, mut client) = serve(&saved);
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {}}));
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("cannot read the saved runs in"), "{reply}");
+    drop(client);
+    server.wait().unwrap();
+}
+
+#[test]
 fn rein_answer_on_an_unknown_run_is_an_mcp_error() {
     let saved = saved_dir("unknown");
     let (mut server, mut client) = serve(&saved);

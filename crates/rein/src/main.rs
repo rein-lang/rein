@@ -15,6 +15,7 @@ mod packages;
 mod programs;
 mod run_log;
 mod saved_run;
+mod saved_run_error;
 mod scopes;
 mod stale_binary;
 mod store_swap;
@@ -282,14 +283,19 @@ fn main() -> ExitCode {
         Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
-        Command::Runs { limit } => {
-            let (runs, notice) = saved_run::list(limit);
-            println!("{}", serde_json::Value::Array(runs));
-            if let Some(notice) = notice {
-                eprintln!("notice: {notice}");
+        Command::Runs { limit } => match saved_run::list(limit) {
+            Ok((runs, notice)) => {
+                println!("{}", serde_json::Value::Array(runs));
+                if let Some(notice) = notice {
+                    eprintln!("notice: {notice}");
+                }
+                0
             }
-            0
-        }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),
         Command::Step { program, entry, root, flow, answer, input, stdin, timeout, clock, json } => {
             cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, clock, json })

@@ -439,7 +439,7 @@ fn a_notice_suggests_twice_the_limit_not_the_total() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap().as_array().unwrap().len(), 10, "{stdout}");
     assert!(
-        stderr.contains("notice: 15 older saved runs are not shown; a higher limit shows them, such as 20 (rein runs --limit 20, or the limit argument of rein_list). A high limit can be slow."),
+        stderr.contains("notice: 15 older saved runs are not shown; a higher limit shows more, such as 20 (rein runs --limit 20, or the limit argument of rein_list). A high limit can be slow."),
         "{stderr}"
     );
 }
@@ -470,4 +470,55 @@ fn runs_with_a_negative_limit_is_refused_with_a_plain_message() {
         assert_ne!(code, 0, "{args:?}: {stdout}");
         assert!(stderr.contains("must be a whole number, 0 or more"), "{args:?}: {stderr}");
     }
+}
+
+#[test]
+fn runs_with_a_limit_that_is_not_a_number_says_it_must_be_a_whole_number() {
+    let saved = scratch("limit-text");
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "x"]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.contains("must be a whole number, 0 or more"), "{stderr}");
+}
+
+#[test]
+fn runs_with_a_limit_too_big_for_a_count_says_or_less() {
+    let saved = scratch("limit-big");
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "99999999999999999999999"]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.contains("or less"), "{stderr}");
+}
+
+#[test]
+fn runs_in_a_saved_runs_folder_that_is_a_file_is_an_error() {
+    let saved = scratch("store-file");
+    std::fs::write(&saved, "not a folder").unwrap();
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs"]);
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("cannot read the saved runs in"), "{stderr}");
+}
+
+#[test]
+fn runs_in_a_saved_runs_folder_that_does_not_exist_is_an_empty_list() {
+    let saved = scratch("store-missing");
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed, serde_json::json!([]));
+}
+
+#[test]
+fn stop_of_a_run_file_that_is_a_folder_says_it_cannot_be_removed() {
+    let saved = scratch("stop-folder");
+    let run = start_pr(&saved);
+    // A folder in place of the run file: the name exists, but the file cannot be removed.
+    let file = saved.join(format!("{run}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_ne!(code, 0, "{stopped}");
+    let message = stopped["message"].as_str().unwrap_or_default();
+    assert!(message.contains("cannot remove run"), "{stopped}");
+    assert!(!message.contains("unknown run"), "{stopped}");
 }
