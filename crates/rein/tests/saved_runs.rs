@@ -11,18 +11,22 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Runs `rein` in the examples folder, with saved runs in `saved`.
-fn rein(saved: &Path, args: &[&str]) -> (i32, Value) {
+/// The `rein` command in the examples folder, with saved runs in `saved`.
+fn command(saved: &Path) -> Command {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
-    let out: Output = Command::new(env!("CARGO_BIN_EXE_rein"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rein"));
+    command
         .env("REIN_RUNS_DIR", "")
         .env("REIN_SAVED_RUNS_DIR", saved)
         .env("REIN_HOME", examples.join("no-user-programs"))
         .env("REIN_SYSTEM_DIRS", "")
-        .current_dir(&examples)
-        .args(args)
-        .output()
-        .unwrap();
+        .current_dir(&examples);
+    command
+}
+
+/// Runs `rein` in the examples folder, with saved runs in `saved`.
+fn rein(saved: &Path, args: &[&str]) -> (i32, Value) {
+    let out: Output = command(saved).args(args).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"));
     (out.status.code().unwrap_or(-1), value)
@@ -313,16 +317,20 @@ fn runs_with_a_limit_shows_only_the_newest_runs_newest_first() {
     assert_eq!(all[2]["run"], first.as_str(), "{all}");
 }
 
+/// Copies a saved run's file and program folder under a new id.
+fn copy_run(saved: &Path, from: &str, to: &str) {
+    std::fs::copy(saved.join(format!("{from}.json")), saved.join(format!("{to}.json"))).unwrap();
+    copy_dir(&saved.join(format!("{from}.program")), &saved.join(format!("{to}.program")));
+}
+
 #[test]
 fn runs_by_default_shows_the_newest_twenty_of_a_big_store() {
     let saved = scratch("big");
     let original = start_run(&saved);
-    // A copy of the run's file and program folder under a new id. Its time is far in the future, so it is newest.
+    // A copy of the run under a new id. Its time is far in the future, so it is newest.
     let base: u128 = 0x7000_0000_0000;
     for i in 0..100u128 {
-        let id = format!("run-{:x}-1-0", base + i);
-        std::fs::copy(saved.join(format!("{original}.json")), saved.join(format!("{id}.json"))).unwrap();
-        copy_dir(&saved.join(format!("{original}.program")), &saved.join(format!("{id}.program")));
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
     }
 
     let (code, listed) = rein(&saved, &["runs"]);
@@ -331,6 +339,38 @@ fn runs_by_default_shows_the_newest_twenty_of_a_big_store() {
     assert_eq!(runs.len(), 20, "{listed}");
     assert_eq!(runs[0]["run"], format!("run-{:x}-1-0", base + 99).as_str(), "{listed}");
     assert_eq!(runs[19]["run"], format!("run-{:x}-1-0", base + 80).as_str(), "{listed}");
+}
+
+// Each older run is a named pipe with no writer. Opening one blocks, so a listing that opens it never ends.
+#[cfg(unix)]
+#[test]
+fn runs_opens_only_the_newest_twenty_of_a_hundred_and_twenty_runs() {
+    let saved = scratch("open-newest");
+    let original = start_run(&saved);
+    // Nineteen copies under newer ids. With the original, the newest twenty are all openable.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..19u128 {
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
+    }
+    // A hundred older runs, each a named pipe. Their times are older than the original, so they are not in the newest twenty.
+    let pipes: Vec<PathBuf> = (1..=100u128).map(|i| saved.join(format!("run-{i:x}-1-0.json"))).collect();
+    let made = Command::new("mkfifo").args(&pipes).status().unwrap();
+    assert!(made.success(), "mkfifo failed");
+
+    let mut child = command(&saved).arg("runs").stdout(std::process::Stdio::null()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("`rein runs` did not end in 60 s: an older run was opened");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 20, "{listed}");
 }
 
 #[test]
