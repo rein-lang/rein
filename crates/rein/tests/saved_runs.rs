@@ -385,9 +385,52 @@ fn an_older_run_does_not_fill_the_place_of_a_newer_run_that_does_not_open() {
 
     let (code, listed) = rein(&saved, &["runs", "--limit", "2"]);
     assert_eq!(code, 0, "{listed}");
-    assert_eq!(listed.as_array().unwrap().len(), 0, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    for (entry, run) in listed.iter().zip([&newest, &middle]) {
+        assert_eq!(entry["kind"], "error", "{entry}");
+        assert_eq!(entry["run"], run.as_str(), "{entry}");
+        assert!(!entry["message"].as_str().unwrap_or_default().is_empty(), "{entry}");
+    }
 
     let (_, one_more) = rein(&saved, &["runs", "--limit", "3"]);
-    assert_eq!(one_more.as_array().unwrap().len(), 1, "{one_more}");
-    assert_eq!(one_more[0]["run"], older.as_str(), "{one_more}");
+    assert_eq!(one_more.as_array().unwrap().len(), 3, "{one_more}");
+    assert_eq!(one_more[2]["kind"], "question", "{one_more}");
+    assert_eq!(one_more[2]["run"], older.as_str(), "{one_more}");
+}
+
+/// Runs `rein` in the examples folder and returns its exit code, its stdout and its stderr.
+fn rein_streams(saved: &Path, args: &[&str]) -> (i32, String, String) {
+    let out: Output = command(saved).args(args).output().unwrap();
+    let code = out.status.code().unwrap_or(-1);
+    (code, String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn runs_with_a_limit_that_leaves_runs_out_writes_a_notice_to_stderr() {
+    let saved = scratch("notice");
+    for _ in 0..3 {
+        start_run(&saved);
+    }
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "1"]);
+    assert_eq!(code, 0, "{stderr}");
+    let listed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{stdout}");
+    assert!(stderr.contains("notice: 2 older saved runs are not shown"), "{stderr}");
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap().as_array().unwrap().len(), 3, "{stdout}");
+    assert!(!stderr.contains("not shown"), "{stderr}");
+}
+
+#[test]
+fn runs_with_a_negative_limit_is_refused_with_a_plain_message() {
+    let saved = scratch("negative-limit");
+    for args in [&["runs", "--limit", "-1"][..], &["runs", "--limit=-1"][..]] {
+        let (code, stdout, stderr) = rein_streams(&saved, args);
+        assert_ne!(code, 0, "{args:?}: {stdout}");
+        assert!(stderr.contains("must be a whole number, 0 or more"), "{args:?}: {stderr}");
+    }
 }

@@ -113,10 +113,10 @@ enum Command {
         run: String,
     },
     /// List the saved runs, each with the step it waits on, as JSON. Only the most recently started runs are shown,
-    /// newest first. A higher limit shows more.
+    /// newest first. A higher limit shows more. A run that does not open is shown as an error.
     Runs {
         /// How many runs to show.
-        #[arg(long, default_value_t = saved_run::DEFAULT_LIMIT)]
+        #[arg(long, default_value_t = saved_run::DEFAULT_LIMIT, value_parser = saved_run::parse_limit, allow_negative_numbers = true)]
         limit: usize,
     },
     /// Evaluate one function, for debugging. Agents use `rein run` or `rein step`.
@@ -283,7 +283,11 @@ fn main() -> ExitCode {
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
         Command::Runs { limit } => {
-            println!("{}", serde_json::Value::Array(saved_run::list(limit)));
+            let (runs, notice) = saved_run::list(limit);
+            println!("{}", serde_json::Value::Array(runs));
+            if let Some(notice) = notice {
+                eprintln!("notice: {notice}");
+            }
             0
         }
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),

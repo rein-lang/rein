@@ -281,26 +281,42 @@ pub fn stop(run: &str) -> Result<(), String> {
 pub const DEFAULT_LIMIT: usize = 20;
 
 /// The newest saved runs, newest started first, with the step each waits on and its program. Only the runs within
-/// `limit` are opened. A file that does not open is skipped, and no older run takes its place.
-pub fn list(limit: usize) -> Vec<Value> {
-    let Ok(folder) = dir() else { return Vec::new() };
-    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+/// `limit` are opened. A run within `limit` that does not open is an error entry in its place. The second value is
+/// a notice when runs were left out, else `None`.
+pub fn list(limit: usize) -> (Vec<Value>, Option<String>) {
+    let Ok(folder) = dir() else { return (Vec::new(), None) };
+    let Ok(entries) = fs::read_dir(folder) else { return (Vec::new(), None) };
     let runs: Vec<String> = entries
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
         .collect();
-    newest(runs, limit)
+    let total = runs.len();
+    let shown = newest(runs, limit);
+    let left = total - shown.len();
+    let notice = (left > 0).then(|| match left {
+        1 => format!("1 older saved run is not shown; a higher limit shows it, such as rein runs --limit {total}"),
+        _ => format!("{left} older saved runs are not shown; a higher limit shows them, such as rein runs --limit {total}"),
+    });
+    let listed = shown
         .iter()
-        .filter_map(|run| {
-            let (mut saved, project) = open(run).ok()?;
-            let next = evaluate(&project, &mut saved, now_ms());
-            let mut v = value(Some(run), &next, false);
-            v["program"] = saved.program.clone().into();
-            v["clock"] = deadline_json(&saved, now_ms());
-            Some(v)
+        .map(|run| match open(run) {
+            Ok((mut saved, project)) => {
+                let next = evaluate(&project, &mut saved, now_ms());
+                let mut v = value(Some(run), &next, false);
+                v["program"] = saved.program.clone().into();
+                v["clock"] = deadline_json(&saved, now_ms());
+                v
+            }
+            Err(message) => value(Some(run), &invalid_request(message), false),
         })
-        .collect()
+        .collect();
+    (listed, notice)
+}
+
+/// Reads a `--limit` value: a whole number, 0 or more.
+pub fn parse_limit(text: &str) -> Result<usize, String> {
+    text.parse().map_err(|_| "must be a whole number, 0 or more".to_string())
 }
 
 /// The step as JSON, with the run id added as `run`. Without `verbose`, the saved `answers` and the `trace` are left out.
@@ -571,7 +587,7 @@ fn checked_id(run: &str) -> Result<&str, String> {
 }
 
 fn unknown(run: &str) -> String {
-    format!("unknown run `{run}`; rein_list or `rein runs` shows the newest saved runs")
+    format!("unknown run `{run}`; rein_list or `rein runs` shows the newest saved runs, and a higher limit (`rein runs --limit N`) shows older ones")
 }
 
 /// `REIN_SAVED_RUNS_DIR`, else `$XDG_STATE_HOME/rein/saved-runs`, else `~/.local/state/rein/saved-runs`.

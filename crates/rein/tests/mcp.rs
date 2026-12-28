@@ -144,6 +144,20 @@ fn rein_list_takes_a_limit_and_shows_both_runs_without_one() {
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     let bare: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(bare.as_array().unwrap().len(), 2, "{bare}");
+    let items = reply["result"]["content"].as_array().unwrap();
+    assert!(items.iter().all(|item| !item["text"].as_str().unwrap_or_default().contains("not shown")), "{reply}");
+
+    // A limit that leaves a run out adds a notice as a second text item.
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {"limit": 1}}));
+    let items = reply["result"]["content"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["text"].as_str().unwrap_or_default().contains("1 older saved run is not shown")), "{reply}");
+
+    // A negative limit is an error that names the rule, not the Rust type.
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {"limit": -1}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("limit must be a whole number, 0 or more"), "{reply}");
+    assert!(!text.contains("usize"), "{reply}");
 
     client.call("rein_stop", json!({"run_id": older["run"]}));
     client.call("rein_stop", json!({"run_id": newer["run"]}));

@@ -46,8 +46,20 @@ struct Start {
 #[derive(Deserialize, JsonSchema)]
 struct ListLimit {
     /// How many of the most recently started runs to show. Default 20.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole_limit")]
     limit: Option<usize>,
+}
+
+/// Reads `limit`: null is no limit, a whole number is the limit, and any other value is an error.
+fn whole_limit<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<usize>, D::Error> {
+    match Option::<Value>::deserialize(de)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("limit must be a whole number, 0 or more")),
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -156,9 +168,14 @@ impl Host {
         self.reply(Ok(json!({"run": run_id, "stopped": true}).to_string()))
     }
 
-    #[tool(description = "List the saved runs, each with the step it waits on and its program. Only the most recently started runs are shown, newest first; the default is 20. A higher limit shows more.")]
+    #[tool(description = "List the saved runs, each with the step it waits on and its program. Only the most recently started runs are shown, newest first; the default is 20. A higher limit shows more. A run that does not open is shown as an error.")]
     fn rein_list(&self, Parameters(ListLimit { limit }): Parameters<ListLimit>) -> CallToolResult {
-        self.reply(Ok(Value::Array(saved_run::list(limit.unwrap_or(saved_run::DEFAULT_LIMIT))).to_string()))
+        let (runs, notice) = saved_run::list(limit.unwrap_or(saved_run::DEFAULT_LIMIT));
+        let mut reply = self.reply(Ok(Value::Array(runs).to_string()));
+        if let Some(notice) = notice {
+            reply.content.push(ContentBlock::text(format!("notice: {notice}")));
+        }
+        reply
     }
 }
 
