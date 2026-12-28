@@ -1244,6 +1244,30 @@ fn a_passed_boolean_binds_and_the_callee_does_not_ask() {
     assert_eq!(instruction, "swapped");
 }
 
+/// A passed argument without a value yet is the caller's question, not the callee's: for a plain call and for an
+/// `await` call.
+#[test]
+fn a_passed_argument_without_a_value_asks_the_caller_first() {
+    let two = "/** Two. */\nexport default function two(\n  /** Keep order? */\n  ok: boolean,\n) {\n  if (ok) {\n    return `kept`;\n  }\n  return `swapped`;\n}\n";
+    let main = |keyword: &str, body: &str| {
+        format!("import {{ two }} from \"./two\";\n\n/** Entry. */\n@timeout(0)\nexport default {keyword} main(\n  /** Keep order? */\n  keep: boolean,\n) {{\n  {body}\n}}\n")
+    };
+    let plain = main("function", "return two(ok=keep);");
+    let awaited = main("async function", "/** Did it work? */\n  const done: boolean = await two(ok=keep);\n  if (done) {\n    return `done`;\n  }\n  return `not done`;");
+    for source in [&plain, &awaited] {
+        let project = project(&[("main.rein", source), ("two.rein", two)]);
+        let res = step(&project, &req("main", &[]));
+        let StepResponse::Question { key, .. } = res else { panic!("{res:?}") };
+        assert_eq!(key, "main.keep", "{source}");
+        // With the answer, the callee takes the value and does not ask `ok`.
+        let instruction = match step(&project, &req("main", &[("main.keep", "no")])) {
+            StepResponse::Done { instruction, .. } | StepResponse::Request { instruction, .. } => instruction,
+            other => panic!("{other:?}"),
+        };
+        assert!(instruction.starts_with("swapped"), "{instruction}");
+    }
+}
+
 /// `project` with `main.rein` replaced by an entry without parameters whose body is `body`.
 fn project_with_main_body(project: &Project, body: &str) -> Project {
     let two = project.get("two").unwrap().text.clone();
