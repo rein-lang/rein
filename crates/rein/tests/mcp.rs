@@ -123,6 +123,35 @@ fn a_saved_run_keeps_its_inputs_across_a_server_restart() {
 }
 
 #[test]
+fn rein_list_takes_a_limit_and_shows_both_runs_without_one() {
+    let saved = saved_dir("list-limit");
+    let (mut server, mut client) = serve(&saved);
+    let pr = "https://github.com/o/r/pull/1";
+    let older = client.call("rein_start", json!({"name": "pr-handling", "inputs": {"pr": pr}}));
+    let newer = client.call("rein_start", json!({"name": "pr-handling", "inputs": {"pr": pr}}));
+
+    let one = client.call("rein_list", json!({"limit": 1}));
+    assert_eq!(one.as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one[0]["run"], newer["run"], "{one}");
+
+    let both = client.call("rein_list", json!({}));
+    assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
+    assert_eq!(both[1]["run"], older["run"], "{both}");
+
+    // A call with no `arguments` field at all still lists the default number of runs.
+    let reply = client.request("tools/call", json!({"name": "rein_list"}));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let bare: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(bare.as_array().unwrap().len(), 2, "{bare}");
+
+    client.call("rein_stop", json!({"run_id": older["run"]}));
+    client.call("rein_stop", json!({"run_id": newer["run"]}));
+    drop(client);
+    server.wait().unwrap();
+}
+
+#[test]
 fn rein_answer_on_an_unknown_run_is_an_mcp_error() {
     let saved = saved_dir("unknown");
     let (mut server, mut client) = serve(&saved);

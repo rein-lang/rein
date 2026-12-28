@@ -277,17 +277,21 @@ pub fn stop(run: &str) -> Result<(), String> {
     }
 }
 
-/// Every saved run, with the step it waits on and its program. A file that does not open is skipped.
-pub fn list() -> Vec<Value> {
+/// How many saved runs `list` shows when a caller does not ask for more.
+pub const DEFAULT_LIMIT: usize = 20;
+
+/// The newest saved runs, newest started first, with the step each waits on and its program. Only the runs within
+/// `limit` are opened. A file that does not open is skipped, and no older run takes its place.
+pub fn list(limit: usize) -> Vec<Value> {
     let Ok(folder) = dir() else { return Vec::new() };
     let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
-    let mut runs: Vec<String> = entries
+    let runs: Vec<String> = entries
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
         .collect();
-    runs.sort();
-    runs.iter()
+    newest(runs, limit)
+        .iter()
         .filter_map(|run| {
             let (mut saved, project) = open(run).ok()?;
             let next = evaluate(&project, &mut saved, now_ms());
@@ -567,7 +571,7 @@ fn checked_id(run: &str) -> Result<&str, String> {
 }
 
 fn unknown(run: &str) -> String {
-    format!("unknown run `{run}`; rein_list or `rein runs` shows the saved runs")
+    format!("unknown run `{run}`; rein_list or `rein runs` shows the newest saved runs")
 }
 
 /// `REIN_SAVED_RUNS_DIR`, else `$XDG_STATE_HOME/rein/saved-runs`, else `~/.local/state/rein/saved-runs`.
@@ -593,6 +597,25 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 fn new_id() -> String {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     format!("run-{ms:x}-{}-{}", process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// The time (hex ms), process id and counter of a run id, as numbers. None for any other name.
+fn parts(run: &str) -> Option<(u128, u32, usize)> {
+    let mut it = run.strip_prefix("run-")?.split('-');
+    let (ms, pid, count) = (it.next()?, it.next()?, it.next()?);
+    let decimal = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if it.next().is_some() || !ms.bytes().all(|b| b.is_ascii_hexdigit()) || !decimal(pid) || !decimal(count) {
+        return None;
+    }
+    Some((u128::from_str_radix(ms, 16).ok()?, pid.parse().ok()?, count.parse().ok()?))
+}
+
+/// The names newest first, compared by their parts as numbers, then by name. A name of another shape is the oldest.
+/// Keeps `limit` names.
+fn newest(mut runs: Vec<String>, limit: usize) -> Vec<String> {
+    runs.sort_by(|a, b| parts(b).cmp(&parts(a)).then_with(|| b.cmp(a)));
+    runs.truncate(limit);
+    runs
 }
 
 #[cfg(test)]

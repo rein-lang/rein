@@ -44,6 +44,13 @@ struct Start {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ListLimit {
+    /// How many of the most recently started runs to show. Default 20.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RunId {
     /// The run id that rein_start returned.
     run_id: String,
@@ -149,9 +156,9 @@ impl Host {
         self.reply(Ok(json!({"run": run_id, "stopped": true}).to_string()))
     }
 
-    #[tool(description = "List the saved runs, each with the step it waits on and its program.")]
-    fn rein_list(&self) -> CallToolResult {
-        self.reply(Ok(Value::Array(saved_run::list()).to_string()))
+    #[tool(description = "List the saved runs, each with the step it waits on and its program. Only the most recently started runs are shown, newest first; the default is 20. A higher limit shows more.")]
+    fn rein_list(&self, Parameters(ListLimit { limit }): Parameters<ListLimit>) -> CallToolResult {
+        self.reply(Ok(Value::Array(saved_run::list(limit.unwrap_or(saved_run::DEFAULT_LIMIT))).to_string()))
     }
 }
 

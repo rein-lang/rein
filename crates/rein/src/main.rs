@@ -112,8 +112,13 @@ enum Command {
         /// Run id that `rein start` printed.
         run: String,
     },
-    /// List the saved runs, each with the step it waits on, as JSON.
-    Runs,
+    /// List the saved runs, each with the step it waits on, as JSON. Only the most recently started runs are shown,
+    /// newest first. A higher limit shows more.
+    Runs {
+        /// How many runs to show.
+        #[arg(long, default_value_t = saved_run::DEFAULT_LIMIT)]
+        limit: usize,
+    },
     /// Evaluate one function, for debugging. Agents use `rein run` or `rein step`.
     Eval {
         /// Function name, as its path under the root without `.rein`. Default: `main`.
@@ -277,8 +282,8 @@ fn main() -> ExitCode {
         Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
-        Command::Runs => {
-            println!("{}", serde_json::Value::Array(saved_run::list()));
+        Command::Runs { limit } => {
+            println!("{}", serde_json::Value::Array(saved_run::list(limit)));
             0
         }
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),

@@ -40,6 +40,7 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (_, verbose_start) = rein(&saved, &["start", "pr-handling", "--input", &format!("pr={pr}"), "--verbose"]);
     assert!(verbose_start["answers"].is_object(), "{verbose_start}");
     let run = start["run"].as_str().unwrap().to_string();
+    let verbose_run = verbose_start["run"].as_str().unwrap().to_string();
 
     // The second call sends only its answer. The `pr` input is not sent again.
     let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
@@ -57,10 +58,12 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (_, small) = rein(&saved, &["status", &run]);
     assert!(small.get("answers").is_none() && small.get("trace").is_none(), "{small}");
 
+    // Two runs are saved. The verbose start came second, so it is the newest and comes first.
     let (code, listed) = rein(&saved, &["runs"]);
     assert_eq!(code, 0);
-    assert_eq!(listed[0]["run"], run.as_str(), "{listed}");
-    assert_eq!(listed[0]["program"], "pr-handling", "{listed}");
+    assert_eq!(listed[0]["run"], verbose_run.as_str(), "{listed}");
+    assert_eq!(listed[1]["run"], run.as_str(), "{listed}");
+    assert_eq!(listed[1]["program"], "pr-handling", "{listed}");
 
     let (code, stopped) = rein(&saved, &["stop", &run]);
     assert_eq!(code, 0, "{stopped}");
@@ -282,4 +285,69 @@ fn a_run_saved_before_budgets_still_answers() {
     std::fs::write(&copy, text.replace("@timeout(\"10m\")\n", "")).unwrap();
     let (code, next) = rein(&saved, &["answer", &run, "main.vip=false"]);
     assert_eq!((code, next["kind"].as_str()), (2, Some("question")), "{next}");
+}
+
+/// Starts a `pr-handling` run and returns its id. Sleeps first, so each start has its own millisecond.
+fn start_run(saved: &Path) -> String {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (code, start) = rein(saved, &["start", "pr-handling", "--input", "pr=https://github.com/o/r/pull/1"]);
+    assert_eq!(code, 2, "{start}");
+    start["run"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn runs_with_a_limit_shows_only_the_newest_runs_newest_first() {
+    let saved = scratch("limit");
+    let first = start_run(&saved);
+    let second = start_run(&saved);
+    let third = start_run(&saved);
+
+    let (code, listed) = rein(&saved, &["runs", "--limit", "2"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed[0]["run"], third.as_str(), "{listed}");
+    assert_eq!(listed[1]["run"], second.as_str(), "{listed}");
+
+    let (_, all) = rein(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(all.as_array().unwrap().len(), 3, "{all}");
+    assert_eq!(all[2]["run"], first.as_str(), "{all}");
+}
+
+#[test]
+fn runs_by_default_shows_the_newest_twenty_of_a_big_store() {
+    let saved = scratch("big");
+    let original = start_run(&saved);
+    // A copy of the run's file and program folder under a new id. Its time is far in the future, so it is newest.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..100u128 {
+        let id = format!("run-{:x}-1-0", base + i);
+        std::fs::copy(saved.join(format!("{original}.json")), saved.join(format!("{id}.json"))).unwrap();
+        copy_dir(&saved.join(format!("{original}.program")), &saved.join(format!("{id}.program")));
+    }
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let runs = listed.as_array().unwrap();
+    assert_eq!(runs.len(), 20, "{listed}");
+    assert_eq!(runs[0]["run"], format!("run-{:x}-1-0", base + 99).as_str(), "{listed}");
+    assert_eq!(runs[19]["run"], format!("run-{:x}-1-0", base + 80).as_str(), "{listed}");
+}
+
+#[test]
+fn an_older_run_does_not_fill_the_place_of_a_newer_run_that_does_not_open() {
+    let saved = scratch("unopened");
+    let older = start_run(&saved);
+    let middle = start_run(&saved);
+    let newest = start_run(&saved);
+    for run in [&middle, &newest] {
+        std::fs::write(saved.join(format!("{run}.json")), "not json").unwrap();
+    }
+
+    let (code, listed) = rein(&saved, &["runs", "--limit", "2"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 0, "{listed}");
+
+    let (_, one_more) = rein(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(one_more.as_array().unwrap().len(), 1, "{one_more}");
+    assert_eq!(one_more[0]["run"], older.as_str(), "{one_more}");
 }
