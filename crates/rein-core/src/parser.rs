@@ -63,6 +63,13 @@ const ONE_TIMEOUT: &str = "a function has one `@timeout`";
 const TIMEOUT_ON_FUNCTION: &str = "`@timeout` goes right above `export default function`, and only there";
 const REQUEST_OPTIONS: &str = "`request` takes one option, `timeout`, such as `{ timeout: \"3m\" }`";
 const NO_ELSE: &str ="Rein has no `else`: end the `if` block with a return, and handle the other case after it";
+/// What a function file must start with. A `.struct.rein` file need not have it.
+const FUNCTION_EXPECTED: &str = "`export default function`";
+
+/// Whether `d` says only that the file has no `export default function`. A `.struct.rein` file needs no such function.
+pub(crate) fn is_missing_function(d: &Diagnostic) -> bool {
+    d.message.starts_with(&format!("expected {FUNCTION_EXPECTED}, found "))
+}
 
 fn no_default(span: Span) -> Diagnostic {
     Diagnostic::error(span, "Rein has no `default`; add a `case` for every member")
@@ -228,7 +235,7 @@ impl Parser {
             }
             match self.peek() {
                 Tok::Eof if f.name.is_some() || f.exported_struct().is_some() => break,
-                Tok::Eof => return Err(self.unexpected("`export default function`")),
+                Tok::Eof => return Err(self.unexpected(FUNCTION_EXPECTED)),
                 _ if f.name.is_some() => {
                     return Err(Diagnostic::error(
                         self.span(),
@@ -238,7 +245,7 @@ impl Parser {
                         ),
                     ));
                 }
-                _ => return Err(self.unexpected("`export default function`")),
+                _ => return Err(self.unexpected(FUNCTION_EXPECTED)),
             }
         }
         // An inline struct parameter binds now. A `@./` struct binds when the project loads.

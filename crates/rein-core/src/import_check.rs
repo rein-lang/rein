@@ -79,7 +79,7 @@ pub fn name_problem(project: &Project, from: &str, import: &Import) -> Option<(S
             },
             None => match project.imported_struct(from, import) {
                 Ok((_, s)) => s.name.value.clone(),
-                Err(reason) => return Some((import.path.span, reason)),
+                Err(e) => return Some((import.path.span, e.to_string())),
             },
         }
     } else {

@@ -20,6 +20,8 @@ pub enum ImportTypeError {
     LinkFailed { program: String, reason: String },
     /// The lookup of a program failed with `message`, which the lookup wrote and which names the program.
     Lookup(String),
+    /// Function `from`, such as `@gone/main`, of program `program` has the error `reason`, which the program must fix.
+    BrokenProgram { program: String, from: String, reason: String },
 }
 
 impl std::fmt::Display for ImportTypeError {
@@ -45,6 +47,11 @@ impl std::fmt::Display for ImportTypeError {
             Self::NotLinked(program) => write!(f, "cannot find program `{program}`; run `rein list` to list programs"),
             Self::LinkFailed { program, reason } => write!(f, "program `{program}`: {reason}"),
             Self::Lookup(message) => f.write_str(message),
+            Self::BrokenProgram { program, from, reason } => write!(
+                f,
+                "program `{program}` has an error in `{from}`: {reason}; \
+                 fix it in that program, or install a version of `{program}` that has the fix"
+            ),
         }
     }
 }

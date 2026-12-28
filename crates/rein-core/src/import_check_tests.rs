@@ -110,16 +110,19 @@ fn errors_of_struct_file(source: &str, param: &str) -> Vec<String> {
 fn struct_import_of_a_file_that_does_not_give_a_struct_says_why() {
     let broken = "/** A message. */\nexport default interface Message {\n  opening string;\n}\n";
     let not_exported = "/** A message. */\ninterface Message {\n  /** Opening? */\n  opening: string;\n}\n";
-    let missing = "`message.struct.rein` has no valid `export default interface`";
-    for source in [broken, not_exported, "", FIX] {
-        // A file that parses, such as a function file, has no parse error to add.
-        let cause = crate::parser::parse(source).1.first().map(|d| format!(": {}", d.message));
-        assert_eq!(cause.is_none(), source == FIX);
-        let reason = format!("{missing}{}", cause.unwrap_or_default());
+    let no_export = "`message.struct.rein` has no `export default interface`; \
+                     write `export default interface Name { ... }` in it";
+    let cases = [
+        (broken, "`message.struct.rein` has no valid `export default interface`: expected `:`, found name `string`"),
+        (not_exported, no_export),
+        ("", no_export),
+        (FIX, no_export),
+    ];
+    for (source, reason) in cases {
         // Used as a parameter type, the struct is also bound when the project loads, so both paths must agree.
         for param in ["", "{ opening }: Message"] {
             let errors = errors_of_struct_file(source, param);
-            assert!(errors.contains(&reason), "{param:?}: {errors:?}");
+            assert!(errors.contains(&reason.to_string()), "{param:?}: {errors:?}");
             assert!(!errors.iter().any(|e| e.contains("cannot find struct")), "{param:?}: {errors:?}");
         }
     }
