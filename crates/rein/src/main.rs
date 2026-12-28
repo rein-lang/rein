@@ -15,6 +15,7 @@ mod packages;
 mod programs;
 mod run_log;
 mod saved_run;
+mod saved_run_error;
 mod scopes;
 mod stale_binary;
 mod store_swap;
@@ -112,8 +113,13 @@ enum Command {
         /// Run id that `rein start` printed.
         run: String,
     },
-    /// List the saved runs, each with the step it waits on, as JSON.
-    Runs,
+    /// List the saved runs, each with the step it waits on, as JSON. Only the most recently started runs are shown,
+    /// newest first. A higher limit shows more. A run that does not open is shown as an error.
+    Runs {
+        /// How many runs to show.
+        #[arg(long, default_value_t = saved_run::DEFAULT_LIMIT, value_parser = saved_run::parse_limit, allow_negative_numbers = true)]
+        limit: usize,
+    },
     /// Evaluate one function, for debugging. Agents use `rein run` or `rein step`.
     Eval {
         /// Function name, as its path under the root without `.rein`. Default: `main`.
@@ -277,10 +283,19 @@ fn main() -> ExitCode {
         Command::Answer { run, answer, verbose } => saved_run::answer_cli(&run, &answer, verbose),
         Command::Status { run, verbose } => saved_run::status_cli(&run, verbose),
         Command::Stop { run } => saved_run::stop_cli(&run),
-        Command::Runs => {
-            println!("{}", serde_json::Value::Array(saved_run::list()));
-            0
-        }
+        Command::Runs { limit } => match saved_run::list(limit) {
+            Ok((runs, notice)) => {
+                println!("{}", serde_json::Value::Array(runs));
+                if let Some(notice) = notice {
+                    eprintln!("notice: {notice}");
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
         Command::Eval { function, root, set, json } => cli::eval(&function, root, &set, json),
         Command::Step { program, entry, root, flow, answer, input, stdin, timeout, clock, json } => {
             cli::step(cli::StepArgs { entry, root, flow: flow.or(program), answers: answer, inputs: input, from_stdin: stdin, timeout, clock, json })

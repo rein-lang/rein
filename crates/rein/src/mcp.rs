@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::programs;
 use crate::run_log::Log;
 use crate::saved_run;
+use crate::saved_run_error::SavedRunError;
 use crate::stale_binary;
 
 const STALE_NOTICE: &str = "rein was upgraded on disk; reconnect the MCP server (/mcp) to use the new version";
@@ -41,6 +42,31 @@ struct Start {
     /// Return the saved answers and the trace as well. Off by default, because they grow each step.
     #[serde(default)]
     verbose: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ListLimit {
+    /// How many of the most recently started runs to show.
+    #[serde(default, deserialize_with = "whole_limit")]
+    limit: Option<usize>,
+}
+
+/// Reads `limit`: null is no limit, a whole number is the limit, and any other value is an error.
+fn whole_limit<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<usize>, D::Error> {
+    match Option::<Value>::deserialize(de)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => whole_value(&value).map(Some).map_err(|e| serde::de::Error::custom(format!("limit {e}"))),
+    }
+}
+
+/// The limit a JSON value holds: a whole number, 0 or more. A whole number above the largest usize is `LimitTooBig`.
+fn whole_value(value: &Value) -> Result<usize, SavedRunError> {
+    match value.as_u64() {
+        Some(n) => usize::try_from(n).map_err(|_| SavedRunError::LimitTooBig),
+        // serde_json reads an integer above u64 as a float.
+        None if value.as_f64().is_some_and(|f| f.fract() == 0.0 && f >= u64::MAX as f64) => Err(SavedRunError::LimitTooBig),
+        None => Err(SavedRunError::LimitNotWhole),
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -149,9 +175,18 @@ impl Host {
         self.reply(Ok(json!({"run": run_id, "stopped": true}).to_string()))
     }
 
-    #[tool(description = "List the saved runs, each with the step it waits on and its program.")]
-    fn rein_list(&self) -> CallToolResult {
-        self.reply(Ok(Value::Array(saved_run::list()).to_string()))
+    #[tool(description = "List the saved runs, each with the step it waits on and its program. Only the most recently started runs are shown, newest first; the default is 20. A higher limit shows more. A run that does not open is shown as an error.")]
+    fn rein_list(&self, Parameters(ListLimit { limit }): Parameters<ListLimit>) -> CallToolResult {
+        match saved_run::list(limit.unwrap_or(saved_run::DEFAULT_LIMIT)) {
+            Ok((runs, notice)) => {
+                let mut reply = self.reply(Ok(Value::Array(runs).to_string()));
+                if let Some(notice) = notice {
+                    reply.content.push(ContentBlock::text(format!("notice: {notice}")));
+                }
+                reply
+            }
+            Err(e) => self.reply(Err(e.to_string())),
+        }
     }
 }
 

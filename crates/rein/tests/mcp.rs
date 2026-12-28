@@ -123,6 +123,63 @@ fn a_saved_run_keeps_its_inputs_across_a_server_restart() {
 }
 
 #[test]
+fn rein_list_takes_a_limit_and_shows_both_runs_without_one() {
+    let saved = saved_dir("list-limit");
+    let (mut server, mut client) = serve(&saved);
+    let pr = "https://github.com/o/r/pull/1";
+    let older = client.call("rein_start", json!({"name": "pr-handling", "inputs": {"pr": pr}}));
+    let newer = client.call("rein_start", json!({"name": "pr-handling", "inputs": {"pr": pr}}));
+
+    let one = client.call("rein_list", json!({"limit": 1}));
+    assert_eq!(one.as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one[0]["run"], newer["run"], "{one}");
+
+    let both = client.call("rein_list", json!({}));
+    assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
+    assert_eq!(both[1]["run"], older["run"], "{both}");
+
+    // A call with no `arguments` field at all still lists the default number of runs.
+    let reply = client.request("tools/call", json!({"name": "rein_list"}));
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let bare: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(bare.as_array().unwrap().len(), 2, "{bare}");
+    let items = reply["result"]["content"].as_array().unwrap();
+    assert!(items.iter().all(|item| !item["text"].as_str().unwrap_or_default().contains("not shown")), "{reply}");
+
+    // A limit that leaves a run out adds a notice as a second text item.
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {"limit": 1}}));
+    let items = reply["result"]["content"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["text"].as_str().unwrap_or_default().contains("1 older saved run is not shown")), "{reply}");
+
+    // A negative limit is an error that names the rule, not the Rust type.
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {"limit": -1}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("limit must be a whole number, 0 or more"), "{reply}");
+    assert!(!text.contains("usize"), "{reply}");
+
+    client.call("rein_stop", json!({"run_id": older["run"]}));
+    client.call("rein_stop", json!({"run_id": newer["run"]}));
+    drop(client);
+    server.wait().unwrap();
+}
+
+#[test]
+fn rein_list_on_a_saved_runs_folder_that_is_a_file_is_an_mcp_error() {
+    let saved = saved_dir("store-file");
+    std::fs::write(&saved, "not a folder").unwrap();
+    let (mut server, mut client) = serve(&saved);
+    let reply = client.request("tools/call", json!({"name": "rein_list", "arguments": {}}));
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("cannot read the saved runs in"), "{reply}");
+    drop(client);
+    server.wait().unwrap();
+}
+
+#[test]
 fn rein_answer_on_an_unknown_run_is_an_mcp_error() {
     let saved = saved_dir("unknown");
     let (mut server, mut client) = serve(&saved);

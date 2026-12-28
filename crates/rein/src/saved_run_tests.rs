@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{dir_from, file, value};
+use super::{dir_from, file, newest, value};
 use rein_core::step::StepResponse;
 
 fn os(s: &str) -> Option<OsString> {
@@ -32,6 +32,25 @@ fn a_run_id_with_a_path_separator_is_refused() {
 fn a_run_id_from_new_id_is_accepted() {
     let id = super::new_id();
     assert!(file(&id).is_ok(), "{id}");
+}
+
+#[test]
+fn newest_compares_the_id_parts_as_numbers_and_cuts_at_the_limit() {
+    // Hex ms `100` is newer than `ff`. Pid `1000` is newer than `999`. Count `10` is newer than `9`.
+    // The name `run-odd` has another shape, so it is the oldest.
+    let shuffled = ["run-ff-999-9", "run-100-1000-10", "run-odd", "run-100-999-9", "run-ff-1000-10", "run-100-1000-9", "run-ff-1000-9"];
+    let runs: Vec<String> = shuffled.iter().map(ToString::to_string).collect();
+    let all = [
+        "run-100-1000-10",
+        "run-100-1000-9",
+        "run-100-999-9",
+        "run-ff-1000-10",
+        "run-ff-1000-9",
+        "run-ff-999-9",
+        "run-odd",
+    ];
+    assert_eq!(newest(runs.clone(), 100), all);
+    assert_eq!(newest(runs, 2), ["run-100-1000-10", "run-100-1000-9"]);
 }
 
 #[test]

@@ -11,18 +11,22 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Runs `rein` in the examples folder, with saved runs in `saved`.
-fn rein(saved: &Path, args: &[&str]) -> (i32, Value) {
+/// The `rein` command in the examples folder, with saved runs in `saved`.
+fn command(saved: &Path) -> Command {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
-    let out: Output = Command::new(env!("CARGO_BIN_EXE_rein"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rein"));
+    command
         .env("REIN_RUNS_DIR", "")
         .env("REIN_SAVED_RUNS_DIR", saved)
         .env("REIN_HOME", examples.join("no-user-programs"))
         .env("REIN_SYSTEM_DIRS", "")
-        .current_dir(&examples)
-        .args(args)
-        .output()
-        .unwrap();
+        .current_dir(&examples);
+    command
+}
+
+/// Runs `rein` in the examples folder, with saved runs in `saved`.
+fn rein(saved: &Path, args: &[&str]) -> (i32, Value) {
+    let out: Output = command(saved).args(args).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"));
     (out.status.code().unwrap_or(-1), value)
@@ -40,6 +44,7 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (_, verbose_start) = rein(&saved, &["start", "pr-handling", "--input", &format!("pr={pr}"), "--verbose"]);
     assert!(verbose_start["answers"].is_object(), "{verbose_start}");
     let run = start["run"].as_str().unwrap().to_string();
+    let verbose_run = verbose_start["run"].as_str().unwrap().to_string();
 
     // The second call sends only its answer. The `pr` input is not sent again.
     let (code, next) = rein(&saved, &["answer", &run, "main.draft=no"]);
@@ -57,10 +62,12 @@ fn a_run_keeps_its_inputs_and_answers_between_calls() {
     let (_, small) = rein(&saved, &["status", &run]);
     assert!(small.get("answers").is_none() && small.get("trace").is_none(), "{small}");
 
+    // Two runs are saved. The verbose start came second, so it is the newest and comes first.
     let (code, listed) = rein(&saved, &["runs"]);
     assert_eq!(code, 0);
-    assert_eq!(listed[0]["run"], run.as_str(), "{listed}");
-    assert_eq!(listed[0]["program"], "pr-handling", "{listed}");
+    assert_eq!(listed[0]["run"], verbose_run.as_str(), "{listed}");
+    assert_eq!(listed[1]["run"], run.as_str(), "{listed}");
+    assert_eq!(listed[1]["program"], "pr-handling", "{listed}");
 
     let (code, stopped) = rein(&saved, &["stop", &run]);
     assert_eq!(code, 0, "{stopped}");
@@ -282,4 +289,252 @@ fn a_run_saved_before_budgets_still_answers() {
     std::fs::write(&copy, text.replace("@timeout(\"10m\")\n", "")).unwrap();
     let (code, next) = rein(&saved, &["answer", &run, "main.vip=false"]);
     assert_eq!((code, next["kind"].as_str()), (2, Some("question")), "{next}");
+}
+
+/// Starts a `pr-handling` run and returns its id. Sleeps first, so each start has its own millisecond.
+fn start_run(saved: &Path) -> String {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (code, start) = rein(saved, &["start", "pr-handling", "--input", "pr=https://github.com/o/r/pull/1"]);
+    assert_eq!(code, 2, "{start}");
+    start["run"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn runs_with_a_limit_shows_only_the_newest_runs_newest_first() {
+    let saved = scratch("limit");
+    let first = start_run(&saved);
+    let second = start_run(&saved);
+    let third = start_run(&saved);
+
+    let (code, listed) = rein(&saved, &["runs", "--limit", "2"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed[0]["run"], third.as_str(), "{listed}");
+    assert_eq!(listed[1]["run"], second.as_str(), "{listed}");
+
+    let (_, all) = rein(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(all.as_array().unwrap().len(), 3, "{all}");
+    assert_eq!(all[2]["run"], first.as_str(), "{all}");
+}
+
+/// Copies a saved run's file and program folder under a new id.
+fn copy_run(saved: &Path, from: &str, to: &str) {
+    std::fs::copy(saved.join(format!("{from}.json")), saved.join(format!("{to}.json"))).unwrap();
+    copy_dir(&saved.join(format!("{from}.program")), &saved.join(format!("{to}.program")));
+}
+
+#[test]
+fn runs_by_default_shows_the_newest_twenty_of_a_big_store() {
+    let saved = scratch("big");
+    let original = start_run(&saved);
+    // A copy of the run under a new id. Its time is far in the future, so it is newest.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..100u128 {
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
+    }
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let runs = listed.as_array().unwrap();
+    assert_eq!(runs.len(), 20, "{listed}");
+    assert_eq!(runs[0]["run"], format!("run-{:x}-1-0", base + 99).as_str(), "{listed}");
+    assert_eq!(runs[19]["run"], format!("run-{:x}-1-0", base + 80).as_str(), "{listed}");
+}
+
+// Each older run is a named pipe with no writer. Opening one blocks, so a listing that opens it never ends.
+#[cfg(unix)]
+#[test]
+fn runs_opens_only_the_newest_twenty_of_a_hundred_and_twenty_runs() {
+    let saved = scratch("open-newest");
+    let original = start_run(&saved);
+    // Nineteen copies under newer ids. With the original, the newest twenty are all openable.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..19u128 {
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
+    }
+    // A hundred older runs, each a named pipe. Their times are older than the original, so they are not in the newest twenty.
+    let pipes: Vec<PathBuf> = (1..=100u128).map(|i| saved.join(format!("run-{i:x}-1-0.json"))).collect();
+    let made = Command::new("mkfifo").args(&pipes).status().unwrap();
+    assert!(made.success(), "mkfifo failed");
+
+    let mut child = command(&saved).arg("runs").stdout(std::process::Stdio::null()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("`rein runs` did not end in 60 s: an older run was opened");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 20, "{listed}");
+}
+
+#[test]
+fn an_older_run_does_not_fill_the_place_of_a_newer_run_that_does_not_open() {
+    let saved = scratch("unopened");
+    let older = start_run(&saved);
+    let middle = start_run(&saved);
+    let newest = start_run(&saved);
+    for run in [&middle, &newest] {
+        std::fs::write(saved.join(format!("{run}.json")), "not json").unwrap();
+    }
+
+    let (code, listed) = rein(&saved, &["runs", "--limit", "2"]);
+    assert_eq!(code, 0, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    for (entry, run) in listed.iter().zip([&newest, &middle]) {
+        assert_eq!(entry["kind"], "error", "{entry}");
+        assert_eq!(entry["run"], run.as_str(), "{entry}");
+        let message = entry["message"].as_str().unwrap_or_default();
+        assert!(message.contains("deletes the run and its answers for good"), "{entry}");
+    }
+
+    let (_, one_more) = rein(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(one_more.as_array().unwrap().len(), 3, "{one_more}");
+    assert_eq!(one_more[2]["kind"], "question", "{one_more}");
+    assert_eq!(one_more[2]["run"], older.as_str(), "{one_more}");
+}
+
+/// Runs `rein` in the examples folder and returns its exit code, its stdout and its stderr.
+fn rein_streams(saved: &Path, args: &[&str]) -> (i32, String, String) {
+    let out: Output = command(saved).args(args).output().unwrap();
+    let code = out.status.code().unwrap_or(-1);
+    (code, String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn runs_with_a_limit_that_leaves_runs_out_writes_a_notice_to_stderr() {
+    let saved = scratch("notice");
+    for _ in 0..3 {
+        start_run(&saved);
+    }
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "1"]);
+    assert_eq!(code, 0, "{stderr}");
+    let listed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{stdout}");
+    assert!(stderr.contains("notice: 2 older saved runs are not shown"), "{stderr}");
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "3"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap().as_array().unwrap().len(), 3, "{stdout}");
+    assert!(!stderr.contains("not shown"), "{stderr}");
+}
+
+#[test]
+fn a_notice_suggests_twice_the_limit_not_the_total() {
+    let saved = scratch("notice-twice");
+    let original = start_run(&saved);
+    // Twenty-four copies under newer ids: twenty-five runs in all.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..24u128 {
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
+    }
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "10"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap().as_array().unwrap().len(), 10, "{stdout}");
+    assert!(
+        stderr.contains("notice: 15 older saved runs are not shown; a higher limit shows more, such as 20 (rein runs --limit 20, or the limit argument of rein_list). A high limit can be slow."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_run_file_that_cannot_be_read_is_an_error_entry_about_the_read() {
+    let saved = scratch("unreadable");
+    let run = start_pr(&saved);
+    // A folder in place of the run file: the name exists, but the file cannot be read.
+    let file = saved.join(format!("{run}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let entry = listed.as_array().unwrap().iter().find(|e| e["run"] == run.as_str()).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["kind"], "error", "{listed}");
+    let message = entry["message"].as_str().unwrap_or_default();
+    assert!(message.contains("cannot read run"), "{listed}");
+    assert!(!message.contains("unknown run"), "{listed}");
+}
+
+#[test]
+fn a_run_whose_program_copy_is_gone_is_an_error_entry_with_its_program_and_clock() {
+    let saved = scratch("program-gone");
+    let run = start_pr(&saved);
+    // The run file opens, but its copy of the program is removed: the run cannot load.
+    std::fs::remove_dir_all(saved.join(format!("{run}.program"))).unwrap();
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let entry = listed.as_array().unwrap().iter().find(|e| e["run"] == run.as_str()).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["kind"], "error", "{listed}");
+    assert_eq!(entry["program"], "pr-handling", "{listed}");
+    assert!(entry.get("clock").is_some(), "{listed}");
+}
+
+#[test]
+fn runs_with_a_negative_limit_is_refused_with_a_plain_message() {
+    let saved = scratch("negative-limit");
+    for args in [&["runs", "--limit", "-1"][..], &["runs", "--limit=-1"][..]] {
+        let (code, stdout, stderr) = rein_streams(&saved, args);
+        assert_ne!(code, 0, "{args:?}: {stdout}");
+        assert!(stderr.contains("must be a whole number, 0 or more"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn runs_with_a_limit_that_is_not_a_number_says_it_must_be_a_whole_number() {
+    let saved = scratch("limit-text");
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "x"]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.contains("must be a whole number, 0 or more"), "{stderr}");
+}
+
+#[test]
+fn runs_with_a_limit_too_big_for_a_count_says_or_less() {
+    let saved = scratch("limit-big");
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "99999999999999999999999"]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.contains("or less"), "{stderr}");
+}
+
+#[test]
+fn runs_in_a_saved_runs_folder_that_is_a_file_is_an_error() {
+    let saved = scratch("store-file");
+    std::fs::write(&saved, "not a folder").unwrap();
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs"]);
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("cannot read the saved runs in"), "{stderr}");
+}
+
+#[test]
+fn runs_in_a_saved_runs_folder_that_does_not_exist_is_an_empty_list() {
+    let saved = scratch("store-missing");
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed, serde_json::json!([]));
+}
+
+#[test]
+fn stop_of_a_run_file_that_is_a_folder_says_it_cannot_be_removed() {
+    let saved = scratch("stop-folder");
+    let run = start_pr(&saved);
+    // A folder in place of the run file: the name exists, but the file cannot be removed.
+    let file = saved.join(format!("{run}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    let (code, stopped) = rein(&saved, &["stop", &run]);
+    assert_ne!(code, 0, "{stopped}");
+    let message = stopped["message"].as_str().unwrap_or_default();
+    assert!(message.contains("cannot remove run"), "{stopped}");
+    assert!(!message.contains("unknown run"), "{stopped}");
 }
