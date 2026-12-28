@@ -390,7 +390,8 @@ fn an_older_run_does_not_fill_the_place_of_a_newer_run_that_does_not_open() {
     for (entry, run) in listed.iter().zip([&newest, &middle]) {
         assert_eq!(entry["kind"], "error", "{entry}");
         assert_eq!(entry["run"], run.as_str(), "{entry}");
-        assert!(!entry["message"].as_str().unwrap_or_default().is_empty(), "{entry}");
+        let message = entry["message"].as_str().unwrap_or_default();
+        assert!(message.contains("deletes the run and its answers for good"), "{entry}");
     }
 
     let (_, one_more) = rein(&saved, &["runs", "--limit", "3"]);
@@ -460,6 +461,21 @@ fn a_run_file_that_cannot_be_read_is_an_error_entry_about_the_read() {
     let message = entry["message"].as_str().unwrap_or_default();
     assert!(message.contains("cannot read run"), "{listed}");
     assert!(!message.contains("unknown run"), "{listed}");
+}
+
+#[test]
+fn a_run_whose_program_copy_is_gone_is_an_error_entry_with_its_program_and_clock() {
+    let saved = scratch("program-gone");
+    let run = start_pr(&saved);
+    // The run file opens, but its copy of the program is removed: the run cannot load.
+    std::fs::remove_dir_all(saved.join(format!("{run}.program"))).unwrap();
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let entry = listed.as_array().unwrap().iter().find(|e| e["run"] == run.as_str()).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["kind"], "error", "{listed}");
+    assert_eq!(entry["program"], "pr-handling", "{listed}");
+    assert!(entry.get("clock").is_some(), "{listed}");
 }
 
 #[test]

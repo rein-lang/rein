@@ -311,22 +311,20 @@ pub fn list(limit: usize) -> Result<(Vec<Value>, Option<String>), SavedRunError>
     let listed = shown
         .iter()
         .filter_map(|run| {
-            let opened = match read(run) {
-                Ok(saved) => load_run(&saved).map(|project| (saved, project)),
+            let mut saved = match read(run) {
+                Ok(saved) => saved,
                 // The run was stopped after the listing began, so it is left out.
                 Err(SavedRunError::Unknown(_)) => return None,
-                Err(e) => Err(e.to_string()),
+                Err(e) => return Some(value(Some(run), &invalid_request(e.to_string()), false)),
             };
-            Some(match opened {
-                Ok((mut saved, project)) => {
-                    let next = evaluate(&project, &mut saved, now_ms());
-                    let mut v = value(Some(run), &next, false);
-                    v["program"] = saved.program.clone().into();
-                    v["clock"] = deadline_json(&saved, now_ms());
-                    v
-                }
-                Err(message) => value(Some(run), &invalid_request(message), false),
-            })
+            let next = match load_run(&saved) {
+                Ok(project) => evaluate(&project, &mut saved, now_ms()),
+                Err(message) => invalid_request(message),
+            };
+            let mut v = value(Some(run), &next, false);
+            v["program"] = saved.program.clone().into();
+            v["clock"] = deadline_json(&saved, now_ms());
+            Some(v)
         })
         .collect();
     Ok((listed, notice))

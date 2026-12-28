@@ -11,7 +11,7 @@ pub enum SavedRunError {
     Unknown(String),
     /// The run file of run `run` cannot be read: `cause` says why.
     Unreadable { run: String, cause: String },
-    /// The saved file of run `run` is damaged: `cause` says why. `rein stop` removes it.
+    /// The file of run `run` can not be parsed; it may be damaged or from another rein version: `cause` says why.
     Corrupt { run: String, cause: String },
     /// The run file of run `run` cannot be removed: `cause` says why.
     Unremovable { run: String, cause: String },
@@ -47,7 +47,10 @@ impl fmt::Display for SavedRunError {
             ),
             Self::Unreadable { run, cause } => write!(f, "cannot read run `{run}`: {cause}"),
             Self::Corrupt { run, cause } => {
-                write!(f, "the saved file of run `{run}` is damaged ({cause}); `rein stop {run}` removes it")
+                write!(
+                    f,
+                    "cannot read the saved file of run `{run}` ({cause}); it may be damaged or from another rein version; `rein stop {run}` deletes the run and its answers for good"
+                )
             }
             Self::Unremovable { run, cause } => write!(f, "cannot remove run `{run}`: {cause}"),
             Self::InvalidId(run) => write!(f, "invalid run id `{run}`"),
