@@ -324,9 +324,10 @@ impl Project {
         let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
         let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: written.into(), file: file.clone() })?;
         let s = sf.function.exported_struct().ok_or_else(|| {
+            let reason = format!("`{file}.rein` has no valid `export default interface`");
             StructError::Invalid(match sf.parse_diagnostics.first() {
-                Some(d) => format!("{} (in `{file}.rein`)", d.message),
-                None => format!("`{file}.rein` has no `export default interface`"),
+                Some(d) => format!("{reason}: {}", d.message),
+                None => reason,
             })
         })?;
         Ok((file, s))
@@ -1224,7 +1225,7 @@ fn struct_of_owner<'a>(owner: &'a Project, program: &str, rest: &str) -> Result<
     })
 }
 
-/// The message for a local struct reference that has no exported struct, or no file.
+/// The message for a local struct reference whose file is missing.
 fn missing_struct_message(source: &str) -> String {
     let base = source.rsplit('/').next().unwrap_or(source);
     format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file")
