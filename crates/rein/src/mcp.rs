@@ -45,7 +45,7 @@ struct Start {
 
 #[derive(Deserialize, JsonSchema)]
 struct ListLimit {
-    /// How many of the most recently started runs to show. Default 20.
+    /// How many of the most recently started runs to show.
     #[serde(default, deserialize_with = "whole_limit")]
     limit: Option<usize>,
 }

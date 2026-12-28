@@ -294,9 +294,10 @@ pub fn list(limit: usize) -> (Vec<Value>, Option<String>) {
     let total = runs.len();
     let shown = newest(runs, limit);
     let left = total - shown.len();
+    let next = limit.max(DEFAULT_LIMIT / 2).saturating_mul(2).min(total);
     let notice = (left > 0).then(|| match left {
-        1 => format!("1 older saved run is not shown; a higher limit shows it, such as rein runs --limit {total}"),
-        _ => format!("{left} older saved runs are not shown; a higher limit shows them, such as rein runs --limit {total}"),
+        1 => format!("1 older saved run is not shown; a higher limit shows it, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
+        _ => format!("{left} older saved runs are not shown; a higher limit shows them, such as {next} (rein runs --limit {next}, or the limit argument of rein_list). A high limit can be slow."),
     });
     let listed = shown
         .iter()
@@ -479,7 +480,10 @@ fn load_run(saved: &Saved) -> Result<Project, String> {
 }
 
 fn read(run: &str) -> Result<Saved, String> {
-    let text = fs::read_to_string(file(run)?).map_err(|_| unknown(run))?;
+    let text = fs::read_to_string(file(run)?).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => unknown(run),
+        _ => format!("cannot read run `{run}`: {e}"),
+    })?;
     serde_json::from_str(&text).map_err(|e| format!("cannot read run `{run}`: {e}"))
 }
 

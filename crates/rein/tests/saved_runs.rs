@@ -426,6 +426,43 @@ fn runs_with_a_limit_that_leaves_runs_out_writes_a_notice_to_stderr() {
 }
 
 #[test]
+fn a_notice_suggests_twice_the_limit_not_the_total() {
+    let saved = scratch("notice-twice");
+    let original = start_run(&saved);
+    // Twenty-four copies under newer ids: twenty-five runs in all.
+    let base: u128 = 0x7000_0000_0000;
+    for i in 0..24u128 {
+        copy_run(&saved, &original, &format!("run-{:x}-1-0", base + i));
+    }
+
+    let (code, stdout, stderr) = rein_streams(&saved, &["runs", "--limit", "10"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(serde_json::from_str::<Value>(stdout.trim()).unwrap().as_array().unwrap().len(), 10, "{stdout}");
+    assert!(
+        stderr.contains("notice: 15 older saved runs are not shown; a higher limit shows them, such as 20 (rein runs --limit 20, or the limit argument of rein_list). A high limit can be slow."),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_run_file_that_cannot_be_read_is_an_error_entry_about_the_read() {
+    let saved = scratch("unreadable");
+    let run = start_pr(&saved);
+    // A folder in place of the run file: the name exists, but the file cannot be read.
+    let file = saved.join(format!("{run}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    let (code, listed) = rein(&saved, &["runs"]);
+    assert_eq!(code, 0, "{listed}");
+    let entry = listed.as_array().unwrap().iter().find(|e| e["run"] == run.as_str()).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(entry["kind"], "error", "{listed}");
+    let message = entry["message"].as_str().unwrap_or_default();
+    assert!(message.contains("cannot read run"), "{listed}");
+    assert!(!message.contains("unknown run"), "{listed}");
+}
+
+#[test]
 fn runs_with_a_negative_limit_is_refused_with_a_plain_message() {
     let saved = scratch("negative-limit");
     for args in [&["runs", "--limit", "-1"][..], &["runs", "--limit=-1"][..]] {
