@@ -604,8 +604,33 @@ impl Project {
         }
     }
 
+    /// The `.struct.rein` files that function `from` uses: its struct parameter and its struct answers, as project
+    /// paths that [`Project::get`] takes. A struct that does not resolve has none.
+    fn struct_files(&self, from: &str, f: &Function) -> Vec<String> {
+        let refs = f.struct_param().map(|p| p.ty.clone()).into_iter().chain(f.answer_struct_refs().into_iter().map(|(_, r)| r));
+        refs.filter_map(|r| {
+            let StructRef::Ref(r) = r else { return None };
+            match program_type_path(&r.value) {
+                Some((program, rest)) => {
+                    let (file, _) = self.program_struct(from, program, rest).ok()?;
+                    Some(format!("@{program}/{file}"))
+                }
+                None => {
+                    let found = match from.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
+                        Some((program, path)) => self.linked(program)?.project.struct_for(path, &r.value),
+                        None => self.struct_for(from, &r.value),
+                    };
+                    let (file, _) = found.ok()?;
+                    Some(self.qualify(from, &file))
+                }
+            }
+        })
+        .collect()
+    }
+
     /// One error per fault that a hand-off from `name` can reach in other programs. A reference that does not resolve
-    /// is one, and so is a fault in a reached file: a syntax error, or a used import that does not check. A reference
+    /// is one, and so is a fault in a reached file: a syntax error, or a used import that does not check. A struct file
+    /// that a reached function uses is reached too, and so is a struct reference that does not resolve. A reference
     /// written in `name` itself is the checker's error, so it is not repeated here. The run would fail when it reached
     /// the fault, so the agent learns it before the first step.
     fn missing_programs(&self, name: &str, f: &Function) -> Vec<Diagnostic> {
@@ -616,6 +641,8 @@ impl Project {
             .filter_map(|k| bound_path(bindings.get(&k)?))
             .collect();
         let entries: BTreeSet<String> = queue.iter().cloned().collect();
+        // A struct of another program that `name` uses is reached too. Its syntax error is reported below.
+        queue.extend(self.struct_files(name, f).into_iter().filter(|s| s.starts_with('@')));
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         while let Some(from) = queue.pop_front() {
@@ -666,8 +693,20 @@ impl Project {
                     false => crate::import_check::name_problem(&linked.project, path, import),
                 };
                 let Some((_, reason)) = problem else { continue };
-                if is_function && is_program_key(import.reference()) {
+                // A type of a third program fails in that program. `from` only imports it, so it is not to blame.
+                let external = if is_function { is_program_key(import.reference()) } else { program_type_path(import.reference()).is_some() };
+                if external && is_function {
                     out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
+                } else if external {
+                    out.push(Diagnostic::error(Span::default(), format!("`{from}` imports `{}`: {reason}", import.path.value)));
+                } else {
+                    out.push(broken(reason));
+                }
+            }
+            queue.extend(self.struct_files(&from, &sf.function));
+            for (r, reason) in unbound_structs(&sf.function) {
+                if matches!(r, StructRef::Ref(_)) && program_type_path(&r.name().value).is_some() {
+                    out.push(Diagnostic::error(Span::default(), format!("`{from}` imports `{}`: {reason}", r.name().value)));
                 } else {
                     out.push(broken(reason));
                 }
@@ -830,12 +869,15 @@ impl Project {
     /// What a reference written in function `from` names, for the checker. A function reports the name and type of
     /// every parameter, and a template the names of all its parameters, so a call can bind them by name.
     fn kind_for(&self, from: &str, key: &str) -> Result<Kind, String> {
-        Ok(match self.binding_for(from, key)? {
+        let binding = self.binding_for(from, key)?;
+        // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
+        if let Binding::Function(path) | Binding::Template { path: Some(path), .. } = &binding {
+            if let Some(d) = self.get(path).and_then(|sf| sf.parse_diagnostics.first()) {
+                return Err(format!("{} (in `{path}`)", d.message));
+            }
+        }
+        Ok(match binding {
             Binding::Function(path) => {
-                // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
-                if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
-                    return Err(format!("{} (in `{path}`)", d.message));
-                }
                 let (params, optional) = self.get(&path).map_or_else(
                     || (Vec::new(), Vec::new()),
                     |sf| {
@@ -1401,6 +1443,22 @@ fn bound_path(b: &Binding<'_>) -> Option<String> {
         Binding::Function(path) | Binding::Template { path: Some(path), .. } => Some(path.clone()),
         _ => None,
     }
+}
+
+/// The struct references of `f` that do not bind, with the reason. A reference that a used import names is left out:
+/// that import reports its own failure.
+fn unbound_structs(f: &Function) -> Vec<(StructRef, String)> {
+    let param = f.struct_param().map(|p| (p.ty.clone(), f.input_struct.as_ref()));
+    let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (r, f.answer_struct(&a)));
+    param
+        .into_iter()
+        .chain(answers)
+        .filter_map(|(r, found)| {
+            let Some(Err(reason)) = found else { return None };
+            let imported = f.imports.iter().any(|i| i.used && i.is_struct() && i.reference() == r.name().value);
+            (!imported).then(|| (r, reason.clone()))
+        })
+        .collect()
 }
 
 /// The names of some parameters, in order.
