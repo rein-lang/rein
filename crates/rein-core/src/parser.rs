@@ -108,6 +108,16 @@ impl Parser {
         )
     }
 
+    /// Text after the one item that a file holds. The kind of the file picks the rule.
+    fn after_the_item(&self, span: Span, found: &str) -> Diagnostic {
+        let rule = if self.struct_file {
+            "a struct file holds one `export default interface`"
+        } else {
+            "a file holds one `export default function`"
+        };
+        Diagnostic::error(span, format!("expected end of file, found {found}; {rule}"))
+    }
+
     fn expect(&mut self, want: Tok, expected: &str) -> Result<Span, Diagnostic> {
         if *self.peek() == want {
             Ok(self.bump())
@@ -219,10 +229,7 @@ impl Parser {
                     return Err(self.unexpected("`default`"));
                 }
                 if f.name.is_some() {
-                    return Err(Diagnostic::error(
-                        export,
-                        format!("expected end of file, found {found}; a file holds one `export default function`"),
-                    ));
+                    return Err(self.after_the_item(export, &found));
                 }
                 self.function(f, doc, export, timeout)?;
                 continue;
@@ -235,23 +242,8 @@ impl Parser {
             }
             match self.peek() {
                 Tok::Eof if f.name.is_some() || f.exported_struct().is_some() => break,
-                _ if f.name.is_some() => {
-                    return Err(Diagnostic::error(
-                        self.span(),
-                        format!(
-                            "expected end of file, found {}; a file holds one `export default function`",
-                            self.peek().describe()
-                        ),
-                    ));
-                }
-                _ if self.struct_file && f.exported_struct().is_some() => {
-                    return Err(Diagnostic::error(
-                        self.span(),
-                        format!(
-                            "expected end of file, found {}; a struct file holds one `export default interface`",
-                            self.peek().describe()
-                        ),
-                    ));
+                _ if f.name.is_some() || (self.struct_file && f.exported_struct().is_some()) => {
+                    return Err(self.after_the_item(self.span(), &self.peek().describe()));
                 }
                 _ => {
                     let expected = if self.struct_file { "`export default interface`" } else { "`export default function`" };

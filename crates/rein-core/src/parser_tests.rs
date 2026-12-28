@@ -272,6 +272,21 @@ fn stray_text_after_a_struct_interface_names_the_struct_file_rule() {
 }
 
 #[test]
+fn text_after_a_function_in_a_struct_file_names_the_struct_file_rule() {
+    let head = "/** d */\nexport default function f() { return `x`; }\n";
+    let (_, diags) = parse_file(&format!("{head}garbage here\n"), true);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(
+        diags[0].message,
+        "expected end of file, found name `garbage`; a struct file holds one `export default interface`"
+    );
+    let (_, diags) = parse_file(&format!("{head}/** d */\nexport default function g() {{ return `y`; }}\n"), true);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].message.starts_with("expected end of file, found "), "{diags:?}");
+    assert!(diags[0].message.ends_with("a struct file holds one `export default interface`"), "{diags:?}");
+}
+
+#[test]
 fn an_empty_file_has_the_missing_export_code_for_both_kinds() {
     let (_, diags) = parse_file("", false);
     assert_eq!(diags.len(), 1, "{diags:?}");
