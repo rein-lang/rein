@@ -150,7 +150,7 @@ Check an example:
 cargo run -p rein -- check examples/rein/merge-pr
 ```
 
-Examples: [merge-pr](examples/rein/merge-pr), [incident-triage](examples/rein/incident-triage), [support-ticket](examples/rein/support-ticket), [pr-handling](examples/rein/pr-handling), [priority-work](examples/rein/priority-work).
+Examples: [merge-pr](https://github.com/rein-lang/examples/tree/main/rein/merge-pr), [incident-triage](https://github.com/rein-lang/examples/tree/main/rein/incident-triage), [support-ticket](https://github.com/rein-lang/examples/tree/main/rein/support-ticket), [pr-handling](https://github.com/rein-lang/examples/tree/main/rein/pr-handling), [priority-work](https://github.com/rein-lang/examples/tree/main/rein/priority-work).
 
 The VS Code extension lives in [rein-lang/vscode-rein](https://github.com/rein-lang/vscode-rein). Its tests run there with `pnpm test`.
 
@@ -171,7 +171,7 @@ The docs site and the landing page live in [rein-lang/rein-lang.com](https://git
 ## Docs
 
 - [Language reference](https://github.com/rein-lang/rein-lang.com/blob/main/language/spec.md): syntax, rules, evaluation, CLI.
-- [Decisions](https://github.com/rein-lang/rein-lang.com/blob/main/language/decisions.md): owner facts, PoC choices, open questions.
+- [Decisions](https://github.com/rein-lang/rein-lang.com/blob/main/internal/decisions.md): owner facts, PoC choices, open questions.
 - [Agent interface](https://github.com/rein-lang/rein-lang.com/blob/main/language/interface.md): programs as named apps, the MCP host, and `rein run`.
 - [Rein and skills](https://rein-lang.com/docs/rein-vs-skills): the use cases for a skill and for a Rein process.
 - [Progressive disclosure](https://rein-lang.com/docs/progressive-disclosure): how a skill and a Rein program give the agent its text.
