@@ -221,6 +221,8 @@ fn check_applies_the_branch_limit_and_the_program_still_runs() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("rein.json:1:1: error: `entry` in rein.json names `gone.rein`"), "{stdout}");
     assert!(stdout.contains(" [missing-entry]\n"), "{stdout}");
+    let out = rein(&["eval", "main", "--root", path, "--set", "a=yes", "--json"]);
+    assert_eq!(code(&out), 0, "eval does not need the entry: {}", String::from_utf8_lossy(&out.stdout));
     fs::remove_file(root.join("rein.json")).unwrap();
 
     // The branch error keeps its place among the rows of the other files.

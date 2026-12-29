@@ -149,6 +149,7 @@ fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     };
     let mut rows = rows(&project, &scope, deny_deprecated);
     rows.extend(branch_row(&project, &scope));
+    rows.extend(project.entry_diagnostic().map(|d| row(&manifest_path(&project), 0, 0, &d)));
     sort_rows(&mut rows);
     let errors = rows.iter().filter(|r| r.severity == Severity::Error).count();
     let warnings = rows.len() - errors;
@@ -622,10 +623,15 @@ fn rows(project: &Project, scope: &Path, deny_deprecated: bool) -> Vec<Row> {
         rows.extend(project.project_diagnostics().iter().map(|d| row(&file, 0, 0, d)));
     }
     // A bad manifest applies to every file, so it shows for any scope.
-    let manifest = display_path(&project.root.join(rein_core::flows::MANIFEST));
+    let manifest = manifest_path(project);
     rows.extend(project.manifest_diagnostics().iter().map(|d| row(&manifest, 0, 0, d)));
     sort_rows(&mut rows);
     rows
+}
+
+/// The path of `rein.json`, as a row prints it.
+fn manifest_path(project: &Project) -> String {
+    display_path(&project.root.join(rein_core::flows::MANIFEST))
 }
 
 /// Rows print in the order of their file, then of their place in it.

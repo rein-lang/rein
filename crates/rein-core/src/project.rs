@@ -201,12 +201,8 @@ impl Project {
             };
             files.insert(name, SourceFile { path, text, function, parse_diagnostics });
         }
-        let (max_function_lines, max_line_length, mut manifest_diagnostics) = read_limits(&root);
+        let (max_function_lines, max_line_length, manifest_diagnostics) = read_limits(&root);
         let entry = read_entry(&root);
-        // A missing `main.rein` has its own error, see `project_diagnostics`.
-        if entry != ENTRY && !files.contains_key(&entry) {
-            manifest_diagnostics.push(ProgramError::MissingEntry { entry: entry.clone() }.at(Span::default()));
-        }
         let dependencies = crate::dependencies::read(&root);
         let mut project = Self {
             root,
@@ -798,8 +794,15 @@ impl Project {
         })
     }
 
-    /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer,
-    /// or an `entry` that names no file.
+    /// The error for an `entry` in `rein.json` that names no file. A missing `main.rein` has its own error,
+    /// see [`Project::project_diagnostics`]. It is not in [`Project::manifest_diagnostics`], because every error
+    /// there stops `rein eval`, which does not need the entry.
+    pub fn entry_diagnostic(&self) -> Option<Diagnostic> {
+        (self.entry != ENTRY && !self.files.contains_key(&self.entry))
+            .then(|| ProgramError::MissingEntry { entry: self.entry.clone() }.at(Span::default()))
+    }
+
+    /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
     pub fn manifest_diagnostics(&self) -> &[Diagnostic] {
         &self.manifest_diagnostics
     }

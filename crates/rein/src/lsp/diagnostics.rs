@@ -48,6 +48,7 @@ pub fn refresh(connection: &Connection, docs: &Docs, published: &mut BTreeSet<Ur
             .project_diagnostics()
             .iter()
             .chain(project.manifest_diagnostics())
+            .chain(&project.entry_diagnostic())
             .map(|d| to_lsp("", d))
             .collect();
         if !extra.is_empty() {

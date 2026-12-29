@@ -1,4 +1,4 @@
-//! The errors of a whole program that `rein check` reports and that do not stop a run.
+//! The errors of a whole program that only `rein check` and the editor report. No other command stops on them.
 //! `Display` gives the message the user reads, and `code` a short name that does not change with the text.
 
 use crate::diagnostic::{Diagnostic, Span};
@@ -39,7 +39,7 @@ impl std::fmt::Display for ProgramError {
             Self::MissingEntry { entry } => write!(
                 f,
                 "`entry` in {} names `{entry}.rein`, but the program has no such file. \
-                 Set `entry` to a file of the program",
+                 Set `entry` to the path of a file in the program, such as `main.rein`",
                 crate::flows::MANIFEST
             ),
         }
