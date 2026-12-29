@@ -329,11 +329,11 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The exit code of `rein step`. A request is a normal next step, so it exits 0; `rein run` and saved runs keep
-/// `exit_code`, which says what they wait for.
+/// The exit code of `rein step`. A question or a request is a normal next step, so it exits 0; `rein run` and saved
+/// runs keep `exit_code`, which says what they wait for.
 fn step_exit_code(response: &StepResponse) -> u8 {
     match response {
-        StepResponse::Request { .. } => OK,
+        StepResponse::Question { .. } | StepResponse::Request { .. } => OK,
         _ => exit_code(response),
     }
 }

@@ -47,7 +47,6 @@ fn step(runs: &Path, answers: &[&str]) {
     for answer in answers {
         cmd.arg("--answer").arg(answer);
     }
-    // The exit code of a waiting step is not zero, so the output is read, not the status.
     cmd.env("REIN_RUNS_DIR", runs)
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .output()

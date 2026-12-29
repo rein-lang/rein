@@ -83,15 +83,15 @@ The agent steps the process with `rein step`. The runtime keeps no state, so eac
 $ cd examples/rein/support-ticket
 $ rein step --json
 {"kind":"question","version":1,"key":"main.vip","function":"main","name":"vip","type":"boolean","options":null,"description":"Is the customer on the VIP plan?","answers":{},"trace":["main"]}
-# exit 2
+# exit 0
 
 $ rein step --json --answer main.vip=no
 {"kind":"question","version":1,"key":"main.category","function":"main","name":"category","type":"union","options":["billing","account","how_to"],"description":"What category best fits the ticket?","answers":{"main.vip":"no"},"trace":["main"]}
-# exit 2
+# exit 0
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to
 {"kind":"question","version":1,"key":"faq.article_found","function":"faq","name":"article_found","type":"boolean","options":null,"description":"Did you find a help article that answers the question?","answers":{"main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}
-# exit 2
+# exit 0
 
 $ rein step --json --answer main.vip=no --answer main.category=how_to --answer faq.article_found=yes
 {"kind":"request","version":1,"key":"faq.solved","function":"faq","instruction":"Reply with the help article link and ask the customer if it solved the problem.","response":{"name":"solved","type":"boolean","options":null,"description":"Did the customer confirm the article solved the problem?"},"answers":{"faq.article_found":"yes","main.category":"how_to","main.vip":"no"},"trace":["main","faq"]}

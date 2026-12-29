@@ -156,7 +156,7 @@ fn list_finds_user_packages_by_their_link_names() {
 
     // A package runs by its link name, and `rein show` prints its source.
     let step = sb.rein(&sb.work(), &["step", "plain-tool", "--json"]).output().unwrap();
-    assert_eq!(step.status.code(), Some(2));
+    assert_eq!(step.status.code(), Some(0));
     let step: Value = serde_json::from_slice(&step.stdout).unwrap();
     assert_eq!((step["kind"].as_str(), step["key"].as_str()), (Some("question"), Some("main.urgent")));
     let show = sb.rein(&sb.work(), &["show", "pr-v2"]).output().unwrap();

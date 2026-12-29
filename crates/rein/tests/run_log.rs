@@ -148,7 +148,7 @@ fn empty_runs_dir_turns_logging_off_and_writes_nothing() {
         None,
         &env,
     );
-    assert_eq!(step.status.code(), Some(2));
+    assert_eq!(step.status.code(), Some(0));
     assert!(
         !state.exists(),
         "logging off must not create {}",

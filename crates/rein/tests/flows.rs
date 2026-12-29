@@ -151,7 +151,7 @@ fn step_with_flow_runs_the_named_flow() {
     let sb = Sandbox::new("stepflow");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
     let out = sb.run(&examples, &["step", "--flow", "support-ticket", "--json"]);
-    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
     let v = json_out(&out);
     assert_eq!(v["kind"], "question");
     assert_eq!(v["key"], "main.vip");
@@ -181,7 +181,7 @@ fn stdin_request_with_flow_field_steps_that_flow() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
     let req = json!({"version": 1, "flow": "support-ticket", "answers": {"main.vip": "no"}}).to_string();
     let out = sb.run_with_stdin(&examples, &["step", "--stdin"], &req);
-    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
     let v = json_out(&out);
     assert_eq!(v["key"], "main.category");
 }
@@ -193,7 +193,7 @@ fn stdin_request_accepts_input_as_well_as_inputs() {
     for field in ["input", "inputs"] {
         let req = json!({"version": 1, "flow": "support-ticket", field: {}}).to_string();
         let out = sb.run_with_stdin(&examples, &["step", "--stdin"], &req);
-        assert_eq!(code(&out), 2, "{field}: {}", stdout(&out));
+        assert_eq!(code(&out), 0, "{field}: {}", stdout(&out));
         assert_eq!(json_out(&out)["key"], "main.vip", "{field}");
     }
     let both = json!({"version": 1, "flow": "support-ticket", "input": {}, "inputs": {}}).to_string();
@@ -343,13 +343,13 @@ fn step_runs_a_program_from_its_entry_file() {
     let path = file.to_str().unwrap();
     // Run from a folder with no `rein/`: the file alone decides the project root.
     let out = sb.run(&sb.home, &["step", path, "--json"]);
-    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
     let v = json_out(&out);
     assert_eq!(v["kind"], "question");
     assert_eq!(v["key"], "review.green");
 
     let out = sb.run(&sb.home, &["step", path, "--answer", "review.green=no", "--json"]);
-    assert_eq!(code(&out), 2, "{}", stdout(&out));
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
     let v = json_out(&out);
     assert_eq!(v["key"], "ci/fix.pushed");
     assert_eq!(v["function"], "ci/fix");
