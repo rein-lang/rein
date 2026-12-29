@@ -1165,8 +1165,18 @@ fn a_function_whose_folder_holds_the_entry_gives_no_nesting_warning() {
     let project = Project::load(&root).unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(project.entry(), "app/start");
+    assert!(project.manifest_diagnostics().is_empty(), "{:?}", project.manifest_diagnostics());
     assert!(!has(&project.check()["app"], Severity::Warning, "only called by"), "{:?}", project.check()["app"]);
     assert_eq!(project.nest_target("app"), None);
+}
+
+#[test]
+fn an_entry_that_names_no_file_is_a_manifest_error() {
+    let long = "/** l */\nexport default function long() { return `l` }\n";
+    let project = flow_of("entry-missing", Some(r#"{"entry": "gone.rein"}"#), long);
+    let [error] = project.manifest_diagnostics() else { panic!("{:?}", project.manifest_diagnostics()) };
+    assert_eq!((error.severity, error.code), (Severity::Error, Some("missing-entry")));
+    assert!(error.message.contains("names `gone.rein`"), "{}", error.message);
 }
 
 #[test]

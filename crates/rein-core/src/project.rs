@@ -19,6 +19,7 @@ use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
 use crate::imports::{path_error, program_type_path};
 use crate::parser::parse_file;
+use crate::program_error::ProgramError;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
@@ -199,8 +200,12 @@ impl Project {
             };
             files.insert(name, SourceFile { path, text, function, parse_diagnostics });
         }
-        let (max_function_lines, max_line_length, manifest_diagnostics) = read_limits(&root);
+        let (max_function_lines, max_line_length, mut manifest_diagnostics) = read_limits(&root);
         let entry = read_entry(&root);
+        // A missing `main.rein` has its own error, see `project_diagnostics`.
+        if entry != ENTRY && !files.contains_key(&entry) {
+            manifest_diagnostics.push(ProgramError::MissingEntry { entry: entry.clone() }.at(Span::default()));
+        }
         let dependencies = crate::dependencies::read(&root);
         let mut project = Self {
             root,
@@ -788,14 +793,12 @@ impl Project {
         let entry = self.files.get(&self.entry)?;
         let count = self.branches();
         (count > MAX_PROGRAM_BRANCHES).then(|| {
-            let message = format!(
-                "the program has {count} branches of logic; the limit is {MAX_PROGRAM_BRANCHES}. It has more than one responsibility. Move part of it into its own program and call it"
-            );
-            Diagnostic::error(entry.function.header, message)
+            ProgramError::BranchLimit { count, limit: MAX_PROGRAM_BRANCHES }.at(entry.function.header)
         })
     }
 
-    /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
+    /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer,
+    /// or an `entry` that names no file.
     pub fn manifest_diagnostics(&self) -> &[Diagnostic] {
         &self.manifest_diagnostics
     }

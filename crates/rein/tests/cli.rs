@@ -210,8 +210,27 @@ fn check_applies_the_branch_limit_and_the_program_still_runs() {
         assert_eq!(code(&out), 1);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("main.rein:5:1: error: the program has 21 branches of logic; the limit is 20."), "{stdout}");
+        assert!(stdout.contains(" [branch-limit]\n"), "{stdout}");
         assert_eq!(stdout.matches(": error: ").count(), 1, "{stdout}");
     }
+
+    // An entry that names no file does not hide the limit without a word.
+    fs::write(root.join("rein.json"), r#"{"entry": "gone.rein"}"#).unwrap();
+    let out = rein(&["check", path]);
+    assert_eq!(code(&out), 1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("rein.json:1:1: error: `entry` in rein.json names `gone.rein`"), "{stdout}");
+    assert!(stdout.contains(" [missing-entry]\n"), "{stdout}");
+    fs::remove_file(root.join("rein.json")).unwrap();
+
+    // The branch error keeps its place among the rows of the other files.
+    let broken = root.join("zed.rein");
+    fs::write(&broken, "nonsense\n").unwrap();
+    let out = rein(&["check", path]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let branches = stdout.find("branches of logic").expect("the branch error");
+    assert!(branches < stdout.find("zed.rein:").expect("the error of zed.rein"), "{stdout}");
+    fs::remove_file(&broken).unwrap();
 
     let out = rein(&["step", "--root", path, "--json"]);
     assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stdout));

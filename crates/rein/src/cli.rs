@@ -149,6 +149,7 @@ fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     };
     let mut rows = rows(&project, &scope, deny_deprecated);
     rows.extend(branch_row(&project, &scope));
+    sort_rows(&mut rows);
     let errors = rows.iter().filter(|r| r.severity == Severity::Error).count();
     let warnings = rows.len() - errors;
     let deprecated = rows.iter().filter(|r| r.deprecated).count();
@@ -623,8 +624,13 @@ fn rows(project: &Project, scope: &Path, deny_deprecated: bool) -> Vec<Row> {
     // A bad manifest applies to every file, so it shows for any scope.
     let manifest = display_path(&project.root.join(rein_core::flows::MANIFEST));
     rows.extend(project.manifest_diagnostics().iter().map(|d| row(&manifest, 0, 0, d)));
-    rows.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
+    sort_rows(&mut rows);
     rows
+}
+
+/// Rows print in the order of their file, then of their place in it.
+fn sort_rows(rows: &mut [Row]) {
+    rows.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
 }
 
 /// The row for a program with too many branches, when `scope` holds its entry. Only `rein check` shows it:
@@ -651,8 +657,9 @@ fn row(file: &str, line: usize, col: usize, d: &Diagnostic) -> Row {
         Severity::Error => "error",
         Severity::Warning => "warning",
     };
+    let code = d.code.map(|c| format!(" [{c}]")).unwrap_or_default();
     Row {
-        line: format!("{file}:{}:{}: {label}: {}", line + 1, col + 1, d.message),
+        line: format!("{file}:{}:{}: {label}: {}{code}", line + 1, col + 1, d.message),
         start: d.span.start,
         severity: d.severity,
         file: file.to_string(),

@@ -271,6 +271,7 @@ fn a_program_over_the_branch_limit_is_an_error_on_the_header_of_main() {
     let diags = server.wait_diagnostics(&main, |d| has_message(d, "has 21 branches of logic; the limit is 20."));
     let error = diags.iter().find(|d| d["message"].as_str().unwrap().contains("branches of logic")).unwrap();
     assert_eq!(error["severity"], 1);
+    assert_eq!(error["code"], "branch-limit");
     assert_eq!(error["range"]["start"], json!({"line": 2, "character": 0}));
 
     server.shutdown();

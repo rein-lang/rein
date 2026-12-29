@@ -13,7 +13,7 @@ A Rein program asks one question at a time. The agent answers, and the program g
 - **No skipped steps.** The agent gets the next step only after it answers.
 - **The same result each run.** The same answers lead to the same step.
 - **See what happened.** `rein watch` shows the agents that run now and the step each one waits on. `rein graph` and `rein debug` show the path.
-- **Change it safely.** `rein check` reports each place that needs a new case, and fails a program with more than 20 branches of logic.
+- **Change it safely.** `rein check` reports each place that needs a new case.
 - **Install, share and update like an app.** `rein install -g <package>`, `rein list` and `rein update`.
 - **The agent finds its apps.** `rein agent-context` and `rein hook` give the agent the list of visible programs. The agent starts the one that matches the task.
 - **Asks a person when it must.** A program can stop, ask a person, and branch on the answer.
@@ -177,7 +177,7 @@ The docs site and the landing page live in [rein-lang/rein-lang.com](https://git
 - [Progressive disclosure](https://rein-lang.com/docs/progressive-disclosure): how a skill and a Rein program give the agent its text.
 - [Why not an existing language](https://rein-lang.com/docs/why-not-a-programming-language): why Rein handles decision trees, not logic.
 
-Enable the repo hooks once with `git config core.hooksPath .githooks`. The pre-push hook needs `linecheck` and runs it. It builds `rein` from the branch and runs `rein check` on every installed program (`scripts/check-installed-programs.sh`). A checker change that breaks an installed program blocks the push. A program whose only error is the branch limit is listed, and does not block. The CLI pages of the site are the output of `rein docs-cli`, copied into rein-lang/rein-lang.com.
+Enable the repo hooks once with `git config core.hooksPath .githooks`. The pre-push hook needs `linecheck` and runs it. It builds `rein` from the branch and runs `rein check` on every installed program (`scripts/check-installed-programs.sh`). A checker change that breaks an installed program blocks the push. The CLI pages of the site are the output of `rein docs-cli`, copied into rein-lang/rein-lang.com.
 
 ## Credits
 
