@@ -162,8 +162,9 @@ pub fn walk<'a>(project: &'a Project, entry: &str, response: &'a StepResponse) -
     // A request is asked at the last node its function's walk reaches. After an `await` callee ends, that is the
     // caller's `await` node, not the callee's outcome.
     let asked = asker.and_then(|f| b.paths.get(f.as_str())).and_then(|p| p.last().cloned());
-    // The walk stops in the last function of the trace, which a cycle entered before the others.
-    let end = trace.last().and_then(|f| b.paths.get(f.as_str())).and_then(|p| p.last().cloned());
+    // The walk stops in the last function of the trace, which a cycle entered before the others. A function of
+    // another program has no path here, so the caller's node of that program is marked.
+    let end = trace.iter().rev().find_map(|f| b.paths.get(f.as_str())).and_then(|p| p.last().cloned());
     let mut path: Vec<String> = Vec::new();
     for id in trace.iter().filter_map(|f| b.paths.remove(f)).flatten() {
         if !path.contains(&id) {
