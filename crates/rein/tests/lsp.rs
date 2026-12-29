@@ -260,6 +260,24 @@ fn a_function_over_the_line_limit_is_an_error_on_its_header() {
 }
 
 #[test]
+fn a_program_over_the_branch_limit_is_an_error_on_the_header_of_main() {
+    let root = temp_project("branches");
+    let mut server = Server::start();
+    initialize(&mut server);
+
+    let main = uri_of(&root, "main.rein");
+    let ifs = "  if (a) { return `x`; }\n\n".repeat(21);
+    server.open(&main, &format!("/** Entry. */\n@timeout(0)\nexport default function main(\n  /** A. */\n  a: boolean,\n) {{\n{ifs}  return `y`;\n}}\n"));
+    let diags = server.wait_diagnostics(&main, |d| has_message(d, "has 21 branches of logic; the limit is 20."));
+    let error = diags.iter().find(|d| d["message"].as_str().unwrap().contains("branches of logic")).unwrap();
+    assert_eq!(error["severity"], 1);
+    assert_eq!(error["range"]["start"], json!({"line": 2, "character": 0}));
+
+    server.shutdown();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_line_over_the_length_limit_is_an_error_on_its_overflow() {
     let root = temp_project("width");
     let mut server = Server::start();

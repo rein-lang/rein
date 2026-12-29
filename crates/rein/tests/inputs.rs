@@ -171,10 +171,12 @@ fn pr_handling_draft_stops_and_names_the_link() {
 }
 
 #[test]
-fn pr_handling_checks_with_no_errors_or_warnings() {
+fn pr_handling_checks_with_no_warnings_and_only_the_branch_limit_error() {
     let out = rein(&["check", example().to_str().unwrap()], None);
-    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
-    assert!(stderr(&out).contains("0 errors, "), "{}", stderr(&out));
+    // shortcut: the example has 24 branches; expect `0 errors` again once rein-lang/examples splits it.
+    assert_eq!(code(&out), 1, "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("error: the program has 24 branches of logic;"), "{}", stdout(&out));
+    assert!(stderr(&out).contains("1 errors, "), "{}", stderr(&out));
     // ponytail: the example still lets callees ask their `boolean` and union parameters; drop this filter and
     // expect `0 warnings` again once rein-lang/examples passes every parameter.
     // The `@` references of the example are deprecated; they are not what this test checks.

@@ -19,16 +19,28 @@ if [ ! -s "$list" ]; then
 fi
 
 failed=""
+over_limit=""
 # Columns: scope version name path description. The path has no spaces in the default layout.
 while read -r _scope _version name dir _rest; do
   code=0
   out="$("$rein" check "$dir" 2>&1)" || code=$?
   echo "$name: $(printf '%s\n' "$out" | tail -n 1)"
-  if [ "$code" -ne 0 ]; then
+  if [ "$code" -eq 0 ]; then
+    continue
+  fi
+  # The branch limit does not stop a run, so it alone does not block a push. Any other failure does.
+  if [ "$(printf '%s\n' "$out" | grep -c ': error: ')" -eq 1 ] &&
+    printf '%s\n' "$out" | grep -q ': error: the program has [0-9]* branches of logic;'; then
+    over_limit="$over_limit $name"
+  else
     printf '%s\n' "$out"
     failed="$failed $name"
   fi
 done < "$list"
+
+if [ -n "$over_limit" ]; then
+  echo "installed programs over the branch limit; split them:$over_limit" >&2
+fi
 
 if [ -n "$failed" ]; then
   echo "installed programs fail the check:$failed" >&2

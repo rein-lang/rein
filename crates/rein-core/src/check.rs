@@ -161,6 +161,10 @@ pub const DEFAULT_MAX_FUNCTION_LINES: u64 = 40;
 /// The default most characters a line may hold. It is Prettier's default `printWidth`.
 pub const DEFAULT_MAX_LINE_LENGTH: u64 = 80;
 
+/// The most branches of logic one program may have. More means it has more than one responsibility.
+/// No `rein.json` setting raises it.
+pub const MAX_PROGRAM_BRANCHES: usize = 20;
+
 /// Checks every line of a file. A line holds at most `max` characters. A character is a Unicode scalar value,
 /// not a byte, and a tab counts as one. A longer line is an error on its overflow: from character `max + 1` to
 /// the end of the line.

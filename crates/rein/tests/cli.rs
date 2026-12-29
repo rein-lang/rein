@@ -183,6 +183,46 @@ fn check_applies_the_function_line_limit() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// A program of `ifs` branches in `main.rein` and 10 `case` branches in `other.rein`, one of them with two labels.
+fn write_branches(root: &Path, ifs: usize) {
+    let body = "  if (a) { return `x`; }\n\n".repeat(ifs);
+    let main = format!("import {{ other }} from \"./other\";\n\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** A. */\n  a: boolean,\n) {{\n{body}  return other;\n}}\n");
+    let labels: String = (0..11).map(|i| format!("  | \"v{i}\"\n")).collect();
+    let cases: String = (1..10).map(|i| format!("    case \"v{i}\": return `r`;\n")).collect();
+    let other = format!("/** Other. */\nexport default function other(\n  /** K. */\n  k:\n{labels},\n) {{\n  switch (k) {{\n    case \"v0\": case \"v10\": return `r`;\n{cases}  }}\n}}\n");
+    fs::write(root.join("main.rein"), main).unwrap();
+    fs::write(root.join("other.rein"), other).unwrap();
+}
+
+#[test]
+fn check_applies_the_branch_limit_and_the_program_still_runs() {
+    let root = temp_dir("branches");
+    let path = root.to_str().unwrap();
+
+    write_branches(&root, 10);
+    let out = rein(&["check", path]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stdout));
+
+    write_branches(&root, 11);
+    let main = root.join("main.rein");
+    for scope in [path, main.to_str().unwrap()] {
+        let out = rein(&["check", scope]);
+        assert_eq!(code(&out), 1);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("main.rein:5:1: error: the program has 21 branches of logic; the limit is 20."), "{stdout}");
+        assert_eq!(stdout.matches(": error: ").count(), 1, "{stdout}");
+    }
+
+    let out = rein(&["step", "--root", path, "--json"]);
+    assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(json(&out)["key"], "main.a");
+
+    let out = rein(&["eval", "main", "--root", path, "--set", "a=yes", "--json"]);
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stdout));
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn check_applies_the_line_length_limit() {
     // Line 4 is `  return "` + 69 letters + `";`: 81 characters.
