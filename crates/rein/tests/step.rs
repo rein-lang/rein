@@ -107,6 +107,20 @@ fn stdin_walk_reaches_done_and_feeds_back_answers() {
 }
 
 #[test]
+fn a_boolean_answer_comes_back_as_a_json_boolean() {
+    let flag = json(&step_flags(&["--json", "--answer", "main.vip=false"]));
+    let boolean = json(&step_stdin(&json!({ "answers": { "main.vip": false } })));
+    let text = json(&step_stdin(&json!({ "answers": { "main.vip": "false" } })));
+    for v in [&flag, &boolean, &text] {
+        assert_eq!(v["key"], "main.category", "{v}");
+        assert_eq!(v["answers"], json!({ "main.vip": false }), "{v}");
+    }
+    // The caller resends the reply's answers unchanged.
+    let resent = json(&step_stdin(&json!({ "answers": flag["answers"] })));
+    assert_eq!(resent["answers"], flag["answers"], "{resent}");
+}
+
+#[test]
 fn stdin_walk_states_each_key_once() {
     let out = step_stdin(&json!({ "answers": {} }));
     let v = json(&out);
