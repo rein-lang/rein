@@ -28,6 +28,7 @@ pub fn refresh(connection: &Connection, docs: &Docs, published: &mut BTreeSet<Ur
     for root in roots {
         let project = build_project(docs, &root);
         let diags = project.check();
+        let mut branches = project.branch_diagnostic();
         for (name, sf) in &project.files {
             if Project::find_root(&sf.path) != root {
                 continue;
@@ -38,17 +39,17 @@ pub fn refresh(connection: &Connection, docs: &Docs, published: &mut BTreeSet<Ur
                 .map(|ds| ds.iter().map(|d| to_lsp(&sf.text, d)).collect())
                 .unwrap_or_default();
             if name == project.entry() {
-                list.extend(project.branch_diagnostic().map(|d| to_lsp(&sf.text, &d)));
+                list.extend(branches.take().map(|d| to_lsp(&sf.text, &d)));
             }
             lists.insert(file_uri, list);
         }
         // The client does not open main.rein, so project errors go on an open file of the project.
-        // Without one, they go on the file that changed.
+        // Without one, they go on the file that changed. The branch limit is one of them when the entry has no file.
         let extra: Vec<Diagnostic> = project
             .project_diagnostics()
             .iter()
             .chain(project.manifest_diagnostics())
-            .chain(&project.entry_diagnostic())
+            .chain(&branches)
             .map(|d| to_lsp("", d))
             .collect();
         if !extra.is_empty() {

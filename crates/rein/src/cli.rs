@@ -149,7 +149,6 @@ fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     };
     let mut rows = rows(&project, &scope, deny_deprecated);
     rows.extend(branch_row(&project, &scope));
-    rows.extend(project.entry_diagnostic().map(|d| row(&manifest_path(&project), 0, 0, &d)));
     sort_rows(&mut rows);
     let errors = rows.iter().filter(|r| r.severity == Severity::Error).count();
     let warnings = rows.len() - errors;
@@ -623,15 +622,10 @@ fn rows(project: &Project, scope: &Path, deny_deprecated: bool) -> Vec<Row> {
         rows.extend(project.project_diagnostics().iter().map(|d| row(&file, 0, 0, d)));
     }
     // A bad manifest applies to every file, so it shows for any scope.
-    let manifest = manifest_path(project);
+    let manifest = display_path(&project.root.join(rein_core::flows::MANIFEST));
     rows.extend(project.manifest_diagnostics().iter().map(|d| row(&manifest, 0, 0, d)));
     sort_rows(&mut rows);
     rows
-}
-
-/// The path of `rein.json`, as a row prints it.
-fn manifest_path(project: &Project) -> String {
-    display_path(&project.root.join(rein_core::flows::MANIFEST))
 }
 
 /// Rows print in the order of their file, then of their place in it.
@@ -639,13 +633,14 @@ fn sort_rows(rows: &mut [Row]) {
     rows.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
 }
 
-/// The row for a program with too many branches, when `scope` holds its entry. Only `rein check` shows it:
-/// the program still runs.
+/// The row for a program with too many branches, when `scope` holds its entry. An entry that has no file does not
+/// hide it: the row is then on `main.rein`. Only `rein check` shows it: the program still runs.
 fn branch_row(project: &Project, scope: &Path) -> Option<Row> {
-    let sf = project.get(project.entry()).filter(|sf| sf.path.starts_with(scope))?;
-    let d = project.branch_diagnostic()?;
-    let (line, col) = line_col(&sf.text, d.span.start);
-    Some(row(&display_path(&sf.path), line, col, &d))
+    let entry = project.get(project.entry());
+    let path = entry.map_or_else(|| project.marker_path(), |sf| sf.path.clone());
+    let d = project.branch_diagnostic().filter(|_| path.starts_with(scope))?;
+    let (line, col) = entry.map_or((0, 0), |sf| line_col(&sf.text, d.span.start));
+    Some(row(&display_path(&path), line, col, &d))
 }
 
 /// The diagnostic with a deprecation made an error, when `deny` is set. Other diagnostics stay as they are.

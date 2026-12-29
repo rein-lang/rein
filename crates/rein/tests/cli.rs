@@ -214,13 +214,12 @@ fn check_applies_the_branch_limit_and_the_program_still_runs() {
         assert_eq!(stdout.matches(": error: ").count(), 1, "{stdout}");
     }
 
-    // An entry that names no file does not hide the limit without a word.
+    // An entry that names no file does not hide the limit.
     fs::write(root.join("rein.json"), r#"{"entry": "gone.rein"}"#).unwrap();
     let out = rein(&["check", path]);
     assert_eq!(code(&out), 1);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("rein.json:1:1: error: `entry` in rein.json names `gone.rein`"), "{stdout}");
-    assert!(stdout.contains(" [missing-entry]\n"), "{stdout}");
+    assert!(stdout.contains("main.rein:1:1: error: the program has 21 branches of logic; the limit is 20."), "{stdout}");
     let out = rein(&["eval", "main", "--root", path, "--set", "a=yes", "--json"]);
     assert_eq!(code(&out), 0, "eval does not need the entry: {}", String::from_utf8_lossy(&out.stdout));
     fs::remove_file(root.join("rein.json")).unwrap();

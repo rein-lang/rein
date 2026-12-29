@@ -5,6 +5,7 @@ set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+. .github/scripts/fail.sh
 cargo build -q -p rein
 # cargo writes to CARGO_TARGET_DIR when set; a relative value is relative to $root.
 rein="${CARGO_TARGET_DIR:-target}/debug/rein"
@@ -28,22 +29,20 @@ while read -r _scope _version name dir _rest; do
   if [ "$code" -eq 0 ]; then
     continue
   fi
+  printf '%s\n' "$out"
   # The branch limit does not stop a run, so it alone does not block a push. Any other failure does.
   if [ "$(printf '%s\n' "$out" | grep -c ': error: ')" -eq 1 ] &&
     printf '%s\n' "$out" | grep -q ': error: .* \[branch-limit\]$'; then
     over_limit="$over_limit $name"
   else
-    printf '%s\n' "$out"
     failed="$failed $name"
   fi
 done < "$list"
 
 if [ -n "$over_limit" ]; then
-  echo "installed programs over the branch limit; split them:$over_limit" >&2
+  fail_line "installed programs over the branch limit; split them:$over_limit"
 fi
 
 if [ -n "$failed" ]; then
-  echo "installed programs fail the check:$failed" >&2
-  echo "a checker change breaks an installed program; fix the program first or make the rule a warning" >&2
-  exit 1
+  fail "installed programs fail the check:$failed. Fix the program first, or make the rule a warning."
 fi

@@ -267,12 +267,18 @@ fn a_program_over_the_branch_limit_is_an_error_on_the_header_of_main() {
 
     let main = uri_of(&root, "main.rein");
     let ifs = "  if (a) { return `x`; }\n\n".repeat(21);
-    server.open(&main, &format!("/** Entry. */\n@timeout(0)\nexport default function main(\n  /** A. */\n  a: boolean,\n) {{\n{ifs}  return `y`;\n}}\n"));
+    let text = format!("/** Entry. */\n@timeout(0)\nexport default function main(\n  /** A. */\n  a: boolean,\n) {{\n{ifs}  return `y`;\n}}\n");
+    server.open(&main, &text);
     let diags = server.wait_diagnostics(&main, |d| has_message(d, "has 21 branches of logic; the limit is 20."));
     let error = diags.iter().find(|d| d["message"].as_str().unwrap().contains("branches of logic")).unwrap();
     assert_eq!(error["severity"], 1);
     assert_eq!(error["code"], "branch-limit");
     assert_eq!(error["range"]["start"], json!({"line": 2, "character": 0}));
+
+    // An entry that names no file does not hide the limit: the error is then at the top of the open file.
+    fs::write(root.join("rein.json"), r#"{"entry": "gone.rein"}"#).unwrap();
+    server.open(&main, &text);
+    server.wait_diagnostics(&main, |d| d.iter().any(|d| d["code"] == "branch-limit" && d["range"]["start"]["line"] == 0));
 
     server.shutdown();
     fs::remove_dir_all(&root).unwrap();

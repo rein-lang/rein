@@ -8,8 +8,6 @@ use crate::diagnostic::{Diagnostic, Span};
 pub enum ProgramError {
     /// The program has `count` branches of logic, which is more than `limit`.
     BranchLimit { count: usize, limit: usize },
-    /// The `entry` in `rein.json` names the function `entry`, and the program has no file for it.
-    MissingEntry { entry: String },
 }
 
 impl ProgramError {
@@ -17,7 +15,6 @@ impl ProgramError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::BranchLimit { .. } => "branch-limit",
-            Self::MissingEntry { .. } => "missing-entry",
         }
     }
 
@@ -35,12 +32,6 @@ impl std::fmt::Display for ProgramError {
                 "the program has {count} branches of logic; the limit is {limit}. \
                  Each `if` and each `case` body counts as one, over all files of the program. \
                  It has more than one responsibility. Move part of it into its own program and call it"
-            ),
-            Self::MissingEntry { entry } => write!(
-                f,
-                "`entry` in {} names `{entry}.rein`, but the program has no such file. \
-                 Set `entry` to the path of a file in the program, such as `main.rein`",
-                crate::flows::MANIFEST
             ),
         }
     }

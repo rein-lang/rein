@@ -784,22 +784,14 @@ impl Project {
     }
 
     /// The error on the header of the entry when the program has more than [`MAX_PROGRAM_BRANCHES`].
+    /// When the entry has no file, the error has no place in a file; it belongs on [`Project::marker_path`].
     /// It is not in [`Project::check`], because every error there stops a run. This one must not stop
     /// a program that is already installed.
     pub fn branch_diagnostic(&self) -> Option<Diagnostic> {
-        let entry = self.files.get(&self.entry)?;
+        let header = self.files.get(&self.entry).map_or_else(Span::default, |sf| sf.function.header);
         let count = self.branches();
-        (count > MAX_PROGRAM_BRANCHES).then(|| {
-            ProgramError::BranchLimit { count, limit: MAX_PROGRAM_BRANCHES }.at(entry.function.header)
-        })
-    }
-
-    /// The error for an `entry` in `rein.json` that names no file. A missing `main.rein` has its own error,
-    /// see [`Project::project_diagnostics`]. It is not in [`Project::manifest_diagnostics`], because every error
-    /// there stops `rein eval`, which does not need the entry.
-    pub fn entry_diagnostic(&self) -> Option<Diagnostic> {
-        (self.entry != ENTRY && !self.files.contains_key(&self.entry))
-            .then(|| ProgramError::MissingEntry { entry: self.entry.clone() }.at(Span::default()))
+        (count > MAX_PROGRAM_BRANCHES)
+            .then(|| ProgramError::BranchLimit { count, limit: MAX_PROGRAM_BRANCHES }.at(header))
     }
 
     /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
