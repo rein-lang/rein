@@ -147,7 +147,8 @@ fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
         Ok(p) => p,
         Err(e) => return fail(false, &format!("cannot read {}: {e}", root.display())),
     };
-    let rows = rows(&project, &scope, deny_deprecated);
+    let mut rows = rows(&project, &scope, deny_deprecated);
+    rows.extend(branch_row(&project, &scope));
     let errors = rows.iter().filter(|r| r.severity == Severity::Error).count();
     let warnings = rows.len() - errors;
     let deprecated = rows.iter().filter(|r| r.deprecated).count();
@@ -624,6 +625,15 @@ fn rows(project: &Project, scope: &Path, deny_deprecated: bool) -> Vec<Row> {
     rows.extend(project.manifest_diagnostics().iter().map(|d| row(&manifest, 0, 0, d)));
     rows.sort_by(|a, b| (&a.file, a.start).cmp(&(&b.file, b.start)));
     rows
+}
+
+/// The row for a program with too many branches, when `scope` holds its entry. Only `rein check` shows it:
+/// the program still runs.
+fn branch_row(project: &Project, scope: &Path) -> Option<Row> {
+    let sf = project.get(project.entry()).filter(|sf| sf.path.starts_with(scope))?;
+    let d = project.branch_diagnostic()?;
+    let (line, col) = line_col(&sf.text, d.span.start);
+    Some(row(&display_path(&sf.path), line, col, &d))
 }
 
 /// The diagnostic with a deprecation made an error, when `deny` is set. Other diagnostics stay as they are.

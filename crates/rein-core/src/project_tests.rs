@@ -1968,3 +1968,29 @@ fn a_local_struct_copied_a_hundred_times_shares_the_linked_schema() {
         .collect();
     assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])), "each copy must share the one load of the schema");
 }
+
+#[test]
+fn a_linked_program_does_not_add_branches() {
+    let home = std::env::temp_dir().join(format!("rein-core-branches-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let _folder = TempFolder(home.clone());
+    let write = |rel: &str, text: &str| {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    let ifs = "  if (a) { return `x`; }\n\n".repeat(21);
+    write(
+        "prog/main.rein",
+        &format!("/** Big. */\n@timeout(0)\nexport default function main(\n  /** A. */\n  a: boolean,\n) {{\n{ifs}  return `y`;\n}}\n"),
+    );
+    write("root/main.rein", "/** Start. */\n@timeout(0)\nexport default function main() {\n  return @prog;\n}\n");
+    let mut p = Project::load(&home.join("root")).unwrap();
+    let programs = home.clone();
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    assert_eq!(p.branches(), 0);
+    assert!(p.branch_diagnostic().is_none());
+    assert_eq!(Project::load(&home.join("prog")).unwrap().branches(), 21);
+}

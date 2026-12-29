@@ -33,10 +33,13 @@ pub fn refresh(connection: &Connection, docs: &Docs, published: &mut BTreeSet<Ur
                 continue;
             }
             let Some(file_uri) = uri_for(docs, &sf.path) else { continue };
-            let list: Vec<Diagnostic> = diags
+            let mut list: Vec<Diagnostic> = diags
                 .get(name)
                 .map(|ds| ds.iter().map(|d| to_lsp(&sf.text, d)).collect())
                 .unwrap_or_default();
+            if name == project.entry() {
+                list.extend(project.branch_diagnostic().map(|d| to_lsp(&sf.text, &d)));
+            }
             lists.insert(file_uri, list);
         }
         // The client does not open main.rein, so project errors go on an open file of the project.

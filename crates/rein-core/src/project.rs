@@ -10,7 +10,10 @@ use crate::ast::{
     is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Import, Input, InputType,
     Piece, ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
-use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
+use crate::check::{
+    check_function, check_if_blank_lines, check_length, check_line_length, Kind,
+    MAX_PROGRAM_BRANCHES,
+};
 use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
@@ -760,6 +763,36 @@ impl Project {
             return Vec::new();
         }
         vec![Diagnostic::error(Span::default(), "project has no main.rein; it is the agent's entry point")]
+    }
+
+    /// The branches of logic in the program: one for each `if`, and one for each `case` body of a `switch`.
+    /// A linked program is its own program, so its branches do not count.
+    pub fn branches(&self) -> usize {
+        let mut count = 0;
+        for sf in self.files.values() {
+            walk_stmts(&sf.function.body, &mut |s| {
+                count += match s {
+                    Stmt::If { .. } => 1,
+                    Stmt::Switch { cases, .. } => cases.len(),
+                    Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => 0,
+                }
+            });
+        }
+        count
+    }
+
+    /// The error on the header of the entry when the program has more than [`MAX_PROGRAM_BRANCHES`].
+    /// It is not in [`Project::check`], because every error there stops a run. This one must not stop
+    /// a program that is already installed.
+    pub fn branch_diagnostic(&self) -> Option<Diagnostic> {
+        let entry = self.files.get(&self.entry)?;
+        let count = self.branches();
+        (count > MAX_PROGRAM_BRANCHES).then(|| {
+            let message = format!(
+                "the program has {count} branches of logic; the limit is {MAX_PROGRAM_BRANCHES}. It has more than one responsibility. Move part of it into its own program and call it"
+            );
+            Diagnostic::error(entry.function.header, message)
+        })
     }
 
     /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
