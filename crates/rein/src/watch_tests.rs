@@ -175,15 +175,24 @@ fn host_check_gives_403_and_the_routes_answer() {
     let dir = folder("http");
     let mut out = Vec::new();
     let request = "GET /api/agents HTTP/1.1\r\nHost: evil.example:4000\r\n\r\n";
-    http::exchange(request.as_bytes(), &mut out, 4000, |m, p, _| respond(&dir, m, p)).unwrap();
+    http::exchange(request.as_bytes(), &mut out, 4000, |m, p, _| respond(&dir, m, p, page)).unwrap();
     assert!(String::from_utf8(out).unwrap().starts_with("HTTP/1.1 403 Forbidden"));
 
-    let (status, kind, _) = respond(&dir, "GET", "/api/agents");
+    let (status, kind, _) = respond(&dir, "GET", "/api/agents", page);
     assert_eq!((status, kind), ("200 OK", "application/json"));
-    let (status, kind, page) = respond(&dir, "GET", "/");
+    let (status, kind, html) = respond(&dir, "GET", "/", page);
     assert_eq!((status, kind), ("200 OK", "text/html"));
-    assert!(page.contains("rein watch"));
-    assert_eq!(respond(&dir, "GET", "/nope").0, "404 Not Found");
+    assert!(html.contains("rein watch"));
+    assert_eq!(respond(&dir, "GET", "/nope", page).0, "404 Not Found");
+}
+
+#[test]
+fn situation_room_page_is_inlined_with_no_placeholders_left() {
+    let page = situation_page();
+    for placeholder in ["__CSS__", "__SCRIPT__", "__MERMAID__"] {
+        assert!(!page.contains(placeholder), "{placeholder} left in the page");
+    }
+    assert!(page.contains("Situation Room"));
 }
 
 #[test]
