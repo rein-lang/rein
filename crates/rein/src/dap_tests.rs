@@ -115,7 +115,7 @@ fn a_message_that_cannot_be_read_is_refused_and_the_session_goes_on() {
     let texts = [
         "cannot read a message",
         "has no `Content-Length`",
-        "`abc`, not a number",
+        "`Content-Length` is `abc` (invalid digit found in string)",
     ];
     for ((response, output), text) in refusals.iter().zip(texts) {
         assert_eq!(response["success"], false, "{log:?}");

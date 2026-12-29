@@ -70,9 +70,26 @@ pub fn find_in(all: &[Flow], name: &str) -> Result<Flow, String> {
     }
 }
 
+/// A folder or file that could not be read. Its `Display` is the one text the user sees for it.
+#[derive(Debug)]
+pub struct ReadFailure {
+    pub path: PathBuf,
+    pub source: std::io::Error,
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot read {}: {}", self.path.display(), self.source)
+    }
+}
+
 /// Loads the project at `root`, and the programs its `@program` references name, found as `rein list` finds them.
-pub fn load_linked(root: &Path) -> std::io::Result<Project> {
-    let mut project = Project::load(root)?;
+/// A failure names `root`.
+pub fn load_linked(root: &Path) -> Result<Project, ReadFailure> {
+    let mut project = Project::load(root).map_err(|source| ReadFailure {
+        path: root.to_path_buf(),
+        source,
+    })?;
     project.link_programs(&find);
     Ok(project)
 }

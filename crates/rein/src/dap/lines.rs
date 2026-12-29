@@ -5,15 +5,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rein_core::ast::{walk_stmts, walk_vars, Awaited, Binding, Expr, Piece, ReturnValue, Stmt};
 use rein_core::diagnostic::{line_col, Severity};
 use rein_core::project::{Project, SourceFile};
 
 use super::error::DapError;
-use crate::scopes;
+use crate::scopes::{self, ReadFailure};
 
 /// The 1-based line of a byte offset in `sf`.
 fn line_of(sf: &SourceFile, offset: usize) -> usize {
@@ -133,21 +132,48 @@ pub fn handoff(project: &Project, caller: &str, callee: &str) -> usize {
     passed.map_or_else(|| header(sf), |offset| line_of(sf, offset))
 }
 
+/// The path with symlinks resolved, or as given when it does not exist. Breakpoints match on this form.
+pub fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The function file at `file`, a canonical path, in `project`, with its project path (`@program/path` in a linked
+/// program).
+fn find_file<'a>(project: &'a Project, file: &Path) -> Option<(String, &'a SourceFile)> {
+    project
+        .all_functions()
+        .find(|(_, sf)| canonical(&sf.path) == file)
+}
+
 /// Every line of the file at `path` where a walk can stop: where each input that is asked is first tested, and each
-/// request and return. The file is checked within its whole program, so an imported parameter struct resolves. `Err`
-/// says why no run can stop in the file.
-pub fn stoppable(path: &Path) -> Result<BTreeSet<usize>, DapError> {
-    let unreadable = |cause: io::Error| DapError::Unreadable {
-        path: path.to_path_buf(),
-        cause,
+/// request, return and hand-off. The file is checked in `launched`, the program the session runs. Without one, it is
+/// checked in its flow, or in its own folder when the flow does not load it. An imported parameter struct resolves.
+/// `Err` says why no run can stop in the file.
+pub fn stoppable(path: &Path, launched: Option<&Project>) -> Result<BTreeSet<usize>, DapError> {
+    let unreadable = |source| {
+        DapError::Unreadable(ReadFailure {
+            path: path.to_path_buf(),
+            source,
+        })
     };
     fs::read_to_string(path).map_err(unreadable)?;
-    let file = std::path::absolute(path).map_err(unreadable)?;
-    let project = scopes::load_linked(&Project::find_root(&file)).map_err(unreadable)?;
-    let sf = project
-        .name_for(&file)
-        .and_then(|name| project.get(&name))
-        .ok_or_else(|| DapError::NotInProgram(path.to_path_buf()))?;
+    let file = fs::canonicalize(path).map_err(unreadable)?;
+    let Some(project) = launched else {
+        let flow = scopes::load_linked(&Project::find_root(&file)).map_err(DapError::Unreadable)?;
+        if find_file(&flow, &file).is_some() {
+            return check(&flow, path, &file);
+        }
+        let folder = file.parent().unwrap_or(&file);
+        let own = scopes::load_linked(folder).map_err(DapError::Unreadable)?;
+        return check(&own, path, &file);
+    };
+    check(project, path, &file)
+}
+
+/// The lines of the file `file` in `project`, as [`stoppable`] gives them.
+fn check(project: &Project, path: &Path, file: &Path) -> Result<BTreeSet<usize>, DapError> {
+    let (name, sf) =
+        find_file(project, file).ok_or_else(|| DapError::NotInProgram(path.to_path_buf()))?;
     if let Some(d) = sf
         .parse_diagnostics
         .iter()
@@ -159,17 +185,29 @@ pub fn stoppable(path: &Path) -> Result<BTreeSet<usize>, DapError> {
             message: d.message.clone(),
         });
     }
+    let bindings = project.bindings(&name);
+    // A return or a hand-off stops where the walk reports it: at its function, or at the first one that names it.
+    let hand_off = |key: &str, at: usize| match bindings.get(key) {
+        Some(Binding::Function(callee)) => handoff(project, &name, callee),
+        _ => line_of(sf, at),
+    };
     let mut lines = BTreeSet::new();
     for input in sf.function.inputs.iter().filter(|i| !i.ty.is_passed()) {
         lines.insert(question(sf, &input.name.value));
     }
     walk_stmts(&sf.function.body, &mut |s| {
-        let span = match s {
-            Stmt::Request { span, .. } => span,
-            Stmt::Return(r) => &r.span,
+        let line = match s {
+            Stmt::Request { response, .. } => request(sf, &response.name.value),
+            // ponytail: two templates that give the same text both verify; the walk reports the first.
+            Stmt::Return(r) => match &r.value {
+                ReturnValue::Text(t) => done(project, &name, &t.value),
+                ReturnValue::Ref(target) => hand_off(&target.value, r.span.start),
+                ReturnValue::Call(call) => hand_off(call.callee.key(), r.span.start),
+                _ => line_of(sf, r.span.start),
+            },
             _ => return,
         };
-        lines.insert(line_of(sf, span.start));
+        lines.insert(line);
     });
     Ok(lines)
 }

@@ -321,6 +321,15 @@ impl Project {
         self.files.iter().filter(|(n, _)| !is_struct(n))
     }
 
+    /// The function files of this project and of its linked programs, by project path. A linked program's file is
+    /// `@program/path`, as [`Project::get`] takes it.
+    pub fn all_functions(&self) -> impl Iterator<Item = (String, &SourceFile)> {
+        let linked = self.programs.iter().filter_map(|(program, l)| Some((program, l.as_ref().ok()?))).flat_map(|(program, l)| {
+            l.project.functions().map(move |(name, sf)| (format!("@{program}/{name}"), sf))
+        });
+        self.functions().map(|(name, sf)| (name.clone(), sf)).chain(linked)
+    }
+
     /// Function name for a path under the root. Invalid names are returned as-is.
     pub fn name_for(&self, path: &Path) -> Option<String> {
         name_under(&self.root, path)

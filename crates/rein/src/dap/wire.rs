@@ -29,7 +29,9 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, DapError> {
     let Some(raw) = length else {
         return Err(DapError::NoLength);
     };
-    let length = raw.parse::<usize>().map_err(|_| DapError::BadLength(raw))?;
+    let length = raw
+        .parse::<usize>()
+        .map_err(|cause| DapError::BadLength(raw, cause))?;
     let mut body = vec![0; length];
     input.read_exact(&mut body).map_err(DapError::Io)?;
     serde_json::from_slice(&body)
@@ -56,9 +58,9 @@ impl Sender {
         self.response(request, true, None, body)
     }
 
-    /// A failed response to `request`, with `message` as the reason.
-    pub fn fail(&mut self, request: &Value, message: impl Into<String>) -> Value {
-        self.response(request, false, Some(message.into()), json!({}))
+    /// A failed response to `request`, with the text of `error` as the reason.
+    pub fn fail(&mut self, request: &Value, error: &DapError) -> Value {
+        self.response(request, false, Some(error.to_string()), json!({}))
     }
 
     /// An event with its `body`.

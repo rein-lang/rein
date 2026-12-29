@@ -31,7 +31,7 @@ pub fn record(f: &Flow) -> Value {
 pub fn with_first_step(f: &Flow, mut v: Value) -> Value {
     let first = match scopes::load_linked(&f.root) {
         Ok(project) => Run::start(project, f.entry.clone()).last().clone(),
-        Err(e) => invalid_request(format!("cannot read {}: {e}", f.root.display())),
+        Err(e) => invalid_request(e.to_string()),
     };
     v["first_step"] = serde_json::to_value(first).unwrap_or_default();
     v

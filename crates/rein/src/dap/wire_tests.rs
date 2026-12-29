@@ -20,7 +20,27 @@ fn missing_length_header_is_an_error() {
 #[test]
 fn length_that_is_not_a_number_is_an_error() {
     let mut input = Cursor::new(b"Content-Length: abc\r\n\r\n{}".to_vec());
-    assert!(matches!(read(&mut input), Err(DapError::BadLength(v)) if v == "abc"));
+    let err = read(&mut input).unwrap_err();
+    assert!(
+        matches!(&err, DapError::BadLength(v, _) if v == "abc"),
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("`Content-Length` is `abc` (invalid digit found in string)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn length_too_large_says_why() {
+    let mut input = Cursor::new(b"Content-Length: 99999999999999999999999\r\n\r\n{}".to_vec());
+    let err = read(&mut input).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("(number too large to fit in target type)"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -44,9 +64,9 @@ fn body_that_is_not_json_is_an_error() {
 fn response_echoes_request_seq_and_command() {
     let mut sender = Sender::default();
     let req = json!({"seq": 7, "type": "request", "command": "launch"});
-    let res = sender.fail(&req, "no program");
+    let res = sender.fail(&req, &DapError::NoProgram);
     assert_eq!(res["request_seq"], 7);
     assert_eq!(res["command"], "launch");
     assert_eq!(res["success"], false);
-    assert_eq!(res["message"], "no program");
+    assert_eq!(res["message"], "launch needs `program`");
 }

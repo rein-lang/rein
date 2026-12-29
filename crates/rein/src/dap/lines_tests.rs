@@ -74,7 +74,7 @@ fn a_parameter_struct_from_an_import_resolves() {
     fs::write(root.join("main.rein"), main).unwrap();
     fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
     let at = |needle: &str| main.lines().position(|l| l.contains(needle)).unwrap() + 1;
-    let lines = stoppable(&root.join("main.rein")).unwrap();
+    let lines = stoppable(&root.join("main.rein"), None).unwrap();
     assert!(lines.contains(&at("if (vip)")), "{lines:?}");
     assert!(lines.contains(&at("switch (kind)")), "{lines:?}");
     fs::remove_dir_all(&root).unwrap();
@@ -87,7 +87,7 @@ fn a_file_with_a_syntax_error_is_refused_with_its_line() {
     let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return `x` +;\n}\n";
     fs::write(root.join("main.rein"), main).unwrap();
     fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
-    let err = stoppable(&root.join("main.rein")).unwrap_err();
+    let err = stoppable(&root.join("main.rein"), None).unwrap_err();
     assert!(matches!(err, DapError::Syntax { line: 6, .. }), "{err}");
     assert!(err.to_string().contains("fix the syntax error"), "{err}");
     fs::remove_dir_all(&root).unwrap();
@@ -98,9 +98,49 @@ fn a_file_that_does_not_exist_is_unreadable() {
     let path = std::env::temp_dir()
         .join(format!("rein-lines-missing-{}", std::process::id()))
         .join("gone.rein");
-    let err = stoppable(&path).unwrap_err();
-    assert!(matches!(err, DapError::Unreadable { .. }), "{err}");
+    let err = stoppable(&path, None).unwrap_err();
+    assert!(matches!(err, DapError::Unreadable(_)), "{err}");
     assert!(err.to_string().starts_with("cannot read "), "{err}");
+}
+
+#[test]
+fn a_return_that_gives_the_same_text_as_an_earlier_one_is_not_stoppable() {
+    let root = std::env::temp_dir().join(format!("rein-lines-twice-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  if (pr) {\n    return \"Same text.\";\n  }\n  return \"Same text.\";\n}\n";
+    fs::write(root.join("main.rein"), main).unwrap();
+    fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    let lines = stoppable(&root.join("main.rein"), None).unwrap();
+    let at = |needle: &str| main.lines().position(|l| l.contains(needle)).unwrap() + 1;
+    assert!(lines.contains(&at("return \"Same text.\";")), "{lines:?}");
+    assert!(
+        !lines.contains(&(at("return \"Same text.\";") + 2)),
+        "{lines:?}"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_file_under_a_hidden_folder_is_checked_in_its_own_folder() {
+    let root = std::env::temp_dir().join(format!("rein-lines-hidden-{}", std::process::id()));
+    let folder = root.join(".flow");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        root.join("main.rein"),
+        "/** Entry. */\nexport default function main() {\n  return \"Top.\";\n}\n",
+    )
+    .unwrap();
+    fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    let other = "/** Other. */\nexport default function other() {\n  return \"Hidden.\";\n}\n";
+    fs::write(folder.join("other.rein"), other).unwrap();
+    let file = folder.join("other.rein");
+    assert_eq!(stoppable(&file, None).unwrap(), BTreeSet::from([3]));
+    let launched = scopes::load_linked(&folder).unwrap();
+    assert_eq!(
+        stoppable(&file, Some(&launched)).unwrap(),
+        BTreeSet::from([3])
+    );
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -111,4 +151,45 @@ fn request_is_the_line_of_the_await() {
         request(faq, "solved"),
         line_with("support-ticket", "faq.rein", "await request")
     );
+}
+
+#[test]
+fn a_file_under_a_symlink_is_checked_in_the_launched_program() {
+    let base = std::env::temp_dir().join(format!("rein-lines-link-{}", std::process::id()));
+    let real = base.join("real");
+    fs::create_dir_all(&real).unwrap();
+    fs::write(
+        real.join("main.rein"),
+        "/** Entry. */\nexport default function main() {\n  return \"Top.\";\n}\n",
+    )
+    .unwrap();
+    fs::write(real.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+    let launched = scopes::load_linked(&real).unwrap();
+    let lines = stoppable(&base.join("alias").join("main.rein"), Some(&launched)).unwrap();
+    assert_eq!(lines, BTreeSet::from([3]));
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_file_under_target_is_checked_in_its_own_folder() {
+    let root = std::env::temp_dir().join(format!("rein-lines-target-{}", std::process::id()));
+    let folder = root.join("target");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        root.join("main.rein"),
+        "/** Entry. */\nexport default function main() {\n  return \"Top.\";\n}\n",
+    )
+    .unwrap();
+    fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    fs::write(
+        folder.join("side.rein"),
+        "/** Side. */\nexport default function side() {\n  return \"Side.\";\n}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        stoppable(&folder.join("side.rein"), None).unwrap(),
+        BTreeSet::from([3])
+    );
+    fs::remove_dir_all(&root).unwrap();
 }

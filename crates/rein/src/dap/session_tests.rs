@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -208,6 +209,31 @@ fn answer_to_a_question_not_waiting_is_refused() {
     session.handle(&request("configurationDone", json!({})));
     let out = answer(&mut session, "main.task", "merge");
     assert_eq!(out[0]["success"], false);
+    assert!(events(&out, "rein/ask").is_empty(), "{out:?}");
+}
+
+#[test]
+fn refused_answer_is_asked_again_and_the_walk_still_resumes() {
+    let mut session = started(json!({}));
+    session.handle(&request("configurationDone", json!({})));
+    let out = answer(&mut session, "main.draft", "maybe");
+    assert_eq!(out[0]["success"], false, "{out:?}");
+    assert_eq!(asked(&out), "main.draft", "{out:?}");
+    let out = session.handle(&request("continue", json!({})));
+    assert_eq!(out[0]["success"], true, "{out:?}");
+    let out = answer(&mut session, "main.draft", "no");
+    assert_eq!(asked(&out), "main.task", "{out:?}");
+}
+
+#[test]
+fn breakpoint_without_a_path_is_refused() {
+    let mut session = started(json!({}));
+    let out = session.handle(&request(
+        "setBreakpoints",
+        json!({"breakpoints": [{"line": 3}]}),
+    ));
+    assert_eq!(out[0]["success"], false, "{out:?}");
+    assert_eq!(out[0]["message"], "setBreakpoints needs `source.path`");
 }
 
 #[test]
@@ -261,6 +287,7 @@ fn invalid_format_answer_is_refused_and_asked_again() {
     let out = answer(&mut session, "link", "example.com");
     assert_eq!(out[0]["success"], false, "{out:?}");
     assert!(out[0]["message"].as_str().unwrap().contains("`link` must match format `iri`"), "{out:?}");
+    assert_eq!(asked(&out), "link", "{out:?}");
     assert!(events(&out, "terminated").is_empty(), "{out:?}");
     assert!(events(&out, "output").is_empty(), "{out:?}");
 
