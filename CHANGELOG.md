@@ -4,10 +4,16 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.42] - 2026-12-29
+
 ### Added
 
 - `rein check` and the editor give an error for a program with more than 20 branches of logic. Such a program has more than one responsibility: move part of it into its own program and call it. Each `if` counts one, and each `case` body of a `switch` counts one, over all files of the program. A called program does not count. `rein.json` cannot raise the limit. The program still runs.
 - `rein check` prints the code of an error or a warning after its message, such as `[branch-limit]`, for each one that has a code.
+
+### Fixed
+
+- `rein graph` and `rein watch` mark a function on a retry cycle with the answers of its latest visit. Before, the graph marked `retry` as current after `rein step` returned `done`, and `rein watch` dropped the answers of a later visit (#429).
 
 ## [0.1.41] - 2026-12-29
 
