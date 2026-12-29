@@ -10,10 +10,7 @@ use crate::ast::{
     is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Import, Input, InputType,
     Piece, ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
-use crate::check::{
-    check_function, check_if_blank_lines, check_length, check_line_length, Kind,
-    MAX_PROGRAM_BRANCHES,
-};
+use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
@@ -36,6 +33,10 @@ pub const ENTRY: &str = "main";
 
 /// The file that marks a flow root. Same name as [`flows::MAIN_FILE`].
 const MAIN_FILE: &str = crate::flows::MAIN_FILE;
+
+/// The most branches of logic one program may have. More means it has more than one responsibility.
+/// No `rein.json` setting raises it.
+pub const MAX_PROGRAM_BRANCHES: usize = 20;
 
 pub struct SourceFile {
     pub path: PathBuf,
