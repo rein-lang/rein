@@ -16,9 +16,9 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 
 ### Fixed
 
-- A failed struct import gives the real cause. "cannot find struct" now means only that the file is missing (#432).
+- A failed struct import gives the real cause. For an import, "cannot find struct" now means only that the file is missing (#432).
 - A struct file with a wrong declaration is asked for `export default interface`, and a function file for `export default function` (#432).
-- `rein stop` and `rein runs` show the real cause when a saved run cannot be read (#436).
+- `rein runs` shows the real cause when it cannot read a saved run, and `rein stop` shows it when it cannot remove one (#436).
 - `rein check` does not warn about a union answer that the callee maps to another word before it gives it back. The warning names the word that the caller gets (#438).
 - `rein check` gives one error, not two, for a quoted string passed to a boolean parameter, and the wrong-type error for a boolean literal passed to a union (#165, #174).
 - `rein check` gives no extra errors for an argument that binds to no parameter (#167).
