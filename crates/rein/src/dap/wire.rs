@@ -10,14 +10,12 @@ use super::error::DapError;
 pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, DapError> {
     let mut length = None;
     loop {
-        let mut line = String::new();
-        let read = input.read_line(&mut line).map_err(|e| match e.kind() {
-            io::ErrorKind::InvalidData => DapError::NotUtf8,
-            _ => DapError::Io(e),
-        })?;
+        let mut line = Vec::new();
+        let read = input.read_until(b'\n', &mut line).map_err(DapError::Io)?;
         if read == 0 {
             return Ok(None);
         }
+        let line = String::from_utf8_lossy(&line);
         let line = line.trim_end();
         if line.is_empty() {
             break;

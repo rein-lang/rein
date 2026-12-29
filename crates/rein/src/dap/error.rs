@@ -12,8 +12,6 @@ pub enum DapError {
     NoLength,
     /// A `Content-Length` value that is not a number. The value is as the client wrote it.
     BadLength(String),
-    /// A header line that is not UTF-8 text.
-    NotUtf8,
     /// A message body that is not JSON.
     NotJson(serde_json::Error),
     /// A breakpoint file that cannot be read: `cause` says why.
@@ -36,7 +34,6 @@ impl std::fmt::Display for DapError {
             Self::Io(e) => write!(f, "{e}"),
             Self::NoLength => f.write_str("rein dap cannot read a message from the editor: it has no `Content-Length` header; restart the debug session"),
             Self::BadLength(value) => write!(f, "rein dap cannot read a message from the editor: `Content-Length` is `{value}`, not a number; restart the debug session"),
-            Self::NotUtf8 => f.write_str("rein dap cannot read a message from the editor: a header is not UTF-8 text; restart the debug session"),
             Self::NotJson(e) => write!(f, "rein dap cannot read a message from the editor: its body is not JSON ({e}); restart the debug session"),
             Self::Unreadable { path, cause } => write!(f, "cannot read {}: {cause}", path.display()),
             Self::Syntax { path, line, message } => write!(f, "{}:{line}: {message}; fix the syntax error, then set the breakpoint again", path.display()),

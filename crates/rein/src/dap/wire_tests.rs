@@ -24,9 +24,14 @@ fn length_that_is_not_a_number_is_an_error() {
 }
 
 #[test]
-fn header_that_is_not_utf8_is_an_error() {
-    let mut input = Cursor::new(b"Content-Length: \xff\r\n\r\n{}".to_vec());
-    assert!(matches!(read(&mut input), Err(DapError::NotUtf8)));
+fn a_header_that_is_not_utf8_does_not_break_the_next_message() {
+    let mut buf = b"X-Name: \xff\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+    write(&mut buf, &json!({"type": "request", "command": "threads"})).unwrap();
+    let mut input = Cursor::new(buf);
+    let first = read(&mut input).unwrap().unwrap();
+    assert_eq!(first, json!({}));
+    let second = read(&mut input).unwrap().unwrap();
+    assert_eq!(command(&second), "threads");
 }
 
 #[test]
