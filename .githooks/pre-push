@@ -2,12 +2,12 @@
 set -e
 
 cd "$(git rev-parse --show-toplevel)"
+. .github/scripts/fail.sh
 
 if ! command -v linecheck >/dev/null 2>&1; then
-  echo "linecheck not found. Install it with: cargo install linecheck --version 1.2.1" >&2
-  exit 1
+  fail "linecheck not found. Install it with: cargo install linecheck --version 1.2.1"
 fi
 
-linecheck
+linecheck || fail "linecheck failed. Fix the problem above, then push again."
 
 sh scripts/check-installed-programs.sh
