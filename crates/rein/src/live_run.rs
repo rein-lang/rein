@@ -142,7 +142,7 @@ fn drive(run: &mut Run, log: &mut Log, json: bool) -> u8 {
         if run.asked().is_none() {
             return exit_code(run.last());
         }
-        // End of input leaves the run waiting. The exit code says for what, as with `rein step`.
+        // End of input leaves the run waiting. The exit code says for what, as with a saved run.
         let Some(line) = next_line(run, &lines) else {
             if run.last().is_timeout() {
                 log.timeout(RUN_ID, run.last());

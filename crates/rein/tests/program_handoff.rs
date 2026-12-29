@@ -150,7 +150,7 @@ fn a_chain_of_hand_offs_with_every_program_installed_runs() {
     let out = rein(&home, &["check", home.join("a").to_str().unwrap()]);
     assert!(out.status.success(), "{out:?}");
     let out = rein(&home, &["step", "a", "--json"]);
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
     let out = rein(&home, &["step", "a", "--answer", "main.go=true", "--answer", "@b/main.go=true", "--json"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("done c") && text.contains("@c/main"), "{text}");

@@ -36,6 +36,10 @@ enum Format {
     Json,
 }
 
+/// The exit codes of the commands that print a step of a saved run.
+const SAVED_RUN_EXIT_CODES: &str = "Exit codes: 0 the run is done, 2 it waits on a question, 3 it waits on a request, 1 an error, 124 a timeout. 2 is also a wrong command line. With 2 or 3 and a step on stdout, the run is saved and waits.";
+const STEP_EXIT_CODES: &str = "Exit codes: 0 a question, a request or done (read `kind`), 1 an error, 2 a wrong command line, 124 a timeout.";
+
 #[derive(Parser)]
 #[command(name = "rein", version, about = "A small language for agent decision processes")]
 struct Cli {
@@ -76,6 +80,7 @@ enum Command {
         json: bool,
     },
     /// Start a program as a saved run. Its inputs and answers go to a file, so later calls send only new answers.
+    #[command(after_help = SAVED_RUN_EXIT_CODES)]
     Start {
         /// Program to start: a name (see `rein list`) or a `.rein` file.
         program: String,
@@ -90,6 +95,7 @@ enum Command {
         verbose: bool,
     },
     /// Answer the key a saved run waits on, as key=value. Repeat for each answer. Prints the next step as JSON.
+    #[command(after_help = SAVED_RUN_EXIT_CODES)]
     Answer {
         /// Run id that `rein start` printed.
         run: String,
@@ -101,6 +107,7 @@ enum Command {
         verbose: bool,
     },
     /// Print the step a saved run waits on, as JSON.
+    #[command(after_help = SAVED_RUN_EXIT_CODES)]
     Status {
         /// Run id that `rein start` printed.
         run: String,
@@ -136,6 +143,7 @@ enum Command {
         json: bool,
     },
     /// Step the whole process from `main`. This is the agent-facing interface: answer one key per call.
+    #[command(after_help = STEP_EXIT_CODES)]
     Step {
         /// Program to step: a `.rein` file (its folder is the project root), or a name (see `rein list`).
         #[arg(conflicts_with_all = ["flow", "root", "entry"])]

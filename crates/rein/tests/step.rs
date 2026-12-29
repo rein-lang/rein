@@ -101,7 +101,7 @@ fn stdin_walk_reaches_done_and_feeds_back_answers() {
             other => panic!("unexpected kind `{other}`: {v}"),
         }
     };
-    assert_eq!(codes, [2, 2, 2, 0, 0]);
+    assert_eq!(codes, [0, 0, 0, 0, 0]);
     assert_eq!(last["instruction"], "Tell the customer: Glad the help article solved the problem. Reply to this ticket if it comes back. Then close the ticket as\nsolved.");
     assert_eq!(last["trace"], json!(["main", "faq"]));
 }
@@ -119,9 +119,9 @@ fn stdin_walk_states_each_key_once() {
 }
 
 #[test]
-fn exit_code_is_two_for_a_question() {
+fn exit_code_is_zero_for_a_question() {
     let out = step_flags(&["--json"]);
-    assert_eq!(code(&out), 2);
+    assert_eq!(code(&out), 0);
     assert_eq!(json(&out)["kind"], "question");
 }
 
@@ -179,7 +179,7 @@ fn exit_code_is_one_for_an_error() {
 #[test]
 fn text_output_shows_the_question_and_how_to_answer_it() {
     let out = step_flags(&[]);
-    assert_eq!(code(&out), 2);
+    assert_eq!(code(&out), 0);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("question: main.vip: boolean"), "{text}");
     assert!(text.contains("--answer 'main.vip=<value>'"), "{text}");

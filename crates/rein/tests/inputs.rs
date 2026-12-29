@@ -136,7 +136,7 @@ fn pr_handling_merge_walk_ends_in_done_with_the_link() {
         "merge.review" => "approved",
         other => panic!("the walk asked an unexpected key `{other}`"),
     });
-    assert_eq!(codes, [2, 2, 2, 2, 2, 0]);
+    assert_eq!(codes, [0, 0, 0, 0, 0, 0]);
     assert_eq!(last["kind"], "done");
     assert_eq!(last["instruction"], format!("Merge the pull request {LINK}. Then delete its branch."));
     assert_eq!(last["trace"], json!(["main", "merge"]));
@@ -152,7 +152,7 @@ fn pr_handling_review_walk_passes_the_link_to_the_review_template() {
         "review.verdict" => "clean",
         other => panic!("the walk asked an unexpected key `{other}`"),
     });
-    assert_eq!(codes, [2, 2, 2, 2, 0, 0]);
+    assert_eq!(codes, [0, 0, 0, 0, 0, 0]);
     let text = last["instruction"].as_str().unwrap();
     assert!(text.contains(LINK), "{text}");
     assert!(text.contains("Type: approve"), "{text}");
@@ -191,7 +191,7 @@ fn pr_handling_checks_with_no_warnings_and_only_the_branch_limit_error() {
 fn string_input_is_never_asked() {
     let root = example();
     let out = step_in(root.to_str().unwrap(), &["--input", &format!("pr={LINK}"), "--json"]);
-    assert_eq!(code(&out), 2);
+    assert_eq!(code(&out), 0);
     assert_eq!(json(&out)["key"], "main.draft");
 }
 
