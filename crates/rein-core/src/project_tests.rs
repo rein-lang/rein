@@ -1701,6 +1701,15 @@ fn a_struct_copy_in_a_file_without_the_schema_import_gets_the_linked_schema() {
 }
 
 #[test]
+fn a_broken_local_import_of_a_linked_program_is_an_error_with_its_cause() {
+    let target = "import { gone } from \"./gone\";\n\n/** Handle a PR. */\n@timeout(0)\nexport default function main() {\n  return gone;\n}\n";
+    let main = "import { main as handle } from \"pr-handling\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {\n  return handle;\n}\n";
+    let diags = crate::program_fixture::with_target(main.into(), target.into()).check();
+    let text = "program `pr-handling` has an error in `@pr-handling/main`: cannot find function `@./gone`; fix it in that program, or install a version of `pr-handling` that has the fix";
+    assert!(has(&diags["main"], Severity::Error, text), "{:?}", diags["main"]);
+}
+
+#[test]
 fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_missing_type() {
     let home = std::env::temp_dir().join(format!("rein-core-struct-errors-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
@@ -1721,8 +1730,184 @@ fn a_program_struct_file_without_an_export_is_in_program_and_a_missing_one_is_mi
     });
     let in_program = p.program_struct("main", "owner", "note").err().map(|e| e.to_string());
     let missing = p.program_struct("main", "owner", "gone").err().map(|e| e.to_string());
-    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: cannot find struct `@owner/note`;")), "{in_program:?}");
+    assert!(in_program.as_deref().is_some_and(|e| e.starts_with("program `owner`: `note.struct.rein` has no `export default interface`; write ")), "{in_program:?}");
     assert!(missing.as_deref().is_some_and(|e| e.starts_with("program `owner` has no type `owner/gone.struct`;")), "{missing:?}");
+}
+
+/// Writes `files`, each a path under a new temp folder with its text. Then it loads the project `app` there and links
+/// the programs that it names. The folder is removed when the returned guard drops.
+fn linked_app(tag: &str, files: &[(&str, &str)]) -> (Project, TempFolder) {
+    let home = std::env::temp_dir().join(format!("rein-core-walk-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let folder = TempFolder(home.clone());
+    for (rel, text) in files {
+        let p = home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    let mut p = Project::load(&home.join("app")).unwrap();
+    let programs = home;
+    p.link_programs(&move |name| {
+        crate::flows::program(programs.join(name), crate::flows::Scope::User).ok_or(format!("no program `{name}`"))
+    });
+    (p, folder)
+}
+
+/// The error messages of the `main` of the app `p`.
+fn app_errors(p: &Project) -> Vec<String> {
+    p.check()["main"].iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect()
+}
+
+/// The `main` of an app that hands off to the program `program`.
+fn app_calling(program: &str) -> String {
+    format!(
+        "import {{ main as handle }} from \"{program}\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {{\n  return handle;\n}}\n"
+    )
+}
+
+#[test]
+fn a_linked_program_reports_each_fault_in_a_reached_file_once() {
+    let app = app_calling("checks");
+    let files = [
+        ("app/main.rein", app.as_str()),
+        ("checks/main.rein", "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n"),
+        ("checks/a.rein", "import { Gone } from \"./missing.struct\";\nimport { b } from \"./b\";\n\n/** A. */\nexport default function a({ x }: Gone) {\n  return b;\n}\n"),
+        ("checks/b.rein", "import { Broken } from \"./broken.struct\";\nimport { c } from \"./c\";\n\n/** B. */\nexport default function b({ x }: Broken) {\n  return c;\n}\n"),
+        ("checks/broken.struct.rein", "/** A message. */\nexport default interface Broken {\n  x string;\n}\n"),
+        ("checks/c.rein", "import { Wrong } from \"./wrong.struct\";\nimport { d } from \"./d\";\n\n/** C. */\nexport default function c({ x }: Wrong) {\n  return d;\n}\n"),
+        ("checks/wrong.struct.rein", "/** A message. */\nexport default interface Message {\n  /** The text. */\n  x: string;\n}\n"),
+        ("checks/d.rein", "import { Findings } from \"./findings.schema\";\nimport { e } from \"./e\";\n\n/** D. */\nexport default function d(\n  /** Findings? */\n  findings: Findings,\n) {\n  return e;\n}\n"),
+        ("checks/e.rein", "import { gone } from \"./gone\";\nimport { bad } from \"./bad\";\n\n/** E. */\nexport default function e(\n  /** Which? */\n  which: \"gone\" | \"bad\",\n) {\n  switch (which) {\n    case \"gone\": return gone;\n    case \"bad\": return bad;\n}\n}\n"),
+        ("checks/bad.rein", "/** Bad. */\nexport default function bad() {\n  return `x`;\n"),
+    ];
+    let (p, _folder) = linked_app("faults", &files);
+    let errors = app_errors(&p);
+    let parts = [
+        "`@checks/a`: cannot find struct `./missing.struct`; add a `missing.struct.rein` file",
+        "`@checks/b`: `broken.struct.rein` has no valid `export default interface`: expected `:`, found name `string`",
+        "`@checks/c`: `./wrong.struct` declares `Message`, not `Wrong`",
+        "`@checks/d`: cannot find schema `./findings.schema`",
+        "`@checks/e`: cannot find function `@./gone`",
+        "`@checks/bad`: ",
+    ];
+    assert_eq!(errors.len(), parts.len(), "{errors:?}");
+    for part in parts {
+        assert!(errors.iter().any(|e| e.contains(part)), "{part}: {errors:?}");
+    }
+}
+
+#[test]
+fn a_type_import_of_a_third_program_does_not_blame_the_importer() {
+    let app = app_calling("pp");
+    let files = [
+        ("app/main.rein", app.as_str()),
+        ("pp/main.rein", "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n"),
+        ("pp/a.rein", "import { Msg } from \"third/msg.struct\";\n\n/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: Msg = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n"),
+    ];
+    let (p, _folder) = linked_app("third-type", &files);
+    let errors = app_errors(&p);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("`@pp/a` imports `third/msg.struct`: "), "{errors:?}");
+    assert!(!errors[0].contains("fix it in that program"), "{errors:?}");
+}
+
+#[test]
+fn a_template_entry_with_a_syntax_error_is_an_error() {
+    let app = "import { main as handle } from \"pp\";\n\n/** Start. */\n@timeout(0)\nexport default function main() {\n  return handle(x=`hi`);\n}\n";
+    let files = [
+        ("app/main.rein", app),
+        ("pp/main.rein", "/** Greet. */\nexport default function main(\n  /** Who? */\n  x: string,\n) {\n  return `Hello ${x}.`;\n}\ngarbage\n"),
+    ];
+    let (p, _folder) = linked_app("template-syntax", &files);
+    let errors = app_errors(&p);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("(in `@pp/main`)"), "{errors:?}");
+}
+
+#[test]
+fn a_linked_program_reports_each_fault_in_the_structs_it_uses() {
+    let app = app_calling("pp");
+    let entry = "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n";
+    let with_msg = "import { Msg } from \"./msg.struct\";\n\n/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: Msg = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
+    let with_gone = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: @./gone = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
+    let with_nope = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: Nope = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
+    let garbage = "/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\ngarbage here\n";
+    let stray_first = "garbage here\n/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: string;\n}\n";
+    let schema = "import { Findings } from \"./gone.schema\";\n\n/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: Findings;\n}\n";
+    let rows = [
+        (with_msg, Some(garbage), "`@pp/msg.struct`: expected end of file, found name `garbage`; a struct file holds one `export default interface`"),
+        (with_msg, Some(stray_first), "expected `export default interface`, found name `garbage`"),
+        (with_msg, Some(schema), "cannot find schema `./gone.schema`"),
+        (with_gone, None, "`@pp/a`: cannot find struct"),
+        (with_nope, None, "`@pp/a`: "),
+    ];
+    for (i, (answer, struct_file, part)) in rows.into_iter().enumerate() {
+        let mut files = vec![("app/main.rein", app.as_str()), ("pp/main.rein", entry), ("pp/a.rein", answer)];
+        if let Some(text) = struct_file {
+            files.push(("pp/msg.struct.rein", text));
+        }
+        let (p, _folder) = linked_app(&format!("struct-faults-{i}"), &files);
+        let errors = app_errors(&p);
+        assert_eq!(errors.len(), 1, "row {i}: {errors:?}");
+        assert!(errors[0].contains(part), "row {i}: {errors:?}");
+    }
+}
+
+#[test]
+fn three_answers_with_two_missing_program_structs_give_one_error_per_name() {
+    let app = app_calling("pp");
+    let entry = "import { a } from \"./a\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return a;\n}\n";
+    let three_gone = "/** A. */\nexport default async function a() {\n  /** Which message? */\n  const m: @./gone = await request(`Give the message.`);\n  /** Which other message? */\n  const n: @./gone2 = await request(`Give the other message.`);\n  /** Which last message? */\n  const o: @./gone = await request(`Give the last message.`);\n  return `Do ${m.x} and ${n.x} and ${o.x}.`;\n}\n";
+    let files = [("app/main.rein", app.as_str()), ("pp/main.rein", entry), ("pp/a.rein", three_gone)];
+    let (p, _folder) = linked_app("three-gone", &files);
+    let errors = app_errors(&p);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors.iter().filter(|e| e.contains("cannot find struct") && e.contains("gone2")).count(), 1, "{errors:?}");
+    assert_eq!(errors.iter().filter(|e| e.contains("cannot find struct") && !e.contains("gone2")).count(), 1, "{errors:?}");
+}
+
+#[test]
+fn a_struct_of_another_program_with_a_broken_import_is_an_error() {
+    let app = "import { Msg } from \"third/msg.struct\";\n\n/** Start. */\n@timeout(0)\nexport default async function main() {\n  /** Which message? */\n  const m: Msg = await request(`Give the message.`);\n  return `Do ${m.x}.`;\n}\n";
+    let files = [
+        ("app/main.rein", app),
+        ("third/main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n"),
+        ("third/msg.struct.rein", "import { Findings } from \"./gone.schema\";\n\n/** A message. */\nexport default interface Msg {\n  /** The text. */\n  x: Findings;\n}\n"),
+    ];
+    let (p, _folder) = linked_app("third-struct", &files);
+    let errors = app_errors(&p);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("`@third/msg.struct`"), "{errors:?}");
+    assert!(errors[0].contains("cannot find schema `./gone.schema`"), "{errors:?}");
+}
+
+#[test]
+fn a_valid_linked_program_with_local_and_third_program_types_gives_no_error() {
+    let app = app_calling("ok");
+    let files = [
+        ("app/main.rein", app.as_str()),
+        ("ok/main.rein", "import { check } from \"./check\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return check;\n}\n"),
+        ("ok/message.struct.rein", "/** A message. */\nexport default interface Message {\n  /** The opening. */\n  opening: string;\n}\n"),
+        ("ok/check.rein", "import { Findings } from \"./findings.schema\";\nimport { Message } from \"./message.struct\";\nimport { Note } from \"third/note.struct\";\n\n/** Check. */\nexport default function check(\n  /** Findings? */\n  findings: Findings,\n  { opening }: Message,\n  { summary }: Note,\n) {\n  return `Check ${findings} ${opening} ${summary}.`;\n}\n"),
+        ("ok/findings.schema.json", r#"{"title": "Findings", "type": "string"}"#),
+        ("third/main.rein", "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n"),
+        ("third/note.struct.rein", "/** A note. */\nexport default interface Note {\n  /** The summary. */\n  summary: string;\n}\n"),
+    ];
+    let (p, _folder) = linked_app("valid", &files);
+    let errors = app_errors(&p);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn an_unused_broken_import_of_a_linked_program_gives_no_error() {
+    let app = app_calling("ok");
+    let files = [
+        ("app/main.rein", app.as_str()),
+        ("ok/main.rein", "import { Ghost } from \"./ghost.struct\";\nimport { gone } from \"./gone\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return `Done.`;\n}\n"),
+    ];
+    let (p, _folder) = linked_app("unused", &files);
+    let errors = app_errors(&p);
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

@@ -96,6 +96,49 @@ fn struct_import_must_name_the_declared_struct() {
     );
 }
 
+/// The errors of `main`, which imports `Message` from `./message.struct`, when that file holds `source`.
+fn errors_of_struct_file(source: &str, param: &str) -> Vec<String> {
+    let main = format!(
+        "import {{ Message }} from \"./message.struct\";\n/** Entry. */\n@timeout(0)\nexport default function main({param}) {{\n  return `x`;\n}}\n"
+    );
+    let diags = project_of(&[("message.struct", source), ("main", &main)]).check();
+    let errors = diags["main"].iter().filter(|d| d.severity == Severity::Error);
+    errors.map(|d| d.message.clone()).collect()
+}
+
+#[test]
+fn struct_import_of_a_file_that_does_not_give_a_struct_says_why() {
+    let broken = "/** A message. */\nexport default interface Message {\n  opening string;\n}\n";
+    let not_exported = "/** A message. */\ninterface Message {\n  /** Opening? */\n  opening: string;\n}\n";
+    let no_export = "`message.struct.rein` has no `export default interface`; \
+                     write `export default interface Name { ... }` in it";
+    let stray_first = "garbage here\n/** A message. */\nexport default interface Message {\n  /** Opening? */\n  opening: string;\n}\n";
+    let cases = [
+        (broken, "`message.struct.rein` has no valid `export default interface`: expected `:`, found name `string`"),
+        (stray_first, "`message.struct.rein` has no valid `export default interface`: expected `export default interface`, found name `garbage`"),
+        (not_exported, no_export),
+        ("", no_export),
+        (FIX, no_export),
+    ];
+    for (source, reason) in cases {
+        // Used as a parameter type, the struct is also bound when the project loads, so both paths must agree.
+        for param in ["", "{ opening }: Message"] {
+            let errors = errors_of_struct_file(source, param);
+            assert!(errors.contains(&reason.to_string()), "{param:?}: {errors:?}");
+            assert!(!errors.iter().any(|e| e.contains("cannot find struct")), "{param:?}: {errors:?}");
+        }
+    }
+}
+
+#[test]
+fn a_struct_file_that_exports_a_struct_names_the_expected_keywords() {
+    let source = "/** A message. */\nexport default struct Message {\n  /** Opening? */\n  opening: string;\n}\n";
+    for param in ["", "{ opening }: Message"] {
+        let errors = errors_of_struct_file(source, param);
+        assert!(errors.iter().any(|e| e.contains("expected `interface`, found name `struct`")), "{param:?}: {errors:?}");
+    }
+}
+
 #[test]
 fn struct_import_with_the_declared_name_is_clean() {
     let project = project_of(&[

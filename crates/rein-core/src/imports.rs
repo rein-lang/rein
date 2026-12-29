@@ -237,15 +237,6 @@ fn schema_not_struct(name: &str) -> String {
     format!("`{name}` is a schema type, not a struct; use it as a field type, such as `field: {name}`")
 }
 
-/// The error for a named struct import whose `.struct.rein` file is missing. It names the import form, and the file to add.
-pub fn missing_struct(import: &Import) -> String {
-    let base = import.reference().rsplit('/').next().unwrap_or_default();
-    format!(
-        "cannot find struct `{}`; add a `{base}.struct.rein` file that holds `export default interface {}`",
-        import.path.value, import.name.value
-    )
-}
-
 /// Why a path is not valid in an import, or `None` when it is. A relative path starts with `./` or `../`, names
 /// folders and a file with letters, digits and `_`, and may end with `.struct`. Any other path names a program, or
 /// a type file of one, such as `review-handler/findings.schema`.
