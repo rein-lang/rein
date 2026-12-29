@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod migrate_imports;
 pub mod naming;
 pub mod parser;
+pub mod program_error;
 pub mod project;
 #[cfg(test)]
 mod program_fixture;

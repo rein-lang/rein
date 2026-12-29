@@ -16,6 +16,7 @@ use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
 use crate::imports::{path_error, program_type_path};
 use crate::parser::parse_file;
+use crate::program_error::ProgramError;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
@@ -32,6 +33,10 @@ pub const ENTRY: &str = "main";
 
 /// The file that marks a flow root. Same name as [`flows::MAIN_FILE`].
 const MAIN_FILE: &str = crate::flows::MAIN_FILE;
+
+/// The most branches of logic one program may have. More means it has more than one responsibility.
+/// No `rein.json` setting raises it.
+pub const MAX_PROGRAM_BRANCHES: usize = 20;
 
 pub struct SourceFile {
     pub path: PathBuf,
@@ -760,6 +765,33 @@ impl Project {
             return Vec::new();
         }
         vec![Diagnostic::error(Span::default(), "project has no main.rein; it is the agent's entry point")]
+    }
+
+    /// The branches of logic in the program: one for each `if`, and one for each `case` body of a `switch`.
+    /// A linked program is its own program, so its branches do not count.
+    pub fn branches(&self) -> usize {
+        let mut count = 0;
+        for sf in self.files.values() {
+            walk_stmts(&sf.function.body, &mut |s| {
+                count += match s {
+                    Stmt::If { .. } => 1,
+                    Stmt::Switch { cases, .. } => cases.len(),
+                    Stmt::Request { .. } | Stmt::Const { .. } | Stmt::Return(_) => 0,
+                }
+            });
+        }
+        count
+    }
+
+    /// The error on the header of the entry when the program has more than [`MAX_PROGRAM_BRANCHES`].
+    /// When the entry has no file, the error has no place in a file; it belongs on [`Project::marker_path`].
+    /// It is not in [`Project::check`], because every error there stops a run. This one must not stop
+    /// a program that is already installed.
+    pub fn branch_diagnostic(&self) -> Option<Diagnostic> {
+        let header = self.files.get(&self.entry).map_or_else(Span::default, |sf| sf.function.header);
+        let count = self.branches();
+        (count > MAX_PROGRAM_BRANCHES)
+            .then(|| ProgramError::BranchLimit { count, limit: MAX_PROGRAM_BRANCHES }.at(header))
     }
 
     /// Errors in `rein.json`, such as a `maxFunctionLines` or a `maxLineLength` that is not a positive integer.
