@@ -172,8 +172,11 @@ impl Session {
                 }
                 Err(error) => {
                     self.refuse(request, &error);
-                    // The client was asked this question, so it is asked again in the mode it waits in.
+                    // The client was asked this question, so it is asked again in the mode it waits in. The reason
+                    // comes first, so the user sees why the question comes back.
                     if let Some(mode) = self.reask_mode(&args) {
+                        let output = self.stderr(&error);
+                        self.out.push(output);
                         self.resume(mode, true);
                     }
                 }
@@ -192,11 +195,15 @@ impl Session {
     /// text. A client drops a response that matches no request, so the event is what the user sees.
     pub fn reject(&mut self, error: &DapError) -> Vec<Value> {
         let response = self.sender.fail(&Value::Null, error);
-        let output = self.sender.event(
+        vec![response, self.stderr(error)]
+    }
+
+    /// The `output` event that shows `error` to the user, on the error stream, with a newline.
+    fn stderr(&mut self, error: &DapError) -> Value {
+        self.sender.event(
             "output",
             json!({"category": "stderr", "output": format!("{error}\n")}),
-        );
-        vec![response, output]
+        )
     }
 
     fn start(&mut self) {
@@ -268,13 +275,18 @@ impl Session {
             lines.iter().copied().collect(),
         );
         // Every line is checked against the launched program. A line that is refused says why.
-        let stoppable = lines::stoppable(Path::new(path), self.project.as_deref());
+        let stops = lines::stoppable(Path::new(path), self.project.as_deref());
         let verified: Vec<Value> = lines
             .iter()
-            .map(|line| match &stoppable {
-                Ok(set) if set.contains(line) => json!({"verified": true, "line": line}),
-                Ok(_) => json!({"verified": false, "line": line, "message": DapError::NeverStops.to_string()}),
-                Err(e) => json!({"verified": false, "line": line, "message": e.to_string()}),
+            .map(|&line| {
+                let refusal = match &stops {
+                    Ok(map) => lines::stop_at(map, line).err().map(|e| e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                match refusal {
+                    Some(message) => json!({"verified": false, "line": line, "message": message}),
+                    None => json!({"verified": true, "line": line}),
+                }
             })
             .collect();
         Ok(json!({"breakpoints": verified}))
@@ -403,10 +415,7 @@ impl Session {
         };
         let arrival = match step(&project, &self.request()) {
             StepResponse::Error { message, .. } => {
-                let output = self.sender.event(
-                    "output",
-                    json!({"category": "stderr", "output": format!("{message}\n")}),
-                );
+                let output = self.stderr(&DapError::Step(message));
                 self.out.push(output);
                 self.end();
                 return;

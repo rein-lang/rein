@@ -83,13 +83,18 @@ impl std::fmt::Display for ReadFailure {
     }
 }
 
+/// Loads the project at `root`. A failure names `root`.
+pub fn load(root: &Path) -> Result<Project, ReadFailure> {
+    Project::load(root).map_err(|source| ReadFailure {
+        path: root.to_path_buf(),
+        source,
+    })
+}
+
 /// Loads the project at `root`, and the programs its `@program` references name, found as `rein list` finds them.
 /// A failure names `root`.
 pub fn load_linked(root: &Path) -> Result<Project, ReadFailure> {
-    let mut project = Project::load(root).map_err(|source| ReadFailure {
-        path: root.to_path_buf(),
-        source,
-    })?;
+    let mut project = load(root)?;
     project.link_programs(&find);
     Ok(project)
 }
@@ -103,7 +108,13 @@ pub fn locate(program: &str) -> Result<(PathBuf, String), String> {
         let flow = find(program)?;
         return Ok((flow.root, flow.entry));
     }
-    let file = std::path::absolute(path).map_err(|e| format!("cannot read {program}: {e}"))?;
+    let file = std::path::absolute(path).map_err(|source| {
+        ReadFailure {
+            path: path.to_path_buf(),
+            source,
+        }
+        .to_string()
+    })?;
     if !file.is_file() {
         return Err(format!("no such file: {program}"));
     }

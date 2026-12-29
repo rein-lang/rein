@@ -29,6 +29,12 @@ pub enum DapError {
     NotInProgram(PathBuf),
     /// The program cannot stop on the line of the breakpoint.
     NeverStops,
+    /// The program stops on this line only at a return the walk reports at another line. The number is that line.
+    ReportedAt(usize),
+    /// A file that changed after the program was launched. The path is the file.
+    Changed(PathBuf),
+    /// An error of the step engine, which stops the walk. The text is the message.
+    Step(String),
     /// A `launch` without `program`.
     NoProgram,
     /// A program that `rein` cannot locate. The text is the reason.
@@ -58,6 +64,9 @@ impl std::fmt::Display for DapError {
             Self::Syntax { path, line, message } => write!(f, "{}:{line}: {message}; fix the syntax error, then set the breakpoint again", path.display()),
             Self::NotInProgram(path) => write!(f, "{} is not a function file of the program, so the program cannot stop in it", path.display()),
             Self::NeverStops => f.write_str("the program cannot stop on this line; set the breakpoint on a question, a request or a return"),
+            Self::ReportedAt(line) => write!(f, "the debugger reports this return at line {line}, the first return with the same result; set the breakpoint there"),
+            Self::Changed(path) => write!(f, "{} changed after launch; start the debug session again", path.display()),
+            Self::Step(message) => f.write_str(message),
             Self::NoProgram => f.write_str("launch needs `program`"),
             Self::Locate(reason) | Self::Refused(reason) => f.write_str(reason),
             Self::NoKey => f.write_str("rein/answer needs `key`"),

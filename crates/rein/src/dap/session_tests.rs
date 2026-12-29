@@ -226,6 +226,112 @@ fn refused_answer_is_asked_again_and_the_walk_still_resumes() {
 }
 
 #[test]
+fn refused_answer_sends_the_failure_then_the_output_then_the_ask() {
+    let mut session = started(json!({}));
+    session.handle(&request("configurationDone", json!({})));
+    let out = answer(&mut session, "main.draft", "maybe");
+    assert_eq!(out[0]["success"], false, "{out:?}");
+    assert_eq!(out[1]["event"], "output", "{out:?}");
+    assert_eq!(out[1]["body"]["category"], "stderr", "{out:?}");
+    assert_eq!(out[2]["event"], "rein/ask", "{out:?}");
+}
+
+/// Writes each `(file, text)` in a new folder for `name`, and returns the folder.
+fn program(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("rein-dap-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for (file, text) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    root
+}
+
+#[test]
+fn a_breakpoint_on_a_callback_return_stops_the_run() {
+    let input = "interface Input {\n  /** The PR link. */\n  pr: string;\n  /** Where to go when done. */\n  then: @;\n}\n";
+    let merge = format!("{input}/** Merge a PR. */\nexport default function merge({{ pr, then }}: Input) {{\n  return then;\n}}\n");
+    let after =
+        "/** After. */\nexport default function after() {\n  return `Pick the next PR.`;\n}\n";
+    let main = "/** Entry. */\n@timeout(0)\nexport default function main() {\n  return @./merge(pr=`p`, then=@./after);\n}\n";
+    let root = program(
+        "callback",
+        &[
+            ("main.rein", main),
+            ("merge.rein", &merge),
+            ("after.rein", after),
+            ("rein.json", "{\n  \"entry\": \"main.rein\"\n}\n"),
+        ],
+    );
+    let mut session = Session::default();
+    session.handle(&request("initialize", json!({})));
+    let out = session.handle(&request(
+        "launch",
+        json!({"program": root.join("main.rein").display().to_string()}),
+    ));
+    assert!(out[0]["success"].as_bool().unwrap(), "{out:?}");
+    let line = merge
+        .lines()
+        .position(|l| l.contains("return then;"))
+        .map(|i| i + 1)
+        .unwrap();
+    let source = json!({"path": root.join("merge.rein").display().to_string()});
+    session.handle(&request(
+        "setBreakpoints",
+        json!({"source": source, "breakpoints": [{"line": line}]}),
+    ));
+    let out = session.handle(&request("configurationDone", json!({})));
+    assert_eq!(
+        events(&out, "stopped")[0]["body"]["reason"],
+        "breakpoint",
+        "{out:?}"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_return_that_hands_off_to_the_same_function_as_an_earlier_one_reports_the_first() {
+    let merge = "/** Merge. */\nexport default function merge(\n  /** The link. */\n  pr: string,\n) {\n  return `Merged ${pr}.`;\n}\n";
+    let main = "import { merge } from \"./merge\";\n/** Entry. */\n@timeout(0)\nexport default function main(\n  /** The link. */\n  pr: string,\n  /** Is it ready? */\n  ready: boolean,\n) {\n  if (ready) {\n    return merge(pr=pr);\n  }\n  return merge(pr=pr);\n}\n";
+    let root = program(
+        "same-handoff",
+        &[
+            ("main.rein", main),
+            ("merge.rein", merge),
+            ("rein.json", "{\n  \"entry\": \"main.rein\"\n}\n"),
+        ],
+    );
+    let mut session = Session::default();
+    session.handle(&request("initialize", json!({})));
+    let out = session.handle(&request(
+        "launch",
+        json!({"program": root.join("main.rein").display().to_string(), "inputs": {"pr": "https://example.test/pull/1"}}),
+    ));
+    assert!(out[0]["success"].as_bool().unwrap(), "{out:?}");
+    let calls: Vec<usize> = main
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains("return merge(pr=pr);"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    let source = json!({"path": root.join("main.rein").display().to_string()});
+    let out = session.handle(&request(
+        "setBreakpoints",
+        json!({"source": source, "breakpoints": [{"line": calls[1]}]}),
+    ));
+    let message = out[0]["body"]["breakpoints"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        out[0]["body"]["breakpoints"][0]["verified"], false,
+        "{out:?}"
+    );
+    assert!(message.contains(&format!("line {}", calls[0])), "{message}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn breakpoint_without_a_path_is_refused() {
     let mut session = started(json!({}));
     let out = session.handle(&request(
@@ -286,10 +392,24 @@ fn invalid_format_answer_is_refused_and_asked_again() {
 
     let out = answer(&mut session, "link", "example.com");
     assert_eq!(out[0]["success"], false, "{out:?}");
-    assert!(out[0]["message"].as_str().unwrap().contains("`link` must match format `iri`"), "{out:?}");
+    assert!(
+        out[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`link` must match format `iri`"),
+        "{out:?}"
+    );
     assert_eq!(asked(&out), "link", "{out:?}");
     assert!(events(&out, "terminated").is_empty(), "{out:?}");
-    assert!(events(&out, "output").is_empty(), "{out:?}");
+    let output = events(&out, "output");
+    assert_eq!(output.len(), 1, "{out:?}");
+    assert!(
+        output[0]["body"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("`link` must match format `iri`"),
+        "{out:?}"
+    );
 
     let out = answer(&mut session, "link", "https://example.com/a");
     assert_eq!(out[0]["success"], true, "{out:?}");
