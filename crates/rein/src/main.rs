@@ -173,7 +173,8 @@ enum Command {
     },
     /// Print the program graph: functions, questions, branches, outcomes, and hand-offs. With answers, mark the
     /// path the process takes. The graph shows functions, not calls: a function called several times with `await` is
-    /// marked with the answers of its first call.
+    /// marked with the answers of its first call. A function that a retry cycle visits again is marked with the
+    /// answers of its latest visit.
     Graph {
         #[command(flatten)]
         args: graph::GraphArgs,
@@ -185,7 +186,8 @@ enum Command {
     },
     /// Show the agents that use rein now: their programs, answers and the step each run waits on, in a browser page.
     /// The process graph shows functions, not calls: a function called several times with `await` is marked with the
-    /// answers of its first call.
+    /// answers of its first call. A function that a retry cycle visits again is marked with the answers of its latest
+    /// visit.
     Watch {
         #[command(flatten)]
         args: watch::WatchArgs,

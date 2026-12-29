@@ -489,3 +489,22 @@ fn answers_of_a_later_visit_are_listed_under_the_function() {
     let run = &agent_named(&list, "mcp-1-1000")["runs"][0];
     assert_eq!(run["functions"][0]["answers"], json!({"again": "yes", "again (main#2)": "no"}), "{run}");
 }
+
+#[test]
+fn answers_of_a_later_visit_inside_a_call_name_the_call_and_the_visit() {
+    let dir = folder("call-visits");
+    write(
+        &dir,
+        "mcp-1-1000.jsonl",
+        &[
+            json!({"ts": 1000, "event": "agent", "transport": "mcp", "pid": pid_self(), "cwd": "/work", "session": null}),
+            json!({"ts": 1001, "event": "start", "run": "run-1", "program": null, "entry": "main", "step": question("main.a>fn.ok", &["main", "fn"])}),
+            json!({"ts": 1002, "event": "answer", "run": "run-1", "key": "main.a>fn.ok", "value": "yes", "step": question("main.a>fn#2.ok", &["main", "fn"])}),
+            json!({"ts": 1003, "event": "answer", "run": "run-1", "key": "main.a>fn#2.ok", "value": "no", "step": question("main.a>fn#2.ok", &["main", "fn"])}),
+        ],
+    );
+    let list = agents(&dir, 2000);
+    let run = &agent_named(&list, "mcp-1-1000")["runs"][0];
+    let fun = run["functions"].as_array().unwrap().iter().find(|f| f["name"] == "fn").expect("fn");
+    assert_eq!(fun["answers"], json!({"ok (main.a)": "yes", "ok (main.a fn#2)": "no"}), "{run}");
+}

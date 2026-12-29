@@ -319,5 +319,8 @@ fn walk_marks_the_later_visit_of_a_retry_cycle() {
     assert!(matches!(response, StepResponse::Done { .. }), "{response:?}");
     let g = walk(&p, "main", &response);
     let current = g.current.expect("current").node;
+    // The path shows the latest visit of each function: `main` ends in `done`, not in the hand-off to `retry`.
+    let path: Vec<_> = g.path.iter().map(|id| g.nodes.iter().find(|n| &n.id == id).unwrap().label.as_str()).collect();
+    assert_eq!(path, ["main", "request: `x`", "Again?\nagain: boolean", "done", "retry"]);
     assert_eq!(g.nodes.iter().find(|n| n.id == current).unwrap().label, "done");
 }
