@@ -5,14 +5,16 @@ set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+# The pre-push hook has no GITHUB_RUN_ID, so each local run gets its own code.
+GITHUB_RUN_ID="${GITHUB_RUN_ID:-local-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 . .github/scripts/fail.sh
-cargo build -q -p rein
+cargo build -q -p rein || fail "could not build rein. Fix the build error above, then push again."
 # cargo writes to CARGO_TARGET_DIR when set; a relative value is relative to $root.
 rein="${CARGO_TARGET_DIR:-target}/debug/rein"
 
-list="$(mktemp)"
+list="$(mktemp)" || fail "could not create a temporary file. Check TMPDIR and the free disk space."
 trap 'rm -f "$list"' EXIT
-"$rein" list -l > "$list"
+"$rein" list -l > "$list" || fail "could not list the installed programs. Fix the error above, then push again."
 
 if [ ! -s "$list" ]; then
   echo "no installed programs; nothing to check"
