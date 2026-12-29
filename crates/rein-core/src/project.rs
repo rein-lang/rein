@@ -1016,9 +1016,7 @@ impl Project {
                                 answered.insert(m.value.clone());
                                 let mut known = g.1.clone();
                                 known.insert(r.name.value.clone(), m.value.clone());
-                                if !self.maps_to_other_words(&g.0, known, &m.value, &declared) {
-                                    offered.insert(m.value.clone());
-                                }
+                                offered.extend(self.ending_words(&g.0, known, &m.value, &declared));
                             }
                         }
                     }
@@ -1039,35 +1037,40 @@ impl Project {
         out
     }
 
-    /// True when every text that `function` ends with is one of the caller's `words` and none is `member`, the answer
-    /// that `known` holds. The caller then gets another word than `member`. Hand-offs are followed. An end that is
-    /// not a plain text counts as unknown.
-    fn maps_to_other_words(
+    /// The words the caller can get from `function` when `known` holds the answer `member`: each text it ends with
+    /// that is one of the caller's `words`. Hand-offs are followed. Any other end, or no end, counts as `member`.
+    fn ending_words(
         &self,
         function: &str,
         known: BTreeMap<String, String>,
         member: &str,
         words: &BTreeSet<String>,
-    ) -> bool {
-        let other_word = |text: &str| text != member && words.contains(text);
-        self.dispatch_reach(function.to_string(), known).iter().all(|(g, known)| {
-            let Some(sf) = self.get(g) else { return false };
-            let bindings = self.bindings(g);
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (g, known) in self.dispatch_reach(function.to_string(), known) {
+            let bindings = self.bindings(&g);
             let mut returns = Vec::new();
-            select_returns(&sf.function.body, known, &mut returns);
-            returns.iter().all(|ret| {
-                let key = match ret {
-                    ReturnValue::Text(t) => return other_word(&t.value),
-                    ReturnValue::Template(lit) => {
-                        return matches!(lit.pieces.as_slice(), [Piece::Text(t)] if other_word(t));
-                    }
-                    ReturnValue::Ref(r) => r.value.as_str(),
-                    ReturnValue::Call(c) => c.callee.key(),
-                    ReturnValue::Callback(_) => return false,
+            if let Some(sf) = self.get(&g) {
+                select_returns(&sf.function.body, &known, &mut returns);
+            }
+            if returns.is_empty() {
+                out.insert(member.to_string());
+            }
+            for ret in returns {
+                let text = match ret {
+                    ReturnValue::Text(t) => t.value.as_str(),
+                    ReturnValue::Template(lit) => match lit.pieces.as_slice() {
+                        [Piece::Text(t)] => t.as_str(),
+                        _ => member,
+                    },
+                    ReturnValue::Ref(r) if matches!(bindings.get(&r.value), Some(Binding::Function(_))) => continue,
+                    ReturnValue::Call(c) if matches!(bindings.get(c.callee.key()), Some(Binding::Function(_))) => continue,
+                    ReturnValue::Ref(_) | ReturnValue::Call(_) | ReturnValue::Callback(_) => member,
                 };
-                matches!(bindings.get(key), Some(Binding::Function(_)))
-            })
-        })
+                out.insert(if words.contains(text) { text } else { member }.to_string());
+            }
+        }
+        out
     }
 
     /// Where function `name` belongs when one other function calls it: in a folder named after that caller,

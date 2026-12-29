@@ -1381,6 +1381,22 @@ fn an_answer_the_callee_maps_to_another_word_is_no_warning() {
     }
 }
 
+#[test]
+fn a_mapped_word_no_branch_names_is_a_warning() {
+    // `ask` maps `conflicts` to `failed`, and `main` names only `updated`. `skip` has no case, so no end is known.
+    let diags = crate::project_fixture::project(&[
+        ("main.rein", "import { ask } from \"./ask\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Which? */\n  const pick: \"updated\" | \"failed\" = await ask;\n\n  if (pick === \"updated\") {\n    return `Updated.`;\n  }\n\n  return `Other.`;\n}\n"),
+        ("ask.rein", "/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"updated\" | \"conflicts\" | \"skip\" = await request(`Pick one.`);\n  switch (state) {\n    case \"updated\":\n      return `updated`;\n    case \"conflicts\":\n      return `failed`;\n  }\n}\n"),
+    ])
+    .check()
+    .remove("main")
+    .unwrap();
+    assert!(!has(&diags, Severity::Warning, "can be `conflicts`"), "{diags:?}");
+    for reaches in ["failed", "skip"] {
+        assert!(has(&diags, Severity::Warning, &format!("`pick` can be `{reaches}`, which `@./ask` answers")), "{diags:?}");
+    }
+}
+
 /// `main` calls `pick` with `phase`, which picks `one` or `two`. Each has its own answer union, and `main` handles
 /// `p` and `q` of its own union. `one` also answers `t`, and `two` also answers `s`.
 fn phase_project(phase: &str) -> crate::project::Project {
