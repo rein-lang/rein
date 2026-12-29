@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::ast::{Awaited, Binding, Call, Callee, Expr, Function, InputType, Piece, ReturnValue, Stmt, Value};
 use crate::eval;
 use crate::project::{Project, SourceFile};
-use crate::step::{inputs_of, owners, Answers, StepResponse, CALL};
+use crate::step::{bare_function, inputs_of, owners, Answers, StepResponse, CALL};
 
 /// Version of the JSON schema. Bump it when a field changes meaning or goes away.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -139,10 +139,11 @@ pub fn walk<'a>(project: &'a Project, entry: &str, response: &'a StepResponse) -
     };
     let mut b = Builder::new(project, entry, "flow");
     // The graph draws functions, not calls. A function that the walk visits in several calls is drawn with the
-    // answers of its first call, in the order `rein step` walks: `main.a>fn` before `main.b>fn`.
+    // answers of its first call, in the order `rein step` walks: `main.a>fn` before `main.b>fn`. A later visit of
+    // that same call, such as `fn#2` on a retry cycle, replaces the earlier one, so the walk ends where `rein step` does.
     // The walk is stepped again to learn the call of each hop. When it does not give the response's trace, as for
     // a logged run of a program that changed since, each function on the trace is read through its plain keys.
-    let plain = |o: &str| o.rsplit_once(CALL).map_or(o, |(_, f)| f).to_string();
+    let plain = |o: &str| bare_function(o.rsplit_once(CALL).map_or(o, |(_, f)| f)).to_string();
     let stepped = owners(project, entry, answers);
     let walked = if stepped.iter().map(|(o, _)| plain(o)).eq(trace.iter().cloned()) {
         stepped
@@ -151,20 +152,26 @@ pub fn walk<'a>(project: &'a Project, entry: &str, response: &'a StepResponse) -
     };
     let mut first: HashMap<String, Visit> = HashMap::new();
     for (owner, passed) in walked {
-        first.entry(plain(&owner)).or_insert((owner, passed));
+        let visit = first.entry(plain(&owner)).or_insert_with(|| (owner.clone(), passed.clone()));
+        if bare_function(&visit.0) == bare_function(&owner) {
+            *visit = (owner, passed);
+        }
     }
     b.walk = Some((answers, first));
     b.flow();
     // A request is asked at the last node its function's walk reaches. After an `await` callee ends, that is the
     // caller's `await` node, not the callee's outcome.
     let asked = asker.and_then(|f| b.paths.get(f.as_str())).and_then(|p| p.last().cloned());
+    // The walk stops in the last function of the trace, which a cycle entered before the others. A function of
+    // another program has no path here, so the caller's node of that program is marked.
+    let end = trace.iter().rev().find_map(|f| b.paths.get(f.as_str())).and_then(|p| p.last().cloned());
     let mut path: Vec<String> = Vec::new();
     for id in trace.iter().filter_map(|f| b.paths.remove(f)).flatten() {
         if !path.contains(&id) {
             path.push(id);
         }
     }
-    b.graph.current = asked.or_else(|| path.last().cloned()).map(|node| Current { node, kind, key });
+    b.graph.current = asked.or(end).map(|node| Current { node, kind, key });
     b.graph.path = path;
     b.graph
 }

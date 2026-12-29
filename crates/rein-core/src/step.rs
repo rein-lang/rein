@@ -196,7 +196,8 @@ pub fn walk_value(input: &Input) -> String {
 }
 
 /// The owner of each function a step walks, in walk order, as [`scoped`] gives it: `main`, then `main.b>fn`.
-/// `rein graph` reads a function's answers through the first of its owners. An unset `string` or format input of
+/// `rein graph` reads a function's answers through its first call; a later visit of that call, such as `fn#2`,
+/// replaces the earlier one. An unset `string` or format input of
 /// `entry` is walked with [`walk_value`]: no condition reads an input, so the walk is the same as with the real inputs.
 /// The walk sets [`StepRequest::walk`], so it checks no format. Each owner comes with the values passed to that visit,
 /// so a walk reads a passed `boolean` as `rein step` does.
@@ -754,7 +755,7 @@ pub fn key_parts(key: &str) -> Option<(&str, &str)> {
 }
 
 /// The function part of an owner: `fn` for `fn#2`, the visit that a later entry of `fn` in one call gets.
-fn bare_function(owner: &str) -> &str {
+pub(crate) fn bare_function(owner: &str) -> &str {
     owner.rsplit_once('#').filter(|(_, n)| n.parse::<usize>().is_ok()).map_or(owner, |(f, _)| f)
 }
 

@@ -287,8 +287,12 @@ impl Run {
                             // An answer inside a call names its call, such as `ok (main.b)`, so two calls stay apart.
                             let (owner, n) = k.rsplit_once('.')?;
                             let (scope, f) = owner.rsplit_once(rein_core::step::CALL).unwrap_or(("", owner));
-                            let n = if scope.is_empty() { n.to_string() } else { format!("{n} ({scope})") };
-                            (f == name.as_str()).then(|| (n, v.clone()))
+                            let (bare, _) = rein_core::step::key_parts(k)?;
+                            // A later visit, `fn#2`, names itself too, so it does not replace the first answer.
+                            let at = [scope, if f == bare { "" } else { f }];
+                            let at = at.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+                            let n = if at.is_empty() { n.to_string() } else { format!("{n} ({at})") };
+                            (bare == name.as_str()).then(|| (n, v.clone()))
                         })
                         .collect();
                     json!({"name": name, "visited": trace.contains(&name.as_str()), "answers": answers})
