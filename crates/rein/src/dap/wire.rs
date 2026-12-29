@@ -4,12 +4,18 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{json, Value};
 
+use super::error::DapError;
+
 /// Reads one framed message. `Ok(None)` at end of input.
-pub fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
+pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, DapError> {
     let mut length = None;
     loop {
         let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
+        let read = input.read_line(&mut line).map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidData => DapError::NotUtf8,
+            _ => DapError::Io(e),
+        })?;
+        if read == 0 {
             return Ok(None);
         }
         let line = line.trim_end();
@@ -18,20 +24,19 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
         }
         // Found anywhere in the line: after a message with no header, its body runs into the next header.
         if let Some((_, value)) = line.split_once("Content-Length:") {
-            length = value.trim().parse::<usize>().ok();
+            length = Some(value.trim().to_string());
         }
     }
-    let Some(length) = length else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing Content-Length header",
-        ));
+    // Checked after the whole header block, so the reader stays at the next message.
+    let Some(raw) = length else {
+        return Err(DapError::NoLength);
     };
+    let length = raw.parse::<usize>().map_err(|_| DapError::BadLength(raw))?;
     let mut body = vec![0; length];
-    input.read_exact(&mut body)?;
+    input.read_exact(&mut body).map_err(DapError::Io)?;
     serde_json::from_slice(&body)
         .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        .map_err(DapError::NotJson)
 }
 
 /// Writes one framed message and flushes.

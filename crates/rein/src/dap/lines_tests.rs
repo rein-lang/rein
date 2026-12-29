@@ -65,6 +65,45 @@ fn done_is_the_return_that_gives_the_text() {
 }
 
 #[test]
+fn a_parameter_struct_from_an_import_resolves() {
+    let root = std::env::temp_dir().join(format!("rein-lines-struct-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let ticket = "/** A ticket. */\nexport default interface Ticket {\n  /** Title. */\n  title: string;\n  /** VIP? */\n  vip: boolean;\n  /** Kind. */\n  kind: \"bug\" | \"task\";\n}\n";
+    let main = "import { Ticket } from \"./ticket.struct\";\n\n/** Entry. */\nexport default function main({ title, vip, kind }: Ticket) {\n  if (vip) {\n    return `VIP ${title}`;\n  }\n  switch (kind) {\n    case \"bug\":\n      return `Bug ${title}`;\n    case \"task\":\n      return `Task ${title}`;\n  }\n}\n";
+    fs::write(root.join("ticket.struct.rein"), ticket).unwrap();
+    fs::write(root.join("main.rein"), main).unwrap();
+    fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    let at = |needle: &str| main.lines().position(|l| l.contains(needle)).unwrap() + 1;
+    let lines = stoppable(&root.join("main.rein")).unwrap();
+    assert!(lines.contains(&at("if (vip)")), "{lines:?}");
+    assert!(lines.contains(&at("switch (kind)")), "{lines:?}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_file_with_a_syntax_error_is_refused_with_its_line() {
+    let root = std::env::temp_dir().join(format!("rein-lines-syntax-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let main = "/** Entry. */\nexport default function main(\n  /** The link. */\n  pr: string,\n) {\n  return `x` +;\n}\n";
+    fs::write(root.join("main.rein"), main).unwrap();
+    fs::write(root.join("rein.json"), "{\n  \"entry\": \"main.rein\"\n}\n").unwrap();
+    let err = stoppable(&root.join("main.rein")).unwrap_err();
+    assert!(matches!(err, DapError::Syntax { line: 6, .. }), "{err}");
+    assert!(err.to_string().contains("fix the syntax error"), "{err}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_file_that_does_not_exist_is_unreadable() {
+    let path = std::env::temp_dir()
+        .join(format!("rein-lines-missing-{}", std::process::id()))
+        .join("gone.rein");
+    let err = stoppable(&path).unwrap_err();
+    assert!(matches!(err, DapError::Unreadable { .. }), "{err}");
+    assert!(err.to_string().starts_with("cannot read "), "{err}");
+}
+
+#[test]
 fn request_is_the_line_of_the_await() {
     let p = project("support-ticket");
     let faq = p.get("faq").unwrap();

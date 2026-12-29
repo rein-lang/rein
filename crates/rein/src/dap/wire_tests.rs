@@ -14,7 +14,25 @@ fn round_trips_one_framed_message() {
 #[test]
 fn missing_length_header_is_an_error() {
     let mut input = Cursor::new(b"X-Other: 1\r\n\r\n{}".to_vec());
-    assert!(read(&mut input).is_err());
+    assert!(matches!(read(&mut input), Err(DapError::NoLength)));
+}
+
+#[test]
+fn length_that_is_not_a_number_is_an_error() {
+    let mut input = Cursor::new(b"Content-Length: abc\r\n\r\n{}".to_vec());
+    assert!(matches!(read(&mut input), Err(DapError::BadLength(v)) if v == "abc"));
+}
+
+#[test]
+fn header_that_is_not_utf8_is_an_error() {
+    let mut input = Cursor::new(b"Content-Length: \xff\r\n\r\n{}".to_vec());
+    assert!(matches!(read(&mut input), Err(DapError::NotUtf8)));
+}
+
+#[test]
+fn body_that_is_not_json_is_an_error() {
+    let mut input = Cursor::new(b"Content-Length: 3\r\n\r\nno!".to_vec());
+    assert!(matches!(read(&mut input), Err(DapError::NotJson(_))));
 }
 
 #[test]

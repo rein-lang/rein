@@ -409,13 +409,77 @@ fn a_step_stop_asks_its_question() {
 }
 
 #[test]
+fn a_continue_at_an_open_question_sends_no_second_ask() {
+    let mut session = started(json!({"stopOnEntry": true}));
+    session.handle(&request("configurationDone", json!({})));
+    session.handle(&request("next", json!({"threadId": 1})));
+    answer(&mut session, "main.draft", "no");
+
+    let out = session.handle(&request("next", json!({"threadId": 1})));
+    assert!(events(&out, "rein/ask").is_empty(), "{out:?}");
+    let out = session.handle(&request("continue", json!({"threadId": 1})));
+    assert!(events(&out, "rein/ask").is_empty(), "{out:?}");
+
+    let out = answer(&mut session, "main.task", "merge");
+    assert_eq!(asked(&out), "merge.ci");
+    assert!(
+        events(&out, "stopped")
+            .iter()
+            .all(|s| s["body"]["reason"] != "step"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_next_at_an_open_question_stops_on_the_answer() {
+    let mut session = started(json!({"stopOnEntry": true}));
+    session.handle(&request("configurationDone", json!({})));
+    session.handle(&request("next", json!({"threadId": 1})));
+    answer(&mut session, "main.draft", "no");
+
+    let out = session.handle(&request("next", json!({"threadId": 1})));
+    assert!(events(&out, "rein/ask").is_empty(), "{out:?}");
+    let out = answer(&mut session, "main.task", "merge");
+    assert_eq!(events(&out, "stopped")[0]["body"]["reason"], "step");
+    assert_eq!(asked(&out), "merge.ci");
+}
+
+#[test]
+fn continue_while_a_string_input_is_asked_sends_no_second_ask() {
+    let mut session = Session::default();
+    session.handle(&request("initialize", json!({})));
+    launch(&mut session, json!({}));
+    let out = session.handle(&request("configurationDone", json!({})));
+    assert_eq!(asked(&out), "pr");
+
+    let out = session.handle(&request("continue", json!({"threadId": 1})));
+    assert!(events(&out, "rein/ask").is_empty(), "{out:?}");
+    assert!(events(&out, "terminated").is_empty(), "{out:?}");
+    assert!(!session.finished());
+
+    let out = answer(&mut session, "pr", "https://example.test/pull/2");
+    assert_eq!(asked(&out), "main.draft");
+}
+
+#[test]
 fn a_breakpoint_on_a_line_that_never_stops_is_not_verified() {
     let mut session = Session::default();
     let line = line_with("main.rein", "switch (task)");
+    let pr = line_with("main.rein", "pr: string;");
     let out = session.handle(&request(
         "setBreakpoints",
-        json!({"source": {"path": example("main.rein")}, "breakpoints": [{"line": line}, {"line": 1}]}),
+        json!({"source": {"path": example("main.rein")}, "breakpoints": [{"line": line}, {"line": 1}, {"line": pr}]}),
     ));
-    let verified: Vec<bool> = out[0]["body"]["breakpoints"].as_array().unwrap().iter().map(|b| b["verified"].as_bool().unwrap()).collect();
-    assert_eq!(verified, [true, false]);
+    let breakpoints = out[0]["body"]["breakpoints"].as_array().unwrap();
+    let verified: Vec<bool> = breakpoints
+        .iter()
+        .map(|b| b["verified"].as_bool().unwrap())
+        .collect();
+    assert_eq!(verified, [true, false, false]);
+    assert!(breakpoints[0]["message"].is_null(), "{breakpoints:?}");
+    assert_eq!(
+        breakpoints[1]["message"],
+        "the program cannot stop on this line; set the breakpoint on a question, a request or a return"
+    );
+    assert!(breakpoints[2]["message"].is_string(), "{breakpoints:?}");
 }

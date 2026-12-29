@@ -5,11 +5,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use rein_core::ast::{walk_stmts, walk_vars, Awaited, Binding, Expr, Piece, ReturnValue, Stmt};
-use rein_core::diagnostic::line_col;
+use rein_core::diagnostic::{line_col, Severity};
 use rein_core::project::{Project, SourceFile};
+
+use super::error::DapError;
+use crate::scopes;
 
 /// The 1-based line of a byte offset in `sf`.
 fn line_of(sf: &SourceFile, offset: usize) -> usize {
@@ -129,14 +133,36 @@ pub fn handoff(project: &Project, caller: &str, callee: &str) -> usize {
     passed.map_or_else(|| header(sf), |offset| line_of(sf, offset))
 }
 
-/// Every line of the file at `path` where a walk can stop: the header, where each input is first tested, and each
-/// request and return. `None` when the file cannot be read as a function.
-pub fn stoppable(path: &Path) -> Option<BTreeSet<usize>> {
-    let text = fs::read_to_string(path).ok()?;
-    let project = Project::from_sources(path.parent()?.to_path_buf(), vec![(path.to_path_buf(), text)]);
-    let (_, sf) = project.functions().next()?;
-    let mut lines = BTreeSet::from([header(sf)]);
-    lines.extend(sf.function.inputs.iter().map(|i| question(sf, &i.name.value)));
+/// Every line of the file at `path` where a walk can stop: where each input that is asked is first tested, and each
+/// request and return. The file is checked within its whole program, so an imported parameter struct resolves. `Err`
+/// says why no run can stop in the file.
+pub fn stoppable(path: &Path) -> Result<BTreeSet<usize>, DapError> {
+    let unreadable = |cause: io::Error| DapError::Unreadable {
+        path: path.to_path_buf(),
+        cause,
+    };
+    fs::read_to_string(path).map_err(unreadable)?;
+    let file = std::path::absolute(path).map_err(unreadable)?;
+    let project = scopes::load_linked(&Project::find_root(&file)).map_err(unreadable)?;
+    let sf = project
+        .name_for(&file)
+        .and_then(|name| project.get(&name))
+        .ok_or_else(|| DapError::NotInProgram(path.to_path_buf()))?;
+    if let Some(d) = sf
+        .parse_diagnostics
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+    {
+        return Err(DapError::Syntax {
+            path: path.to_path_buf(),
+            line: line_of(sf, d.span.start),
+            message: d.message.clone(),
+        });
+    }
+    let mut lines = BTreeSet::new();
+    for input in sf.function.inputs.iter().filter(|i| !i.ty.is_passed()) {
+        lines.insert(question(sf, &input.name.value));
+    }
     walk_stmts(&sf.function.body, &mut |s| {
         let span = match s {
             Stmt::Request { span, .. } => span,
@@ -145,7 +171,7 @@ pub fn stoppable(path: &Path) -> Option<BTreeSet<usize>> {
         };
         lines.insert(line_of(sf, span.start));
     });
-    Some(lines)
+    Ok(lines)
 }
 
 /// Whether a condition tests the parameter `name`.

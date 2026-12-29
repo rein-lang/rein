@@ -21,6 +21,7 @@ use rein_core::project::Project;
 use rein_core::step::{step, type_of, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
+use super::error::DapError;
 use super::lines;
 use super::wire::{arguments, command, Sender};
 use crate::scopes;
@@ -90,6 +91,8 @@ pub struct Session {
     no_debug: bool,
     breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     waiting: Option<Waiting>,
+    /// Whether the client was already asked what the walk waits for. A continue or a step then sends no second ask.
+    asked: bool,
     /// Whether `configurationDone` came before `launch`, so `launch` starts the walk.
     configured: bool,
     frames: Vec<Frame>,
@@ -157,11 +160,11 @@ impl Session {
             }
             "continue" => {
                 self.reply(request, json!({"allThreadsContinued": true}));
-                self.walk(Mode::Continue, true);
+                self.go_on(Mode::Continue);
             }
             "next" | "stepIn" | "stepOut" => {
                 self.reply(request, json!({}));
-                self.walk(Mode::Next, true);
+                self.go_on(Mode::Next);
             }
             "rein/answer" => match self.accept(&args) {
                 Ok(mode) => {
@@ -180,9 +183,15 @@ impl Session {
         std::mem::take(&mut self.out)
     }
 
-    /// The failed response to a message that cannot be read.
-    pub fn reject(&mut self, message: impl Into<String>) -> Value {
-        self.sender.fail(&Value::Null, message)
+    /// The messages for a message that cannot be read: a failed response, then an `output` event with the same
+    /// text. A client drops a response that matches no request, so the event is what the user sees.
+    pub fn reject(&mut self, error: &DapError) -> Vec<Value> {
+        let response = self.sender.fail(&Value::Null, error.to_string());
+        let output = self.sender.event(
+            "output",
+            json!({"category": "stderr", "output": format!("{error}\n")}),
+        );
+        vec![response, output]
     }
 
     fn start(&mut self) {
@@ -250,13 +259,14 @@ impl Session {
             .unwrap_or_default();
         self.breakpoints
             .insert(canonical(Path::new(path)), lines.iter().copied().collect());
-        // `None` when the file cannot be read as a function. Then no line is refused.
+        // Every line is checked against the whole program. A line that is refused says why.
         let stoppable = lines::stoppable(Path::new(path));
         let verified: Vec<Value> = lines
             .iter()
-            .map(|line| {
-                let verified = stoppable.as_ref().is_none_or(|s| s.contains(line));
-                json!({"verified": verified, "line": line})
+            .map(|line| match &stoppable {
+                Ok(set) if set.contains(line) => json!({"verified": true, "line": line}),
+                Ok(_) => json!({"verified": false, "line": line, "message": DapError::NeverStops.to_string()}),
+                Err(e) => json!({"verified": false, "line": line, "message": e.to_string()}),
             })
             .collect();
         json!({"breakpoints": verified})
@@ -320,6 +330,20 @@ impl Session {
         }
     }
 
+    /// Runs on from a stop in `mode`. At an open question, the client was asked already: the answer resumes in
+    /// `mode`, and no second ask is sent. Else the walk runs.
+    fn go_on(&mut self, mode: Mode) {
+        if self.asked {
+            if let Some(waiting) = self.waiting.as_mut() {
+                match waiting {
+                    Waiting::Node { mode: m, .. } | Waiting::Input { mode: m, .. } => *m = mode,
+                }
+                return;
+            }
+        }
+        self.walk(mode, true);
+    }
+
     /// Asks for the next missing `string` input, or walks the program.
     fn resume(&mut self, mode: Mode, skip: bool) {
         if let Some((name, ty, description)) = self.missing_input() {
@@ -330,6 +354,7 @@ impl Session {
             let body = json!({"key": name, "kind": "input", "name": name, "type": ty, "question": description});
             let event = self.sender.event("rein/ask", body);
             self.out.push(event);
+            self.asked = true;
             return;
         }
         self.walk(mode, skip);
@@ -433,6 +458,7 @@ impl Session {
     }
 
     fn arrive(&mut self, project: &Project, at: Arrival, mode: Mode, skip: bool) {
+        self.asked = false;
         let file = at
             .trace
             .last()
@@ -468,6 +494,7 @@ impl Session {
             }
             let ask = self.sender.event("rein/ask", at.body);
             self.out.push(ask);
+            self.asked = true;
         }
     }
 
