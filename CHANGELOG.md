@@ -2,6 +2,40 @@
 
 All notable changes to rein are listed here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.41] - 2026-12-29
+
+### Added
+
+- A program can import a schema type or a shared struct of another installed program, such as `import { Findings } from "review-handler/findings.schema";`. When your program has a `package.json`, the other program must be a declared dependency in it. `rein check`, `rein step` and saved runs check the values against that type (#414).
+
+### Changed
+
+- `rein runs` and `rein_list` list only the newest 20 saved runs by default, newest first. `rein runs --limit N`, or `limit` in `rein_list`, shows more. A notice says how many runs are left out: on stderr for the CLI, and as a second text item for MCP (#436).
+- A saved run that does not load is an error entry in the list, and the other runs still show. The entry has the program and clock when the saved file itself can be read. `rein runs` exits 1 when it cannot read the folder of saved runs (#436).
+- `rein check` also reports the faults in a linked program that a hand-off reaches: syntax errors, unresolved local references, broken struct or schema imports, and wrong import names. `rein step`, `rein start`, `rein run` and `rein answer` refuse a program with such a fault, also when the run does not reach it. Fix the linked program, or install a version that has the fix. A run that is already saved keeps its copy, so start a new run after the fix (#432).
+
+### Fixed
+
+- A failed struct import gives the real cause. "cannot find struct" now means only that the file is missing (#432).
+- A struct file with a wrong declaration is asked for `export default interface`, and a function file for `export default function` (#432).
+- `rein stop` and `rein runs` show the real cause when a saved run cannot be read (#436).
+- `rein check` does not warn about a union answer that the callee maps to another word before it gives it back. The warning names the word that the caller gets (#438).
+- `rein check` gives one error, not two, for a quoted string passed to a boolean parameter, and the wrong-type error for a boolean literal passed to a union (#165, #174).
+- `rein check` gives no extra errors for an argument that binds to no parameter (#167).
+- `rein check` shows names as the source writes them, and says what to do about a string in a condition (#418).
+- The `rein_answer` tool description says that a timeout error ends the run (#418).
+- `rein debug` keeps the zoom, restores the start state on Reset, and drops the answers of keys that no longer apply (#417).
+- Rename in the editor skips `true` and `false`, and refuses them as a new name (#166).
+
+### Security
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (#348).
+
+### Internal
+
+- The release workflow publishes only when `test` and `check` are green on the tagged commit and the tag matches the version, and it skips a version that is already on crates.io (#225, #421). Actions are pinned by SHA (#421, #422). The pre-push hook finds `rein` under `CARGO_TARGET_DIR` (#370).
+- Lints, tests, docs and theme tokens: #162, #163, #168, #169, #171, #173, #203, #243, #249, #425, #433, #434.
+
 ## [0.1.40] - 2026-12-23
 
 ### Changed
