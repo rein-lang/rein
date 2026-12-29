@@ -1362,6 +1362,41 @@ fn an_answer_union_member_no_branch_names_is_a_warning() {
     assert!(!has(&diags, Severity::Warning, "can be"), "{diags:?}");
 }
 
+#[test]
+fn an_answer_the_callee_maps_to_another_word_is_no_warning() {
+    // `ask` maps `current` itself and `conflicts` through a hand-off. `odd` ends with a text the caller does not list.
+    let diags = crate::project_fixture::project(&[
+        ("main.rein", "import { ask } from \"./ask\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Which? */\n  const pick: \"updated\" | \"failed\" = await ask;\n  switch (pick) {\n    case \"updated\":\n      return `Updated.`;\n    case \"failed\":\n      return `Failed.`;\n  }\n}\n"),
+        ("ask.rein", "import { resolve } from \"./resolve\";\n\n/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"updated\" | \"current\" | \"conflicts\" | \"odd\" | \"same\" = await request(`Pick one.`);\n  switch (state) {\n    case \"updated\":\n    case \"current\":\n      return `updated`;\n    case \"conflicts\":\n      return resolve;\n    case \"odd\":\n      return `Something odd.`;\n    case \"same\":\n      return `same`;\n  }\n}\n"),
+        ("resolve.rein", "/** Resolve. */\nexport default async function resolve() {\n  /** Done? */\n  const done: boolean = await request(`Resolve it.`);\n\n  if (done) {\n    return `updated`;\n  }\n\n  return `failed`;\n}\n"),
+    ])
+    .check()
+    .remove("main")
+    .unwrap();
+    for mapped in ["current", "conflicts"] {
+        assert!(!has(&diags, Severity::Warning, &format!("can be `{mapped}`")), "{diags:?}");
+    }
+    for reaches in ["odd", "same"] {
+        assert!(has(&diags, Severity::Warning, &format!("`pick` can be `{reaches}`, which `@./ask` answers")), "{diags:?}");
+    }
+}
+
+#[test]
+fn a_mapped_word_no_branch_names_is_a_warning() {
+    // `ask` maps `conflicts` to `failed`, and `main` names only `updated`. `skip` has no case, so no end is known.
+    let diags = crate::project_fixture::project(&[
+        ("main.rein", "import { ask } from \"./ask\";\n\n/** Entry. */\n@timeout(0)\nexport default async function main() {\n  /** Which? */\n  const pick: \"updated\" | \"failed\" = await ask;\n\n  if (pick === \"updated\") {\n    return `Updated.`;\n  }\n\n  return `Other.`;\n}\n"),
+        ("ask.rein", "/** Ask. */\nexport default async function ask() {\n  /** Which? */\n  const state: \"updated\" | \"conflicts\" | \"skip\" = await request(`Pick one.`);\n  switch (state) {\n    case \"updated\":\n      return `updated`;\n    case \"conflicts\":\n      return `failed`;\n  }\n}\n"),
+    ])
+    .check()
+    .remove("main")
+    .unwrap();
+    assert!(!has(&diags, Severity::Warning, "can be `conflicts`"), "{diags:?}");
+    for reaches in ["failed", "skip"] {
+        assert!(has(&diags, Severity::Warning, &format!("`pick` can be `{reaches}`, which `@./ask` answers")), "{diags:?}");
+    }
+}
+
 /// `main` calls `pick` with `phase`, which picks `one` or `two`. Each has its own answer union, and `main` handles
 /// `p` and `q` of its own union. `one` also answers `t`, and `two` also answers `s`.
 fn phase_project(phase: &str) -> crate::project::Project {

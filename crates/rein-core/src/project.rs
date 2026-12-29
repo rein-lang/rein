@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::ast::{
     is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Import, Input, InputType,
-    ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
+    Piece, ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
 use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
@@ -995,8 +995,11 @@ impl Project {
                 ReturnValue::Call(c) => c.args.as_slice(),
                 _ => &[],
             };
-            // shortcut: a callee may map a switched answer to other words, so a member can warn falsely; upgrade: follow the text each answer returns.
-            let mut offered = BTreeSet::new();
+            let declared: BTreeSet<String> = match &response.ty {
+                InputType::Choice(members) => members.iter().map(|m| m.value.clone()).collect(),
+                _ => BTreeSet::new(),
+            };
+            let (mut answered, mut offered) = (BTreeSet::new(), BTreeSet::new());
             for g in self.dispatch_reach(callee.clone(), literal_args(args, &BTreeMap::new())) {
                 let Some(sf) = self.get(&g.0) else { continue };
                 // An answer is a union the function switches on: its `switch` gives the text the caller gets.
@@ -1009,17 +1012,18 @@ impl Project {
                 walk_stmts(&sf.function.body, &mut |t| {
                     if let Stmt::Request { response: r, .. } = t {
                         if let (InputType::Choice(members), true) = (&r.ty, switched.contains(&r.name.value)) {
-                            offered.extend(members.iter().map(|m| m.value.clone()));
+                            for m in members {
+                                answered.insert(m.value.clone());
+                                let mut known = g.1.clone();
+                                known.insert(r.name.value.clone(), m.value.clone());
+                                offered.extend(self.ending_words(&g.0, known, &m.value, &declared));
+                            }
                         }
                     }
                 });
             }
-            let declared: BTreeSet<String> = match &response.ty {
-                InputType::Choice(members) => members.iter().map(|m| m.value.clone()).collect(),
-                _ => BTreeSet::new(),
-            };
             // Only a union that shares a member with the caller's is the same answer, not another phase's.
-            if offered.is_disjoint(&declared) {
+            if answered.is_disjoint(&declared) {
                 return;
             }
             let handled = named_members(&f.body, &response.name.value);
@@ -1030,6 +1034,42 @@ impl Project {
                 out.push(Diagnostic::warning(*span, message));
             }
         });
+        out
+    }
+
+    /// The words the caller can get from `function` when `known` holds the answer `member`: each text it ends with
+    /// that is one of the caller's `words`. Hand-offs are followed. Any other end, or no end, counts as `member`.
+    fn ending_words(
+        &self,
+        function: &str,
+        known: BTreeMap<String, String>,
+        member: &str,
+        words: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (g, known) in self.dispatch_reach(function.to_string(), known) {
+            let bindings = self.bindings(&g);
+            let mut returns = Vec::new();
+            if let Some(sf) = self.get(&g) {
+                select_returns(&sf.function.body, &known, &mut returns);
+            }
+            if returns.is_empty() {
+                out.insert(member.to_string());
+            }
+            for ret in returns {
+                let text = match ret {
+                    ReturnValue::Text(t) => t.value.as_str(),
+                    ReturnValue::Template(lit) => match lit.pieces.as_slice() {
+                        [Piece::Text(t)] => t.as_str(),
+                        _ => member,
+                    },
+                    ReturnValue::Ref(r) if matches!(bindings.get(&r.value), Some(Binding::Function(_))) => continue,
+                    ReturnValue::Call(c) if matches!(bindings.get(c.callee.key()), Some(Binding::Function(_))) => continue,
+                    ReturnValue::Ref(_) | ReturnValue::Call(_) | ReturnValue::Callback(_) => member,
+                };
+                out.insert(if words.contains(text) { text } else { member }.to_string());
+            }
+        }
         out
     }
 
