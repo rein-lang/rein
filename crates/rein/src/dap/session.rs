@@ -12,7 +12,6 @@
 //! `string` shows a format input as text. Protocol version 1 is unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -21,6 +20,7 @@ use rein_core::project::Project;
 use rein_core::step::{step, type_of, Answers, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
+use super::error::DapError;
 use super::lines;
 use super::wire::{arguments, command, Sender};
 use crate::scopes;
@@ -90,6 +90,10 @@ pub struct Session {
     no_debug: bool,
     breakpoints: BTreeMap<PathBuf, BTreeSet<usize>>,
     waiting: Option<Waiting>,
+    /// Whether the client was already asked what the walk waits for. A continue or a step then sends no second ask.
+    asked: bool,
+    /// Whether `configurationDone` came before `launch`, so `launch` starts the walk.
+    configured: bool,
     frames: Vec<Frame>,
     /// The variables of the `Current step` scope.
     current: Vec<(String, String)>,
@@ -113,21 +117,25 @@ impl Session {
                 self.out.push(event);
             }
             "launch" => match self.launch(&args) {
-                Ok(()) => self.reply(request, json!({})),
-                Err(message) => self.refuse(request, message),
+                Ok(()) => {
+                    self.reply(request, json!({}));
+                    if self.configured {
+                        self.start();
+                    }
+                }
+                Err(error) => self.refuse(request, &error),
             },
-            "setBreakpoints" => {
-                let body = self.set_breakpoints(&args);
-                self.reply(request, body);
-            }
+            "setBreakpoints" => match self.set_breakpoints(&args) {
+                Ok(body) => self.reply(request, body),
+                Err(error) => self.refuse(request, &error),
+            },
             "configurationDone" => {
                 self.reply(request, json!({}));
-                let mode = if self.stop_on_entry {
-                    Mode::Entry
+                if self.project.is_some() {
+                    self.start();
                 } else {
-                    Mode::Continue
-                };
-                self.resume(mode, false);
+                    self.configured = true;
+                }
             }
             "threads" => self.reply(
                 request,
@@ -151,27 +159,60 @@ impl Session {
             }
             "continue" => {
                 self.reply(request, json!({"allThreadsContinued": true}));
-                self.walk(Mode::Continue, true);
+                self.go_on(Mode::Continue);
             }
             "next" | "stepIn" | "stepOut" => {
                 self.reply(request, json!({}));
-                self.walk(Mode::Next, true);
+                self.go_on(Mode::Next);
             }
             "rein/answer" => match self.accept(&args) {
                 Ok(mode) => {
                     self.reply(request, json!({}));
                     self.resume(mode, false);
                 }
-                Err(message) => self.refuse(request, message),
+                Err(error) => {
+                    self.refuse(request, &error);
+                    // The client was asked this question, so it is asked again in the mode it waits in. The reason
+                    // comes first, so the user sees why the question comes back.
+                    if let Some(mode) = self.reask_mode(&args) {
+                        let output = self.stderr(&error);
+                        self.out.push(output);
+                        self.resume(mode, true);
+                    }
+                }
             },
             "disconnect" | "terminate" => {
                 self.reply(request, json!({}));
                 self.done = true;
             }
-            "evaluate" => self.refuse(request, "evaluate is not supported"),
-            other => self.refuse(request, format!("unsupported request `{other}`")),
+            "evaluate" => self.refuse(request, &DapError::NotSupported),
+            other => self.refuse(request, &DapError::Unsupported(other.to_string())),
         }
         std::mem::take(&mut self.out)
+    }
+
+    /// The messages for a message that cannot be read: a failed response, then an `output` event with the same
+    /// text. A client drops a response that matches no request, so the event is what the user sees.
+    pub fn reject(&mut self, error: &DapError) -> Vec<Value> {
+        let response = self.sender.fail(&Value::Null, error);
+        vec![response, self.stderr(error)]
+    }
+
+    /// The `output` event that shows `error` to the user, on the error stream, with a newline.
+    fn stderr(&mut self, error: &DapError) -> Value {
+        self.sender.event(
+            "output",
+            json!({"category": "stderr", "output": format!("{error}\n")}),
+        )
+    }
+
+    fn start(&mut self) {
+        let mode = if self.stop_on_entry {
+            Mode::Entry
+        } else {
+            Mode::Continue
+        };
+        self.resume(mode, false);
     }
 
     fn reply(&mut self, request: &Value, body: Value) {
@@ -179,19 +220,18 @@ impl Session {
         self.out.push(message);
     }
 
-    fn refuse(&mut self, request: &Value, message: impl Into<String>) {
-        let message = self.sender.fail(request, message);
+    fn refuse(&mut self, request: &Value, error: &DapError) {
+        let message = self.sender.fail(request, error);
         self.out.push(message);
     }
 
-    fn launch(&mut self, args: &Value) -> Result<(), String> {
+    fn launch(&mut self, args: &Value) -> Result<(), DapError> {
         let program = args
             .get("program")
             .and_then(Value::as_str)
-            .ok_or("launch needs `program`")?;
-        let (root, default_entry) = scopes::locate(program)?;
-        let project = scopes::load_linked(&root)
-            .map_err(|e| format!("cannot read {}: {e}", root.display()))?;
+            .ok_or(DapError::NoProgram)?;
+        let (root, default_entry) = scopes::locate(program).map_err(DapError::Locate)?;
+        let project = scopes::load_linked(&root).map_err(DapError::Unreadable)?;
         self.entry = args
             .get("entry")
             .and_then(Value::as_str)
@@ -206,16 +246,20 @@ impl Session {
             .get("noDebug")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // Without the debugger there is no entry stop, and an entry walk would wait for one.
+        self.stop_on_entry &= !self.no_debug;
         self.project = Some(Rc::new(project));
         self.seen = 1;
+        self.asked = false;
+        self.waiting = None;
         Ok(())
     }
 
-    fn set_breakpoints(&mut self, args: &Value) -> Value {
+    fn set_breakpoints(&mut self, args: &Value) -> Result<Value, DapError> {
         let path = args
             .pointer("/source/path")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .ok_or(DapError::NoPath)?;
         let lines: Vec<usize> = args
             .get("breakpoints")
             .and_then(Value::as_array)
@@ -226,21 +270,34 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
-        self.breakpoints
-            .insert(canonical(Path::new(path)), lines.iter().copied().collect());
+        self.breakpoints.insert(
+            lines::canonical(Path::new(path)),
+            lines.iter().copied().collect(),
+        );
+        // Every line is checked against the launched program. A line that is refused says why.
+        let stops = lines::stoppable(Path::new(path), self.project.as_deref());
         let verified: Vec<Value> = lines
             .iter()
-            .map(|line| json!({"verified": true, "line": line}))
+            .map(|&line| {
+                let refusal = match &stops {
+                    Ok(map) => lines::stop_at(map, line).err().map(|e| e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                match refusal {
+                    Some(message) => json!({"verified": false, "line": line, "message": message}),
+                    None => json!({"verified": true, "line": line}),
+                }
+            })
             .collect();
-        json!({"breakpoints": verified})
+        Ok(json!({"breakpoints": verified}))
     }
 
     /// Validates and stores an answer. Returns the mode to resume in. Nothing is stored when the answer is refused.
-    fn accept(&mut self, args: &Value) -> Result<Mode, String> {
+    fn accept(&mut self, args: &Value) -> Result<Mode, DapError> {
         let key = args
             .get("key")
             .and_then(Value::as_str)
-            .ok_or("rein/answer needs `key`")?
+            .ok_or(DapError::NoKey)?
             .to_string();
         let value = args.get("value").map(text).unwrap_or_default();
         match self.waiting.clone() {
@@ -251,20 +308,37 @@ impl Session {
                         Some(old) => self.answers.insert(key, old),
                         None => self.answers.remove(&key),
                     };
-                    return Err(message);
+                    return Err(DapError::Refused(message));
                 }
                 self.waiting = None;
                 Ok(mode)
             }
             Some(Waiting::Input { name, mode }) if name == key => {
                 if let Some(message) = self.input_refusal(&name, &value) {
-                    return Err(message);
+                    return Err(DapError::Refused(message));
                 }
                 self.inputs.insert(name, value);
                 self.waiting = None;
                 Ok(mode)
             }
-            _ => Err(format!("no question is waiting for `{key}`")),
+            _ => Err(DapError::NoQuestion(key)),
+        }
+    }
+
+    /// The mode of the open question that `args` answers, when the client was asked it. A refused answer is asked
+    /// again in this mode. `None` at a breakpoint stop, which asked nothing, or for another key.
+    fn reask_mode(&self, args: &Value) -> Option<Mode> {
+        let key = args.get("key").and_then(Value::as_str)?;
+        if !self.asked {
+            return None;
+        }
+        match &self.waiting {
+            Some(Waiting::Node { key: k, mode }) | Some(Waiting::Input { name: k, mode })
+                if k == key =>
+            {
+                Some(*mode)
+            }
+            _ => None,
         }
     }
 
@@ -293,6 +367,20 @@ impl Session {
         }
     }
 
+    /// Runs on from a stop in `mode`. At an open question, the client was asked already: the answer resumes in
+    /// `mode`, and no second ask is sent. Else the walk runs.
+    fn go_on(&mut self, mode: Mode) {
+        if self.asked {
+            if let Some(waiting) = self.waiting.as_mut() {
+                match waiting {
+                    Waiting::Node { mode: m, .. } | Waiting::Input { mode: m, .. } => *m = mode,
+                }
+                return;
+            }
+        }
+        self.walk(mode, true);
+    }
+
     /// Asks for the next missing `string` input, or walks the program.
     fn resume(&mut self, mode: Mode, skip: bool) {
         if let Some((name, ty, description)) = self.missing_input() {
@@ -303,6 +391,7 @@ impl Session {
             let body = json!({"key": name, "kind": "input", "name": name, "type": ty, "question": description});
             let event = self.sender.event("rein/ask", body);
             self.out.push(event);
+            self.asked = true;
             return;
         }
         self.walk(mode, skip);
@@ -326,10 +415,7 @@ impl Session {
         };
         let arrival = match step(&project, &self.request()) {
             StepResponse::Error { message, .. } => {
-                let output = self.sender.event(
-                    "output",
-                    json!({"category": "stderr", "output": format!("{message}\n")}),
-                );
+                let output = self.stderr(&DapError::Step(message));
                 self.out.push(output);
                 self.end();
                 return;
@@ -406,6 +492,7 @@ impl Session {
     }
 
     fn arrive(&mut self, project: &Project, at: Arrival, mode: Mode, skip: bool) {
+        self.asked = false;
         let file = at
             .trace
             .last()
@@ -433,14 +520,15 @@ impl Session {
         };
         if hit {
             self.stop("breakpoint");
-        } else if mode != Mode::Continue && !skip {
-            self.stop(if mode == Mode::Entry { "entry" } else { "step" });
+        } else if mode == Mode::Entry && !skip {
+            self.stop("entry");
         } else {
             if !skip {
-                self.stop("pause");
+                self.stop(if mode == Mode::Next { "step" } else { "pause" });
             }
             let ask = self.sender.event("rein/ask", at.body);
             self.out.push(ask);
+            self.asked = true;
         }
     }
 
@@ -461,7 +549,7 @@ impl Session {
 
     fn breakpoint_at(&self, file: &Path, line: usize) -> bool {
         self.breakpoints
-            .get(&canonical(file))
+            .get(&lines::canonical(file))
             .is_some_and(|lines| lines.contains(&line))
     }
 
@@ -592,11 +680,6 @@ fn pairs(value: Option<&Value>) -> BTreeMap<String, String> {
         .and_then(Value::as_object)
         .map(|o| o.iter().map(|(k, v)| (k.clone(), text(v))).collect())
         .unwrap_or_default()
-}
-
-/// The path with symlinks resolved, or as given when it does not exist. Breakpoints match on this form.
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]

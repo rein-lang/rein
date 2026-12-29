@@ -1,11 +1,18 @@
 //! Source lines of the walk's nodes. The step engine reports a node by function and name, not by line, so the
 //! line is read from the source here: where a question is first tested, where a request is made, where a return
 //! gives its text, and where a function hands off. Each falls back to the function's first line when no
-//! statement matches.
+//! statement matches. A hand-off that no return names falls back to the first `return <callback>;`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use rein_core::ast::{walk_stmts, walk_vars, Awaited, Binding, Expr, Piece, ReturnValue, Stmt};
-use rein_core::diagnostic::line_col;
+use rein_core::diagnostic::{line_col, Severity};
 use rein_core::project::{Project, SourceFile};
+
+use super::error::DapError;
+use crate::scopes::{self, ReadFailure};
 
 /// The 1-based line of a byte offset in `sf`.
 fn line_of(sf: &SourceFile, offset: usize) -> usize {
@@ -100,7 +107,18 @@ fn literal_in(piece: &Piece, text: &str) -> bool {
     }
 }
 
-/// The line in `caller` of the return that hands off to `callee`, a project path.
+/// The line of the first `return <callback>;` of `sf`. A callback has no static target, so no return names its
+/// callee. The walk reports each such hand-off here. The function's header when there is none.
+fn callback_line(sf: &SourceFile) -> usize {
+    first(sf, |s| match s {
+        Stmt::Return(r) if matches!(r.value, ReturnValue::Callback(_)) => Some(r.span.start),
+        _ => None,
+    })
+    .map_or_else(|| header(sf), |offset| line_of(sf, offset))
+}
+
+/// The line in `caller` of the return or request that hands off to `callee`, a project path. When none names it,
+/// the line of [`callback_line`].
 pub fn handoff(project: &Project, caller: &str, callee: &str) -> usize {
     let Some(sf) = project.get(caller) else {
         return 1;
@@ -122,7 +140,139 @@ pub fn handoff(project: &Project, caller: &str, callee: &str) -> usize {
             _ => None,
         }
     });
-    passed.map_or_else(|| header(sf), |offset| line_of(sf, offset))
+    passed.map_or_else(|| callback_line(sf), |offset| line_of(sf, offset))
+}
+
+/// The path with symlinks resolved, or as given when it does not exist. Breakpoints match on this form.
+pub fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The function file at `file`, a canonical path, in `project`, with its project path (`@program/path` in a linked
+/// program).
+fn find_file<'a>(project: &'a Project, file: &Path) -> Option<(String, &'a SourceFile)> {
+    project
+        .all_functions()
+        .find(|(_, sf)| canonical(&sf.path) == file)
+}
+
+/// Every line of the file at `path` where a walk can stop, each with the line that the walk reports there. A stop is
+/// where each input that is asked is first tested, and each request, return and hand-off. The file is checked in
+/// `launched`, the program the session runs, which must hold the text the file has now. Without one, it is checked
+/// in its flow, or in its own folder when the flow does not load it. An imported parameter struct resolves. `Err`
+/// says why no run can stop in the file.
+pub fn stoppable(
+    path: &Path,
+    launched: Option<&Project>,
+) -> Result<BTreeMap<usize, usize>, DapError> {
+    let unreadable = |source| {
+        DapError::Unreadable(ReadFailure {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    let text = fs::read_to_string(path).map_err(unreadable)?;
+    let file = fs::canonicalize(path).map_err(unreadable)?;
+    if let Some(project) = launched {
+        if let Some((_, sf)) = find_file(project, &file) {
+            if sf.text != text {
+                return Err(DapError::Changed(path.to_path_buf()));
+            }
+        }
+        return check(project, path, &file);
+    }
+    if let Ok(flow) = scopes::load_linked(&Project::find_root(&file)) {
+        if find_file(&flow, &file).is_some() {
+            return check(&flow, path, &file);
+        }
+    }
+    let folder = file.parent().unwrap_or(&file);
+    let own = scopes::load_linked(folder).map_err(DapError::Unreadable)?;
+    check(&own, path, &file)
+}
+
+/// The line that the walk reports for the return `value` of `name`, a function in `sf`. Each kind of return asks the
+/// same function that the walk asks.
+fn reported(project: &Project, name: &str, sf: &SourceFile, value: &ReturnValue) -> usize {
+    let key = match value {
+        ReturnValue::Text(t) => return done(project, name, &t.value),
+        ReturnValue::Template(lit) => {
+            let literal: Vec<&str> = lit
+                .pieces
+                .iter()
+                .filter_map(|p| match p {
+                    Piece::Text(t) => Some(t.as_str()),
+                    Piece::Name(_) => None,
+                })
+                .collect();
+            return done(project, name, &literal.join("\n"));
+        }
+        ReturnValue::Callback(_) => return callback_line(sf),
+        ReturnValue::Ref(target) => target.value.as_str(),
+        ReturnValue::Call(call) => call.callee.key(),
+    };
+    let bindings = project.bindings(name);
+    match bindings.get(key) {
+        Some(Binding::Function(callee)) => handoff(project, name, callee),
+        _ => done(project, name, ""),
+    }
+}
+
+/// Records that the walk stops at `line` and reports it at `reported`. A line that the walk reports at itself keeps
+/// that answer, when another statement on the same line reports elsewhere.
+fn record(stops: &mut BTreeMap<usize, usize>, line: usize, reported: usize) {
+    if reported == line || !stops.contains_key(&line) {
+        stops.insert(line, reported);
+    }
+}
+
+/// Whether the walk stops at `line`: `Ok` when it stops there or reports there. Else the reason, from `stops`, the
+/// map that [`stoppable`] gives.
+pub fn stop_at(stops: &BTreeMap<usize, usize>, line: usize) -> Result<(), DapError> {
+    if stops.values().any(|&reported| reported == line) {
+        return Ok(());
+    }
+    match stops.get(&line) {
+        Some(&reported) => Err(DapError::ReportedAt(reported)),
+        None => Err(DapError::NeverStops),
+    }
+}
+
+/// The stops of the file `file` in `project`, as [`stoppable`] gives them.
+fn check(project: &Project, path: &Path, file: &Path) -> Result<BTreeMap<usize, usize>, DapError> {
+    let (name, sf) =
+        find_file(project, file).ok_or_else(|| DapError::NotInProgram(path.to_path_buf()))?;
+    if let Some(d) = sf
+        .parse_diagnostics
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+    {
+        return Err(DapError::Syntax {
+            path: path.to_path_buf(),
+            line: line_of(sf, d.span.start),
+            message: d.message.clone(),
+        });
+    }
+    let mut stops = BTreeMap::new();
+    for input in sf.function.inputs.iter().filter(|i| !i.ty.is_passed()) {
+        let line = question(sf, &input.name.value);
+        record(&mut stops, line, line);
+    }
+    walk_stmts(&sf.function.body, &mut |s| {
+        let (line, at) = match s {
+            Stmt::Request { response, .. } => {
+                let line = request(sf, &response.name.value);
+                (line, line)
+            }
+            Stmt::Return(r) => (
+                line_of(sf, r.span.start),
+                reported(project, &name, sf, &r.value),
+            ),
+            _ => return,
+        };
+        record(&mut stops, line, at);
+    });
+    Ok(stops)
 }
 
 /// Whether a condition tests the parameter `name`.

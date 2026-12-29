@@ -4,33 +4,39 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{json, Value};
 
+use super::error::DapError;
+
 /// Reads one framed message. `Ok(None)` at end of input.
-pub fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
+pub fn read(input: &mut impl BufRead) -> Result<Option<Value>, DapError> {
     let mut length = None;
     loop {
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
+        let mut line = Vec::new();
+        let read = input.read_until(b'\n', &mut line).map_err(DapError::Io)?;
+        if read == 0 {
             return Ok(None);
         }
+        let line = String::from_utf8_lossy(&line);
         let line = line.trim_end();
         if line.is_empty() {
             break;
         }
-        if let Some(value) = line.strip_prefix("Content-Length:") {
-            length = value.trim().parse::<usize>().ok();
+        // Found anywhere in the line: after a message with no header, its body runs into the next header.
+        if let Some((_, value)) = line.split_once("Content-Length:") {
+            length = Some(value.trim().to_string());
         }
     }
-    let Some(length) = length else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing Content-Length header",
-        ));
+    // Checked after the whole header block, so the reader stays at the next message.
+    let Some(raw) = length else {
+        return Err(DapError::NoLength);
     };
+    let length = raw
+        .parse::<usize>()
+        .map_err(|cause| DapError::BadLength(raw, cause))?;
     let mut body = vec![0; length];
-    input.read_exact(&mut body)?;
+    input.read_exact(&mut body).map_err(DapError::Io)?;
     serde_json::from_slice(&body)
         .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        .map_err(DapError::NotJson)
 }
 
 /// Writes one framed message and flushes.
@@ -52,9 +58,9 @@ impl Sender {
         self.response(request, true, None, body)
     }
 
-    /// A failed response to `request`, with `message` as the reason.
-    pub fn fail(&mut self, request: &Value, message: impl Into<String>) -> Value {
-        self.response(request, false, Some(message.into()), json!({}))
+    /// A failed response to `request`, with the text of `error` as the reason.
+    pub fn fail(&mut self, request: &Value, error: &DapError) -> Value {
+        self.response(request, false, Some(error.to_string()), json!({}))
     }
 
     /// An event with its `body`.

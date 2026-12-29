@@ -71,7 +71,7 @@ fn load(given: &Path) -> Option<Project> {
     match scopes::load_linked(&root) {
         Ok(project) => Some(project),
         Err(e) => {
-            eprintln!("error: cannot read {}: {e}", root.display());
+            eprintln!("error: {e}");
             None
         }
     }

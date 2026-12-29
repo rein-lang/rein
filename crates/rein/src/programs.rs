@@ -3,7 +3,6 @@
 use std::fs;
 
 use rein_core::flows::{Flow, MANIFEST};
-use rein_core::project::Project;
 use rein_core::step::invalid_request;
 use serde_json::Value;
 
@@ -31,7 +30,7 @@ pub fn record(f: &Flow) -> Value {
 pub fn with_first_step(f: &Flow, mut v: Value) -> Value {
     let first = match scopes::load_linked(&f.root) {
         Ok(project) => Run::start(project, f.entry.clone()).last().clone(),
-        Err(e) => invalid_request(format!("cannot read {}: {e}", f.root.display())),
+        Err(e) => invalid_request(e.to_string()),
     };
     v["first_step"] = serde_json::to_value(first).unwrap_or_default();
     v
@@ -70,7 +69,7 @@ fn triple(version: &str) -> Option<[u64; 3]> {
 /// starts with a `// <path>` line.
 pub fn source(name: &str) -> Result<String, String> {
     let flow = scopes::find(name)?;
-    let project = Project::load(&flow.root).map_err(|e| format!("cannot read {}: {e}", flow.root.display()))?;
+    let project = scopes::load(&flow.root).map_err(|e| e.to_string())?;
     let mut out = String::new();
     if let Ok(manifest) = fs::read_to_string(flow.root.join(MANIFEST)) {
         out.push_str(&format!("// {MANIFEST}\n{}\n", manifest.trim_end()));

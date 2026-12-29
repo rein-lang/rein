@@ -1,7 +1,6 @@
 //! Command bodies for `check`, `eval`, `step` and `describe`. The live `rein run` is in `live_run`. `rein graph` is in `graph`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,7 +13,7 @@ use rein_core::eval::{self, Outcome};
 use rein_core::project::{Project, ENTRY};
 
 use crate::run_log;
-use crate::scopes;
+use crate::scopes::{self, ReadFailure};
 use rein_core::step::{check_formats, invalid_request, response_spec, step as step_flow, StepRequest, StepResponse, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
@@ -58,19 +57,6 @@ pub fn check(given: &Path, deny_deprecated: bool) -> u8 {
         }
     }
     code
-}
-
-/// A folder that `check` could not read. Its `Display` is the one text the user sees for it.
-#[derive(Debug)]
-struct ReadFailure {
-    path: PathBuf,
-    source: io::Error,
-}
-
-impl fmt::Display for ReadFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot read {}: {}", self.path.display(), self.source)
-    }
 }
 
 /// The entries of `dir`. An error names the folder it failed on.
@@ -145,7 +131,7 @@ fn check_one(given: &Path, deny_deprecated: bool) -> u8 {
     let root = Project::find_root(&scope);
     let project = match scopes::load_linked(&root) {
         Ok(p) => p,
-        Err(e) => return fail(false, &format!("cannot read {}: {e}", root.display())),
+        Err(e) => return fail(false, &e.to_string()),
     };
     let mut rows = rows(&project, &scope, deny_deprecated);
     rows.extend(branch_row(&project, &scope));
@@ -598,7 +584,7 @@ pub fn description(f: &Function) -> String {
 
 fn load(root: Option<PathBuf>) -> Result<Project, String> {
     let root = root.unwrap_or_else(|| Project::find_root(Path::new(".")));
-    scopes::load_linked(&root).map_err(|e| format!("cannot read {}: {e}", root.display()))
+    scopes::load_linked(&root).map_err(|e| e.to_string())
 }
 
 /// Diagnostics under `scope`: one file, one directory, or the whole project. Sorted by file then position.
