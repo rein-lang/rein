@@ -4,6 +4,8 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.42] - 2026-12-29
+
 ### Added
 
 - `rein check` and the editor give an error for a program with more than 20 branches of logic. Such a program has more than one responsibility: move part of it into its own program and call it. Each `if` counts one, and each `case` body of a `switch` counts one, over all files of the program. A called program does not count. `rein.json` cannot raise the limit. The program still runs.
