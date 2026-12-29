@@ -4,6 +4,10 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- `rein check` warns about a recursion through `await` that passes its own `boolean` or union parameters on unchanged. Such a call asks nothing new, so the run could not end. (#142)
+
 ## [0.1.42] - 2026-12-29
 
 ### Added
