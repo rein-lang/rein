@@ -33,6 +33,9 @@ pub enum Severity {
 /// The `code` of a deprecation warning. The language server shows it and links it to the docs.
 pub const DEPRECATED_CODE: &str = "deprecated-reference";
 
+/// The `code` of the parse error of a file that ends with no default export. Any other parse error has a cause of its own.
+pub const MISSING_EXPORT_CODE: &str = "missing-export";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,

@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::ast::{
-    is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Input, InputType,
+    is_struct, walk_stmts, Arg, Awaited, Binding, Callee, Expr, Function, Import, Input, InputType,
     ReturnValue, Spanned, Stmt, Struct, StructRef, Value, STRUCT_SUFFIX,
 };
 use crate::check::{check_function, check_if_blank_lines, check_length, check_line_length, Kind};
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, Span, MISSING_EXPORT_CODE};
 use crate::flows::Flow;
 use crate::import_error::ImportTypeError;
-use crate::imports::{missing_struct, path_error, program_type_path};
-use crate::parser::parse;
+use crate::imports::{path_error, program_type_path};
+use crate::parser::parse_file;
 use crate::schema_types::{FormatType, UserSchema, SCHEMA_FILE_EXT, SCHEMA_SUFFIX};
 
 /// A schema import, by its file and path, and what it loads.
@@ -185,7 +185,7 @@ impl Project {
             let Some(name) = name_under(&root, &path) else { continue };
             let (text, function, parse_diagnostics) = match read {
                 Ok(text) => {
-                    let (function, parse_diagnostics) = parse(&text);
+                    let (function, parse_diagnostics) = parse_file(&text, is_struct(&name));
                     (text, function, parse_diagnostics)
                 }
                 Err(e) => (
@@ -263,9 +263,11 @@ impl Project {
                     }
                     // A named import of the struct names the import form in its error. A `@` reference keeps its text.
                     let named = f.imports.iter().find(|i| i.is_struct() && i.reference() == r.value);
-                    let bound = self.struct_for(name, &r.value).map(|(_, s)| s.clone());
-                    let bound = bound.map_err(|reason| named.map_or(reason, missing_struct));
-                    found.push((name.clone(), answer, bound));
+                    let bound = match named {
+                        Some(import) => self.imported_struct(name, import).map_err(|e| e.to_string()),
+                        None => self.struct_for(name, &r.value),
+                    };
+                    found.push((name.clone(), answer, bound.map(|(_, s)| s.clone())));
                 }
             }
         }
@@ -307,12 +309,27 @@ impl Project {
         self.local_struct(from, source, source).map_err(|e| e.to_string())
     }
 
+    /// The struct that the named import `import` of a local `.struct` path, written in `from`, names. A missing file
+    /// names the import form. Any other error, such as a syntax error in that file, keeps its own reason.
+    pub(crate) fn imported_struct(&self, from: &str, import: &Import) -> Result<(String, &Struct), StructError> {
+        self.local_struct(from, import.reference(), import.reference()).map_err(|e| match e {
+            StructError::Missing { .. } => {
+                StructError::MissingImport { path: import.path.value.clone(), name: import.name.value.clone() }
+            }
+            other => other,
+        })
+    }
+
     /// The struct of the `.struct.rein` file that the local path `source`, written in `from`, names. `written` is the
     /// path as the user wrote it in messages. This is the only place that derives a struct file name.
     fn local_struct(&self, from: &str, source: &str, written: &str) -> Result<(String, &Struct), StructError> {
         let file = format!("{}{STRUCT_SUFFIX}", join(from, source).map_err(StructError::Invalid)?);
         let sf = self.files.get(&file).ok_or_else(|| StructError::Missing { source: written.into(), file: file.clone() })?;
-        let s = sf.function.exported_struct().ok_or_else(|| StructError::Invalid(missing_struct_message(written)))?;
+        // The parse error of a file that ends with no export is no cause. Any other parse error is the cause.
+        let s = sf.function.exported_struct().ok_or_else(|| StructError::NoExport {
+            file: file.clone(),
+            cause: sf.parse_diagnostics.first().filter(|d| d.code != Some(MISSING_EXPORT_CODE)).map(|d| d.message.clone()),
+        })?;
         Ok((file, s))
     }
 
@@ -587,11 +604,35 @@ impl Project {
         }
     }
 
-    /// One error per program reference that a hand-off from `name` can reach inside other programs and that does
-    /// not resolve: a program that is not installed, or a function it does not have. A named import of a program
-    /// that declares another name than the import gives is an error too. A reference written in `name`
-    /// itself is the checker's error, so it is not repeated here. The run would fail when it reached the reference,
-    /// so the agent learns it before the first step.
+    /// The `.struct.rein` files that function `from` uses: its struct parameter and its struct answers, as project
+    /// paths that [`Project::get`] takes. A struct that does not resolve has none.
+    fn struct_files(&self, from: &str, f: &Function) -> Vec<String> {
+        let refs = f.struct_param().map(|p| p.ty.clone()).into_iter().chain(f.answer_struct_refs().into_iter().map(|(_, r)| r));
+        refs.filter_map(|r| {
+            let StructRef::Ref(r) = r else { return None };
+            match program_type_path(&r.value) {
+                Some((program, rest)) => {
+                    let (file, _) = self.program_struct(from, program, rest).ok()?;
+                    Some(format!("@{program}/{file}"))
+                }
+                None => {
+                    let found = match from.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
+                        Some((program, path)) => self.linked(program)?.project.struct_for(path, &r.value),
+                        None => self.struct_for(from, &r.value),
+                    };
+                    let (file, _) = found.ok()?;
+                    Some(self.qualify(from, &file))
+                }
+            }
+        })
+        .collect()
+    }
+
+    /// One error per fault that a hand-off from `name` can reach in other programs. A reference that does not resolve
+    /// is one, and so is a fault in a reached file: a syntax error, or a used import that does not check. A struct file
+    /// that a reached function uses is reached too, and so is a struct reference that does not resolve. A reference
+    /// written in `name` itself is the checker's error, so it is not repeated here. The run would fail when it reached
+    /// the fault, so the agent learns it before the first step.
     fn missing_programs(&self, name: &str, f: &Function) -> Vec<Diagnostic> {
         let bindings = self.bindings(name);
         let mut queue: VecDeque<String> = keys(f)
@@ -599,40 +640,89 @@ impl Project {
             .filter(|k| is_program_key(k))
             .filter_map(|k| bound_path(bindings.get(&k)?))
             .collect();
+        let entries: BTreeSet<String> = queue.iter().cloned().collect();
+        // A struct of another program that `name` uses is reached too. Its syntax error is reported below.
+        queue.extend(self.struct_files(name, f).into_iter().filter(|s| s.starts_with('@')));
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
+        let error = |e: ImportTypeError| Diagnostic::error(Span::default(), e.to_string());
         while let Some(from) = queue.pop_front() {
             if !seen.insert(from.clone()) {
                 continue;
             }
             let Some(sf) = self.get(&from) else { continue };
+            let Some((program, path)) = from.strip_prefix('@').and_then(|rest| rest.split_once('/')) else { continue };
+            let Some(linked) = self.linked(program) else { continue };
+            let broken = |reason: String| error(ImportTypeError::BrokenProgram { program: program.into(), from: from.clone(), reason });
+            // A file with a syntax error has a partial tree, so only its error is reported, as in `check`. The checker
+            // already reports the error of an entry that `name` itself refers to, so that entry is skipped here.
+            if let Some(d) = sf.parse_diagnostics.first() {
+                if !entries.contains(&from) {
+                    out.push(broken(d.message.clone()));
+                }
+                continue;
+            }
             let bindings = self.bindings(&from);
             for key in keys(&sf.function) {
                 match bindings.get(&key) {
                     Some(b) => queue.extend(bound_path(b).map(|t| self.qualify(&from, &t))),
-                    None if is_program_key(&key) => {
-                        let reason = self
-                            .undeclared(&from, &key)
-                            .map(|e| e.to_string())
-                            .or_else(|| self.program_binding(&key).err())
-                            .unwrap_or_default();
-                        out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{key}`: {reason}")));
-                    }
-                    None => {}
+                    None if is_program_key(&key) => out.extend(self.unresolved(&from, &key).map(|reason| {
+                        error(ImportTypeError::HandOff { from: from.clone(), target: key.clone(), reason })
+                    })),
+                    None => out.extend(self.unresolved(&from, &key).map(&broken)),
                 }
             }
-            // A named import of a program reaches it by the same key as `@program`, so the name it gives must match
-            // what the entry declares, as `@program/function` must reach the entry. A missing program was reported above.
-            for import in sf.function.imports.iter().filter(|i| i.used && !i.is_struct() && !i.is_schema() && is_program_key(i.reference())) {
-                if !bindings.contains_key(import.reference()) {
+            // A used import is checked where its file lives: a local one in the owner, a program one from this project.
+            // A function import that does not resolve is reported as a key above, so it is skipped here.
+            for import in sf.function.imports.iter().filter(|i| i.used) {
+                let is_function = !import.is_struct() && !import.is_schema();
+                if is_function && !bindings.contains_key(import.reference()) {
                     continue;
                 }
-                if let Some((_, reason)) = crate::import_check::name_problem(self, &from, import) {
-                    out.push(Diagnostic::error(Span::default(), format!("`{from}` hands off to `@{}`: {reason}", import.reference())));
+                let on_self = if import.is_schema() {
+                    false
+                } else if import.is_struct() {
+                    program_type_path(import.reference()).is_some()
+                } else {
+                    is_program_key(import.reference())
+                };
+                let problem = match on_self {
+                    true => crate::import_check::name_problem(self, &from, import),
+                    false => crate::import_check::name_problem(&linked.project, path, import),
+                };
+                let Some((_, reason)) = problem else { continue };
+                // A type of a third program fails in that program. `from` only imports it, so it is not to blame.
+                let external = if is_function { is_program_key(import.reference()) } else { program_type_path(import.reference()).is_some() };
+                if external && is_function {
+                    out.push(error(ImportTypeError::HandOff { from: from.clone(), target: import.reference().into(), reason }));
+                } else if external {
+                    out.push(error(ImportTypeError::ImportedType { from: from.clone(), path: import.path.value.clone(), reason }));
+                } else {
+                    out.push(broken(reason));
+                }
+            }
+            queue.extend(self.struct_files(&from, &sf.function));
+            for (r, reason) in unbound_structs(&sf.function) {
+                if matches!(r, StructRef::Ref(_)) && program_type_path(&r.name().value).is_some() {
+                    out.push(error(ImportTypeError::ImportedType { from: from.clone(), path: r.name().value.clone(), reason }));
+                } else {
+                    out.push(broken(reason));
                 }
             }
         }
+        let mut seen = BTreeSet::new();
+        out.retain(|d| seen.insert(d.message.clone()));
         out
+    }
+
+    /// Why the callee or reference `key`, written in function `from` of a linked program, does not resolve. `None`
+    /// when it does.
+    fn unresolved(&self, from: &str, key: &str) -> Option<String> {
+        if is_program_key(key) {
+            return self.undeclared(from, key).map(|e| e.to_string()).or_else(|| self.program_binding(key).err());
+        }
+        let (program, path) = from.strip_prefix('@')?.split_once('/')?;
+        self.linked(program)?.project.binding_for(path, key).err()
     }
 
     /// Errors for the struct references of `f` that name another program and stay unbound. Only a project that was
@@ -779,12 +869,15 @@ impl Project {
     /// What a reference written in function `from` names, for the checker. A function reports the name and type of
     /// every parameter, and a template the names of all its parameters, so a call can bind them by name.
     fn kind_for(&self, from: &str, key: &str) -> Result<Kind, String> {
-        Ok(match self.binding_for(from, key)? {
+        let binding = self.binding_for(from, key)?;
+        // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
+        if let Binding::Function(path) | Binding::Template { path: Some(path), .. } = &binding {
+            if let Some(d) = self.get(path).and_then(|sf| sf.parse_diagnostics.first()) {
+                return Err(format!("{} (in `{path}`)", d.message));
+            }
+        }
+        Ok(match binding {
             Binding::Function(path) => {
-                // A callee with a syntax error has a partial signature. Report that error, not a false arity error.
-                if let Some(d) = self.get(&path).and_then(|sf| sf.parse_diagnostics.first()) {
-                    return Err(format!("{} (in `@{path}`)", d.message));
-                }
                 let (params, optional) = self.get(&path).map_or_else(
                     || (Vec::new(), Vec::new()),
                     |sf| {
@@ -1190,9 +1283,13 @@ fn resolve(from: &str, source: &str) -> Result<String, String> {
 }
 
 /// Why a local struct reference does not resolve. `Missing` is a `.struct.rein` file that is not there, and `file`
-/// is its project path; `Invalid` is any other failure, with its message.
-enum StructError {
+/// is its project path. `MissingImport` is the same for a named import, which names the import form. `NoExport` is a
+/// file that holds no `export default interface`, with the parse error that caused it, if any. `Invalid` is any other
+/// failure, with its message.
+pub(crate) enum StructError {
     Missing { source: String, file: String },
+    MissingImport { path: String, name: String },
+    NoExport { file: String, cause: Option<String> },
     Invalid(String),
 }
 
@@ -1200,11 +1297,11 @@ enum StructError {
 fn struct_of_owner<'a>(owner: &'a Project, program: &str, rest: &str) -> Result<(String, &'a Struct), ImportTypeError> {
     owner.local_struct(ENTRY, &format!("./{rest}"), &format!("{program}/{rest}")).map_err(|e| match e {
         StructError::Missing { file, .. } => ImportTypeError::MissingType { program: program.into(), path: format!("{program}/{file}") },
-        StructError::Invalid(reason) => ImportTypeError::InProgram { program: program.into(), reason },
+        other => ImportTypeError::InProgram { program: program.into(), reason: other.to_string() },
     })
 }
 
-/// The message for a local struct reference that has no exported struct, or no file.
+/// The message for a local struct reference whose file is missing.
 fn missing_struct_message(source: &str) -> String {
     let base = source.rsplit('/').next().unwrap_or(source);
     format!("cannot find struct `@{source}`; a shared struct is a `{base}.struct.rein` file")
@@ -1214,6 +1311,21 @@ impl std::fmt::Display for StructError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing { source, .. } => f.write_str(&missing_struct_message(source)),
+            Self::MissingImport { path, name } => {
+                let base = path.strip_suffix(STRUCT_SUFFIX).unwrap_or(path).rsplit('/').next().unwrap_or_default();
+                write!(
+                    f,
+                    "cannot find struct `{path}`; add a `{base}.struct.rein` file that holds \
+                     `export default interface {name}`"
+                )
+            }
+            Self::NoExport { file, cause: Some(cause) } => {
+                write!(f, "`{file}.rein` has no valid `export default interface`: {cause}")
+            }
+            Self::NoExport { file, cause: None } => write!(
+                f,
+                "`{file}.rein` has no `export default interface`; write `export default interface Name {{ ... }}` in it"
+            ),
             Self::Invalid(reason) => f.write_str(reason),
         }
     }
@@ -1331,6 +1443,22 @@ fn bound_path(b: &Binding<'_>) -> Option<String> {
         Binding::Function(path) | Binding::Template { path: Some(path), .. } => Some(path.clone()),
         _ => None,
     }
+}
+
+/// The struct references of `f` that do not bind, with the reason. A reference that a used import names is left out:
+/// that import reports its own failure.
+fn unbound_structs(f: &Function) -> Vec<(StructRef, String)> {
+    let param = f.struct_param().map(|p| (p.ty.clone(), f.input_struct.as_ref()));
+    let answers = f.answer_struct_refs().into_iter().map(|(a, r)| (r, f.answer_struct(&a)));
+    param
+        .into_iter()
+        .chain(answers)
+        .filter_map(|(r, found)| {
+            let Some(Err(reason)) = found else { return None };
+            let imported = f.imports.iter().any(|i| i.used && i.is_struct() && i.reference() == r.name().value);
+            (!imported).then(|| (r, reason.clone()))
+        })
+        .collect()
 }
 
 /// The names of some parameters, in order.

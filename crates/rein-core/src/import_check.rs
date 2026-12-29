@@ -3,7 +3,7 @@
 
 use crate::ast::{Binding, Function, Import};
 use crate::diagnostic::{Diagnostic, Span};
-use crate::imports::{missing_struct, own_names, program_type_path};
+use crate::imports::{own_names, program_type_path};
 use crate::project::Project;
 
 /// The errors and warnings of the imports of function `from`.
@@ -77,9 +77,9 @@ pub fn name_problem(project: &Project, from: &str, import: &Import) -> Option<(S
                 Ok((_, s)) => s.name.value.clone(),
                 Err(e) => return Some((import.path.span, e.to_string())),
             },
-            None => match project.struct_for(from, import.reference()) {
+            None => match project.imported_struct(from, import) {
                 Ok((_, s)) => s.name.value.clone(),
-                Err(_) => return Some((import.path.span, missing_struct(import))),
+                Err(e) => return Some((import.path.span, e.to_string())),
             },
         }
     } else {
