@@ -523,6 +523,28 @@ fn unreachable_function_is_a_warning() {
     assert!(project.project_diagnostics().is_empty());
 }
 
+/// `main` passes `after` as a callback only, and `after` calls `leaf`. Nothing uses `orphan`.
+#[test]
+fn a_function_passed_as_a_callback_is_reachable() {
+    let root = PathBuf::from("/proj");
+    let file = |name: &str, text: &str| (root.join(format!("{name}.rein")), text.to_string());
+    let project = Project::from_sources(
+        root.clone(),
+        vec![
+            file("main", "/** M. */\n@timeout(0)\nexport default function main() {\n  return @./handle(then=@./after);\n}\n"),
+            file("handle", "/** H. */\nexport default function handle(\n  /** Next. */\n  then: @,\n) {\n  return then;\n}\n"),
+            file("after", "/** A. */\nexport default function after() {\n  return @./leaf;\n}\n"),
+            file("leaf", "/** L. */\nexport default function leaf() {\n  return `ok`;\n}\n"),
+            file("orphan", "/** O. */\nexport default function orphan() {\n  return `alone`;\n}\n"),
+        ],
+    );
+    let diags = project.check();
+    for name in ["handle", "after", "leaf"] {
+        assert!(!has(&diags[name], Severity::Warning, "not reachable"), "{name}: {:?}", diags[name]);
+    }
+    assert!(has(&diags["orphan"], Severity::Warning, "`orphan` is not reachable from main"), "{:?}", diags["orphan"]);
+}
+
 #[test]
 fn main_with_syntax_error_skips_reachability() {
     let root = PathBuf::from("/proj");

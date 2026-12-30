@@ -933,7 +933,7 @@ impl Project {
         let adj = self.adjacency(|_| true);
         let hand_off = self.adjacency(|e| !e.awaited);
         let unasked = self.adjacency(|e| !self.asks(e));
-        let reachable = self.reachable_from_entry(&adj);
+        let reachable = self.reachable_from_entry();
         let placements = self.placements(&adj, reachable.as_ref());
         self.files
             .iter()
@@ -1111,7 +1111,7 @@ impl Project {
     /// is already in place, or cannot move there because the path is taken or another function belongs there too.
     pub fn nest_target(&self, name: &str) -> Option<String> {
         let adj = self.adjacency(|_| true);
-        let reachable = self.reachable_from_entry(&adj);
+        let reachable = self.reachable_from_entry();
         match self.placements(&adj, reachable.as_ref()).remove(name)? {
             Placement { home, clash, .. } if clash.is_empty() => Some(home),
             _ => None,
@@ -1208,9 +1208,9 @@ impl Project {
             .collect()
     }
 
-    /// Functions reachable from the entry (`main`, or `entry` in `rein.json`) through references. None when the
-    /// entry is missing or has a syntax error.
-    fn reachable_from_entry(&self, adj: &BTreeMap<String, BTreeSet<String>>) -> Option<BTreeSet<String>> {
+    /// Functions reachable from the entry (`main`, or `entry` in `rein.json`) through references. A callback that a
+    /// call passes, such as `then=@./after`, counts too. None when the entry is missing or has a syntax error.
+    fn reachable_from_entry(&self) -> Option<BTreeSet<String>> {
         let entry = self.files.get(&self.entry)?;
         if !entry.parse_diagnostics.is_empty() {
             return None;
@@ -1219,7 +1219,10 @@ impl Project {
         let mut queue = VecDeque::from([self.entry.clone()]);
         while let Some(name) = queue.pop_front() {
             if seen.insert(name.clone()) {
-                queue.extend(adj.get(&name).into_iter().flatten().cloned());
+                queue.extend(self.bindings(&name).into_values().filter_map(|b| match b {
+                    Binding::Function(path) | Binding::Template { path: Some(path), .. } if !path.starts_with('@') => Some(path),
+                    _ => None,
+                }));
             }
         }
         Some(seen)
