@@ -4,6 +4,8 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.43] - 2026-12-30
+
 ### Fixed
 
 - `rein check` does not warn that a function is `not reachable` when a call passes it as a callback, such as `then=@./after` (#128).
