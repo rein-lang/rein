@@ -27,10 +27,12 @@ const HOP_LIMIT: usize = 64;
 
 /// The answers so far, keyed by `<function path>.<name>`, such as `merge_pr.ci` or `answer/faq.solved`.
 ///
-/// A struct answer is a JSON object. In memory it is the object's JSON text. On the wire it is a real JSON object.
+/// In memory every answer is text. On the wire a struct answer is a real JSON object, and `true` or `false` is a real
+/// JSON boolean.
 pub type Answers = BTreeMap<String, String>;
 
-/// Serde for [`Answers`]: a struct answer is a JSON object on the wire, every other answer a string.
+/// Serde for [`Answers`]: the text of a JSON object or boolean is that JSON value on the wire, every other answer a string.
+/// The text alone decides, as the answers hold no types. Reading gives the same text back, so a resend is lossless.
 mod answers_json {
     use super::Answers;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -41,8 +43,8 @@ mod answers_json {
         let wire: BTreeMap<&String, Value> = answers
             .iter()
             .map(|(k, v)| {
-                let object = serde_json::from_str::<Value>(v).ok().filter(Value::is_object);
-                (k, object.unwrap_or_else(|| Value::String(v.clone())))
+                let typed = serde_json::from_str::<Value>(v).ok().filter(|t| t.is_object() || t.is_boolean());
+                (k, typed.unwrap_or_else(|| Value::String(v.clone())))
             })
             .collect();
         serde::Serialize::serialize(&wire, s)
