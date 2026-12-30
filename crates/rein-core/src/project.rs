@@ -932,7 +932,7 @@ impl Project {
     pub fn check(&self) -> BTreeMap<String, Vec<Diagnostic>> {
         let adj = self.adjacency(|_| true);
         let hand_off = self.adjacency(|e| !e.awaited);
-        let unasked = self.adjacency(|e| !e.asked);
+        let unasked = self.adjacency(|e| !self.asks(e));
         let reachable = self.reachable_from_entry();
         let placements = self.placements(&adj, reachable.as_ref());
         self.files
@@ -1240,9 +1240,18 @@ impl Project {
             .collect()
     }
 
+    /// Whether a question comes before the call of `e` or right after it: an answer above the call, or a parameter
+    /// of the target that the call leaves to ask.
+    fn asks(&self, e: &Edge) -> bool {
+        e.asked
+            || self.files.get(&e.to).is_some_and(|target| {
+                target.function.inputs.iter().any(|i| !i.ty.is_passed() && !e.forwarded.contains(&i.name.value))
+            })
+    }
+
     /// One warning per return or await in `f` that closes a cycle with no answer in it. A cycle is exempt only when
-    /// it has an `await` edge and a question before one of its edges, so each level of the recursion asks a new key.
-    /// `hand_off` holds the returns only. `unasked` holds the edges with no question before them.
+    /// it has an `await` edge and an edge that [`Self::asks`], so each level of the recursion asks a new key.
+    /// `hand_off` holds the returns only. `unasked` holds the edges that ask nothing.
     fn cycle_warnings(
         &self,
         name: &str,
@@ -1257,7 +1266,7 @@ impl Project {
                 // A cycle of returns only has no await, so it replays the same answers.
                 let hand_off_back = (!e.awaited).then(|| path_between(hand_off, &e.to, name)).flatten();
                 // A cycle where no edge has a question before it asks nothing new at any level.
-                let unasked_back = (!e.asked).then(|| path_between(unasked, &e.to, name)).flatten();
+                let unasked_back = (!self.asks(&e)).then(|| path_between(unasked, &e.to, name)).flatten();
                 let back = hand_off_back.or(unasked_back)?;
                 let chain: Vec<&str> =
                     std::iter::once(name).chain(back.iter().map(String::as_str)).collect();
@@ -1666,49 +1675,65 @@ struct Edge {
     span: Span,
     /// Whether the statement is an `await` call (`await @./x`), which asks a new key at each level.
     awaited: bool,
-    /// Whether a question comes before the statement on its path: a non-text parameter, or a `request` or
-    /// `await` answer above it in the same block or an enclosing one.
+    /// Whether a `request` or `await` answer is above the statement, in the same block or an enclosing one.
     asked: bool,
+    /// The parameters of the target that get a parameter of the caller, unchanged. They ask nothing new. A literal
+    /// or a `const` is not here, since it can end the recursion.
+    forwarded: Vec<String>,
 }
 
 /// Edges from `f` to project functions: each return of a reference, and each call of a reference. Std names are
 /// not edges, and a program is another project, not an edge.
 fn ref_sites(f: &Function, bindings: &BTreeMap<String, Binding<'_>>) -> Vec<Edge> {
     let mut out = Vec::new();
-    let asked = f.inputs.iter().any(|i| !i.ty.is_passed());
-    sites_in(&f.body, asked, bindings, &mut out);
+    sites_in(f, &f.body, false, bindings, &mut out);
     out
+}
+
+/// The parameters of the target of `call` that get a parameter of `f` by its bare name.
+fn forwarded(f: &Function, call: &crate::ast::Call) -> Vec<String> {
+    call.args
+        .iter()
+        .filter(|a| matches!(&a.value, Value::Name(n) if f.input(&n.value).is_some()))
+        .filter_map(|a| a.name.as_ref().map(|name| name.value.clone()))
+        .collect()
 }
 
 /// The edges of one block. `asked` says a question came before the block. A question in a branch does not count
 /// after the branch, since the branch may not run.
-fn sites_in(stmts: &[Stmt], mut asked: bool, bindings: &BTreeMap<String, Binding<'_>>, out: &mut Vec<Edge>) {
+fn sites_in(
+    f: &Function,
+    stmts: &[Stmt],
+    mut asked: bool,
+    bindings: &BTreeMap<String, Binding<'_>>,
+    out: &mut Vec<Edge>,
+) {
     for s in stmts {
         let awaited = matches!(s, Stmt::Request { awaited: Awaited::Call(_), .. });
-        let mut push = |key: &str| match bindings.get(key) {
+        let mut push = |key: &str, forwarded: Vec<String>| match bindings.get(key) {
             Some(Binding::Function(path)) if !path.starts_with('@') => {
-                out.push(Edge { to: path.clone(), span: s.span(), awaited, asked });
+                out.push(Edge { to: path.clone(), span: s.span(), awaited, asked, forwarded });
             }
             Some(Binding::Template { path: Some(path), .. }) if !path.starts_with('@') => {
-                out.push(Edge { to: path.clone(), span: s.span(), awaited, asked });
+                out.push(Edge { to: path.clone(), span: s.span(), awaited, asked, forwarded });
             }
             _ => {}
         };
         let callee_is_ref = |c: &crate::ast::Call| matches!(c.callee, Callee::Ref(_));
         match s {
             Stmt::Return(Spanned { value: ReturnValue::Ref(reference), .. })
-            | Stmt::Request { awaited: Awaited::Call(ReturnValue::Ref(reference)), .. } => push(&reference.value),
+            | Stmt::Request { awaited: Awaited::Call(ReturnValue::Ref(reference)), .. } => push(&reference.value, Vec::new()),
             Stmt::Return(Spanned { value: ReturnValue::Call(call), .. })
             | Stmt::Request { awaited: Awaited::Call(ReturnValue::Call(call)) | Awaited::Request { arg: Value::Call(call), .. }, .. } => {
-                call.calls().into_iter().filter(|c| callee_is_ref(c)).for_each(|c| push(c.callee.key()));
+                call.calls().into_iter().filter(|c| callee_is_ref(c)).for_each(|c| push(c.callee.key(), forwarded(f, c)));
             }
             _ => {}
         }
         match s {
-            Stmt::If { then, .. } => sites_in(then, asked, bindings, out),
+            Stmt::If { then, .. } => sites_in(f, then, asked, bindings, out),
             Stmt::Switch { cases, .. } => {
                 for c in cases {
-                    sites_in(&c.body, asked, bindings, out);
+                    sites_in(f, &c.body, asked, bindings, out);
                 }
             }
             // The answer comes after the statement's own edge, so later statements see it.

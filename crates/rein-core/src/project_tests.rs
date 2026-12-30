@@ -333,6 +333,39 @@ fn self_await_after_a_question_is_not_warned() {
     assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
 }
 
+/// A function `a` with the parameter `more`, whose self await passes `args`.
+fn self_await_with(args: &str) -> String {
+    GUARDED_SELF_AWAIT.replace("await a2;", &format!("await a2({args});"))
+}
+
+#[test]
+fn self_await_that_forwards_its_parameter_warns() {
+    // `more` keeps its value at each level, so no level asks a new question.
+    let diags = cycle_warnings_of(&[("a", &self_await_with("more=more"))]);
+    assert!(has(&diags["a"], Severity::Warning, "reference cycle: a -> a"), "{:?}", diags["a"]);
+}
+
+#[test]
+fn self_await_that_passes_a_literal_is_not_warned() {
+    // The new value can end the recursion.
+    let diags = cycle_warnings_of(&[("a", &self_await_with("more=false"))]);
+    assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+}
+
+#[test]
+fn mutual_await_that_forwards_the_parameters_warns() {
+    let a = GUARDED_AWAIT_B.replace("await b;", "await b(go=go);");
+    let b = GUARDED_AWAIT_A.replace("await a;", "await a(go=go);");
+    let diags = cycle_warnings_of(&[("a", &a), ("b", &b)]);
+    assert!(has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+    assert!(has_cycle_warning(&diags["b"]), "{:?}", diags["b"]);
+
+    // One call that leaves the parameter to ask is enough to end the cycle.
+    let diags = cycle_warnings_of(&[("a", &a), ("b", GUARDED_AWAIT_A)]);
+    assert!(!has_cycle_warning(&diags["a"]), "{:?}", diags["a"]);
+    assert!(!has_cycle_warning(&diags["b"]), "{:?}", diags["b"]);
+}
+
 #[test]
 fn const_before_self_await_keeps_the_question_from_the_parameter() {
     // A const is never asked, so it neither hides nor adds a question: the boolean parameter still is one.
