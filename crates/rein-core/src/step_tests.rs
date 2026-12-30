@@ -960,6 +960,15 @@ fn struct_answer_is_a_json_object_on_the_wire() {
 }
 
 #[test]
+fn boolean_answer_is_a_json_boolean_on_the_wire() {
+    let given = req("main", &[("main.a", "true"), ("main.b", "false"), ("main.c", "yes"), ("main.d", "1")]);
+    let wire = serde_json::to_value(&given).unwrap();
+    assert_eq!(wire["answers"], serde_json::json!({"main.a": true, "main.b": false, "main.c": "yes", "main.d": "1"}));
+    let back: StepRequest = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, given);
+}
+
+#[test]
 fn built_in_format_field_serializes_its_schema_in_the_step_json() {
     let p = crate::program_fixture::with_main(LINK_PICKER.to_string());
     let res = step(&p, &req("main", &[]));

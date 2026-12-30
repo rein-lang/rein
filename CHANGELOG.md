@@ -7,6 +7,7 @@ All notable changes to rein are listed here. Format: [Keep a Changelog](https://
 ### Fixed
 
 - `rein check` warns about a recursion through `await` that passes its own `boolean` or union parameters on unchanged. Such a call asks nothing new, so the run could not end. (#142)
+- A boolean answer sent as `true` or `false` comes back as a JSON boolean in the `answers` of the reply, from `--answer` and from `--stdin`. Before, it came back as the string `"true"` (#362).
 
 ## [0.1.43] - 2026-12-30
 
