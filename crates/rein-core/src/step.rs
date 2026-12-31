@@ -22,7 +22,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// The `reason` of an error step that a budget ended.
 pub const TIMEOUT_REASON: &str = "timeout";
 
-/// Most functions one call may visit. A flow that goes past it is treated as a reference cycle.
+/// Allow revisits (e.g. callbacks) during the first 64 steps. Beyond that,
+/// each step must reach a new function.
 const HOP_LIMIT: usize = 64;
 
 /// The answers so far, keyed by `<function path>.<name>`, such as `merge_pr.ci` or `answer/faq.solved`.
@@ -265,7 +266,13 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
     // The callers that wait in an `await`, innermost last: the function, its owner key, and the answer the callee's
     // text fills.
     let mut callers: Vec<(String, String, String)> = Vec::new();
-    for _ in 0..HOP_LIMIT {
+    // Track qualified paths without the call scope: a recursive await creates a
+    // fresh scope on every visit, but it still returns to the same function.
+    let mut seen = BTreeSet::new();
+    loop {
+        if !seen.insert(current.clone()) && trace.len() >= HOP_LIMIT {
+            break;
+        }
         trace.push(current.clone());
         let Some(sf) = project.get(&current) else {
             return failure(
@@ -353,7 +360,7 @@ fn run(project: &Project, req: &StepRequest, owners: &mut Vec<(String, BTreeMap<
             }
         }
     }
-    let message = format!("process did not finish in {HOP_LIMIT} steps (reference cycle?)");
+    let message = format!("process did not finish in {} steps (reference cycle?)", trace.len());
     failure(message, None, Vec::new(), answers, trace)
 }
 
