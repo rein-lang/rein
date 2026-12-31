@@ -331,6 +331,28 @@ fn same_parameter_name_in_two_functions_gets_separate_keys() {
 }
 
 #[test]
+fn a_long_chain_of_distinct_functions_finishes() {
+    let mut files = vec![(
+        "main.rein".to_string(),
+        "import { f1 } from \"./f1\";\n\n/** Entry. */\n@timeout(0)\nexport default function main() {\n  return f1;\n}\n".to_string(),
+    )];
+    for i in 1..=HOP_LIMIT {
+        let next = i + 1;
+        let source = if i == HOP_LIMIT {
+            format!("/** Last. */\nexport default function f{i}() {{\n  return `end`;\n}}\n")
+        } else {
+            format!("import {{ f{next} }} from \"./f{next}\";\n\n/** Step. */\nexport default function f{i}() {{\n  return f{next};\n}}\n")
+        };
+        files.push((format!("f{i}.rein"), source));
+    }
+    let files: Vec<_> = files.iter().map(|(name, src)| (name.as_str(), src.as_str())).collect();
+    let res = step(&project(&files), &req("main", &[]));
+    let StepResponse::Done { instruction, trace, .. } = res else { panic!("{res:?}") };
+    assert_eq!(instruction, "end");
+    assert_eq!(trace.len(), HOP_LIMIT + 1);
+}
+
+#[test]
 fn reference_cycle_hits_the_hop_limit() {
     let project = project(&[
         (
